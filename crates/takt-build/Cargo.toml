@@ -22,3 +22,4 @@ takt-engine.workspace = true
 takt-router.workspace = true
 takt-sec.workspace = true
 takt-uat.workspace = true
+takt-web.workspace = true

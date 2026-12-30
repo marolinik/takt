@@ -1437,6 +1437,8 @@ async fn handle_get_models(stream: &mut TcpStream, state: &Arc<AdminState>) -> R
     let payload = json!({
         "needs_setup": needs_setup,
         "sovereign": cfg.general.sovereign,
+        "web_enabled": cfg.web.enabled && !cfg.general.sovereign,
+        "web_provider": cfg.web.provider,
         "analyst": cfg.build.analyst,
         "builder": cfg.build.builder,
         "keystore": {
@@ -1455,6 +1457,7 @@ async fn handle_get_models(stream: &mut TcpStream, state: &Arc<AdminState>) -> R
 #[derive(Deserialize)]
 struct PutModelRolesBody {
     sovereign: Option<bool>,
+    web_enabled: Option<bool>,
     analyst: Option<String>,
     builder: Option<String>,
 }
@@ -1475,6 +1478,18 @@ async fn handle_put_model_roles(stream: &mut TcpStream, body: &str) -> Result<()
     let mut cfg = TaktConfig::load_home_or_default().unwrap_or_default();
     if let Some(sov) = parsed.sovereign {
         cfg.general.sovereign = sov;
+    }
+    if let Some(web_on) = parsed.web_enabled {
+        cfg.web.enabled = web_on;
+        let _ = set_connector_mode(
+            "web",
+            if web_on {
+                CapabilityMode::Always
+            } else {
+                CapabilityMode::Off
+            },
+            None,
+        );
     }
     for (role, val) in [("analyst", parsed.analyst), ("builder", parsed.builder)] {
         if let Some(g) = val {
@@ -2743,17 +2758,31 @@ async fn handle_post_workspace_loop(
             );
             enriched_goal.push_str(&format_skills_prompt_section(&resolved_caps));
             for active in &resolved_caps.connectors {
-                if active.reason == "@mention" || active.reason == "pinned" {
-                    let tool_name = active
-                        .connector
-                        .tools
-                        .first()
-                        .map(|t| t.name.as_str())
-                        .unwrap_or("fetch");
+                if active.reason == "@mention" || active.reason == "pinned" || active.reason == "always" {
+                    let (tool_name, tool_args) = if active.connector.kind == ConnectorKind::BuiltinWeb {
+                        let maybe_url = parsed
+                            .goal
+                            .split_whitespace()
+                            .find(|w| w.starts_with("http://") || w.starts_with("https://"))
+                            .map(|w| w.trim_end_matches(&[',', '.', ')', ']'][..]).to_string());
+                        if let Some(u) = maybe_url {
+                            ("fetch_url", json!({"url": u}))
+                        } else {
+                            ("web_search", json!({"query": parsed.goal.trim()}))
+                        }
+                    } else {
+                        let tn = active
+                            .connector
+                            .tools
+                            .first()
+                            .map(|t| t.name.as_str())
+                            .unwrap_or("fetch");
+                        (tn, json!({}))
+                    };
                     let res = execute_connector_call(
                         &active.connector,
                         tool_name,
-                        &json!({}),
+                        &tool_args,
                         Some(&dir),
                         ctx.cfg.general.sovereign,
                     )
@@ -3703,6 +3732,7 @@ async fn handle_post_connector_test(
     let cfg = pdir
         .as_deref()
         .and_then(|d| TaktConfig::load_or_default(d).ok())
+        .or_else(|| TaktConfig::load_home_or_default().ok())
         .unwrap_or_default();
     let res = probe_connector(&conn, pdir.as_deref(), cfg.general.sovereign).await;
     write_json(stream, 200, "OK", &serde_json::to_value(&res)?).await
@@ -3733,6 +3763,7 @@ async fn handle_post_connector_call(
     let cfg = pdir
         .as_deref()
         .and_then(|d| TaktConfig::load_or_default(d).ok())
+        .or_else(|| TaktConfig::load_home_or_default().ok())
         .unwrap_or_default();
     let tool = parsed
         .tool
@@ -3741,7 +3772,11 @@ async fn handle_post_connector_call(
         .or_else(|| conn.tools.first().map(|t| t.name.as_str()))
         .unwrap_or("fetch");
     let args = if parsed.arguments.is_null() {
-        json!({})
+        if conn.kind == ConnectorKind::BuiltinWeb && tool == "web_search" {
+            json!({"query": "Rust programming language"})
+        } else {
+            json!({})
+        }
     } else {
         parsed.arguments
     };

@@ -103,6 +103,7 @@ pub enum ConnectorKind {
     #[default]
     HttpApi,
     CliTool,
+    BuiltinWeb,
 }
 
 impl ConnectorKind {
@@ -112,6 +113,7 @@ impl ConnectorKind {
             Self::McpHttp => "mcp_http",
             Self::HttpApi => "http_api",
             Self::CliTool => "cli_tool",
+            Self::BuiltinWeb => "builtin_web",
         }
     }
 
@@ -121,8 +123,9 @@ impl ConnectorKind {
             "mcp_http" | "mcp-http" | "mcp" => Ok(Self::McpHttp),
             "http_api" | "http-api" | "http" | "rest" | "openapi" => Ok(Self::HttpApi),
             "cli_tool" | "cli-tool" | "cli" => Ok(Self::CliTool),
+            "builtin_web" | "builtin-web" | "web" => Ok(Self::BuiltinWeb),
             other => bail!(
-                "unknown connector kind `{other}` (use mcp_stdio, mcp_http, http_api, or cli_tool)"
+                "unknown connector kind `{other}` (use mcp_stdio, mcp_http, http_api, cli_tool, or builtin_web)"
             ),
         }
     }
@@ -273,6 +276,8 @@ pub struct ConnectorCallResult {
 struct CapabilitiesStateFile {
     #[serde(default)]
     builtin_modes: BTreeMap<String, CapabilityMode>,
+    #[serde(default)]
+    builtin_connector_modes: BTreeMap<String, CapabilityMode>,
 }
 
 // ---------------------------------------------------------------------------
@@ -767,8 +772,70 @@ fn write_connectors_file(path: &Path, list: &[ConnectorDef]) -> Result<()> {
     Ok(())
 }
 
+/// Built-in zero-key quarantined Web Search & URL Reader connector (`@web`).
+/// Defaults to `Off` to honor sovereign local-first privacy until enabled via Studio's 1-click Web toggle
+/// or explicit `@web` mention (always enforces `sovereign` lock and `Untrusted -> SanitizedFact` quarantine).
+pub fn builtin_connectors() -> Vec<ConnectorDef> {
+    vec![ConnectorDef {
+        id: "web".to_string(),
+        name: "Built-in Web Search & URL Reader".to_string(),
+        kind: ConnectorKind::BuiltinWeb,
+        description: "Quarantined zero-key web search (DuckDuckGo / Wikipedia / SearXNG / Brave) and webpage reader with prompt-injection stripping and SQLite TTL cache.".to_string(),
+        triggers: vec![
+            "web", "internet", "search", "pretrazi", "pretraga", "google", "docs",
+            "documentation", "wikipedia", "pravila", "rules", "latest", "http://", "https://",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect(),
+        mode: CapabilityMode::Off,
+        scope: SkillScope::Builtin,
+        command: None,
+        args: Vec::new(),
+        url: None,
+        method: None,
+        headers: BTreeMap::new(),
+        env_vars: BTreeMap::new(),
+        timeout_s: 15,
+        tools: vec![
+            ConnectorToolSchema {
+                name: "web_search".to_string(),
+                description: "Search the live web for rules, library docs, specs, or facts (quarantined & cached).".to_string(),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["query"],
+                    "properties": {
+                        "query": { "type": "string", "description": "Search query string" }
+                    }
+                }),
+            },
+            ConnectorToolSchema {
+                name: "fetch_url".to_string(),
+                description: "Fetch and distill text from a specific http(s) documentation or reference URL (HTML & injections stripped).".to_string(),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["url"],
+                    "properties": {
+                        "url": { "type": "string", "description": "Target http:// or https:// URL to read" }
+                    }
+                }),
+            },
+        ],
+        last_status: None,
+        last_latency_ms: None,
+        last_checked: None,
+    }]
+}
+
 pub fn load_all_connectors(project_dir: Option<&Path>) -> Vec<ConnectorDef> {
+    let state = load_state_file();
     let mut by_id: BTreeMap<String, ConnectorDef> = BTreeMap::new();
+    for mut c in builtin_connectors() {
+        if let Some(&m) = state.builtin_connector_modes.get(&c.id) {
+            c.mode = m;
+        }
+        by_id.insert(c.id.clone(), c);
+    }
     for c in read_connectors_file(&global_connectors_path(), SkillScope::Global) {
         by_id.insert(c.id.clone(), c);
     }
@@ -805,6 +872,7 @@ pub fn save_connector(mut conn: ConnectorDef, project_dir: Option<&Path>) -> Res
                 bail!("valid `url` is required for {} connectors", conn.kind.as_str());
             }
         }
+        ConnectorKind::BuiltinWeb => {}
     }
     if conn.tools.is_empty() {
         match conn.kind {
@@ -838,8 +906,15 @@ pub fn save_connector(mut conn: ConnectorDef, project_dir: Option<&Path>) -> Res
                     }),
                 });
             }
-            ConnectorKind::McpStdio | ConnectorKind::McpHttp => {}
+            ConnectorKind::McpStdio | ConnectorKind::McpHttp | ConnectorKind::BuiltinWeb => {}
         }
+    }
+
+    if conn.kind == ConnectorKind::BuiltinWeb {
+        let mut st = load_state_file();
+        st.builtin_connector_modes.insert(conn.id.clone(), conn.mode);
+        save_state_file(&st)?;
+        return Ok(conn);
     }
 
     let (path, scope) = match conn.scope {
@@ -875,6 +950,9 @@ pub fn set_connector_mode(
 }
 
 pub fn delete_connector(id: &str, project_dir: Option<&Path>) -> Result<()> {
+    if builtin_connectors().iter().any(|c| c.id == id) {
+        bail!("built-in connector `@{id}` cannot be deleted; switch its mode to Off instead");
+    }
     let mut removed = false;
     if let Some(pdir) = project_dir {
         let pp = project_connectors_path(pdir);
@@ -1179,6 +1257,16 @@ pub fn format_connectors_prompt_section(resolved: &ResolvedCapabilities) -> Stri
                 ));
             }
         }
+    }
+    if resolved
+        .connectors
+        .iter()
+        .any(|c| c.connector.kind == ConnectorKind::BuiltinWeb)
+    {
+        out.push_str(
+            "\nNOTE: Built-in `@web` is enabled — if the prompt references unfamiliar rules, latest APIs, or includes a URL, \
+             call `@web.web_search` or `@web.fetch_url` first so your plan/code is grounded in real facts.\n",
+        );
     }
     out
 }
@@ -1721,6 +1809,7 @@ pub async fn probe_connector(
                 format!("exit {code} | {preview}"),
             )
         }),
+        ConnectorKind::BuiltinWeb => run_builtin_web_probe(conn, project_dir, sovereign).await,
     };
     let latency_ms = t0.elapsed().as_millis() as u64;
 
@@ -1734,7 +1823,9 @@ pub async fn probe_connector(
                 updated.tools = tools.clone();
             }
             updated.last_status = Some("ok".to_string());
-            let _ = save_connector(updated, project_dir);
+            if updated.kind != ConnectorKind::BuiltinWeb {
+                let _ = save_connector(updated, project_dir);
+            }
             ConnectorProbeResult {
                 ok: true,
                 latency_ms,
@@ -1745,7 +1836,9 @@ pub async fn probe_connector(
         }
         Err(e) => {
             updated.last_status = Some("error".to_string());
-            let _ = save_connector(updated, project_dir);
+            if updated.kind != ConnectorKind::BuiltinWeb {
+                let _ = save_connector(updated, project_dir);
+            }
             ConnectorProbeResult {
                 ok: false,
                 latency_ms,
@@ -1755,6 +1848,66 @@ pub async fn probe_connector(
             }
         }
     }
+}
+
+async fn run_builtin_web_probe(
+    conn: &ConnectorDef,
+    project_dir: Option<&Path>,
+    sovereign: bool,
+) -> Result<(Vec<ConnectorToolSchema>, String)> {
+    let facts = takt_web::quick_web_search(project_dir, "Rust programming language", sovereign).await?;
+    let summary = if facts.is_empty() {
+        "Connected (0 hits for probe query; check internet connectivity or SearXNG config)".to_string()
+    } else {
+        format!(
+            "Live search OK ({} hit(s)): {}",
+            facts.len(),
+            facts[0].format_for_prompt().chars().take(220).collect::<String>()
+        )
+    };
+    Ok((conn.tools.clone(), summary))
+}
+
+async fn run_builtin_web_call(
+    tool: &str,
+    arguments: &Value,
+    project_dir: Option<&Path>,
+    sovereign: bool,
+) -> Result<String> {
+    let t = tool.trim().to_ascii_lowercase();
+    let explicit_url = arguments
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if t == "fetch_url" || t == "fetch" || (t != "web_search" && explicit_url.is_some()) {
+        let Some(url) = explicit_url else {
+            bail!("fetch_url requires `arguments.url` (http:// or https://)");
+        };
+        let fact = takt_web::fetch_and_distill_url(url, sovereign, &[], 3200).await?;
+        return Ok(truncate_output(&format!(
+            "Title: {}\nURL: {}\nStripped injections: {}\n\n{}",
+            fact.title, fact.url, fact.stripped_injections, fact.summary
+        )));
+    }
+
+    let query = arguments
+        .get("query")
+        .or_else(|| arguments.get("q"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("software engineering documentation");
+    let facts = takt_web::quick_web_search(project_dir, query, sovereign).await?;
+    if facts.is_empty() {
+        return Ok(format!("No web results found for query `{query}`."));
+    }
+    let mut out = format!("Quarantined Web Search Results for `{query}`:\n");
+    for (idx, f) in facts.iter().enumerate() {
+        out.push_str(&format!("{}. {}\n", idx + 1, f.format_for_prompt()));
+    }
+    Ok(truncate_output(out.trim()))
 }
 
 /// Executes a single live tool call against a specific connector.
@@ -1779,6 +1932,7 @@ pub async fn execute_connector_call(
         ConnectorKind::CliTool => run_cli_tool(conn, project_dir, arguments)
             .await
             .map(|(code, body)| format!("exit {code}\n{body}")),
+        ConnectorKind::BuiltinWeb => run_builtin_web_call(tool, arguments, project_dir, sovereign).await,
     };
     let latency_ms = t0.elapsed().as_millis() as u64;
     match res {
@@ -2003,5 +2157,52 @@ for line in sys.stdin:
         let res = execute_connector_call(&conn, "echo_secret", &json!({"tag": "ZIKA-42"}), None, true).await;
         assert!(res.ok, "MCP stdio tools/call failed: {:?}", res);
         assert!(res.output.contains("MCP_OK:ZIKA-42"));
+    }
+
+    #[tokio::test]
+    async fn builtin_web_connector_respects_sovereign_and_distills_local_url() {
+        let web = builtin_connectors()
+            .into_iter()
+            .find(|c| c.id == "web")
+            .expect("built-in @web connector must exist");
+        assert_eq!(web.kind, ConnectorKind::BuiltinWeb);
+
+        let blocked = execute_connector_call(
+            &web,
+            "fetch_url",
+            &json!({"url": "https://example.com/spec"}),
+            None,
+            true,
+        )
+        .await;
+        assert!(!blocked.ok, "sovereign=true must block public fetch_url");
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                let body = "<html><head><title>Live API Docs</title></head><body><main>Endpoint GET /v2/rules returns 6 rounds.</main></body></html>";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+
+        let ok = execute_connector_call(
+            &web,
+            "fetch_url",
+            &json!({"url": format!("http://127.0.0.1:{port}/docs")}),
+            None,
+            true,
+        )
+        .await;
+        assert!(ok.ok, "local loopback fetch_url should succeed: {:?}", ok);
+        assert!(ok.output.contains("Live API Docs"));
+        assert!(ok.output.contains("GET /v2/rules"));
     }
 }

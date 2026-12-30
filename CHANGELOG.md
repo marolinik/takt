@@ -2,6 +2,10 @@
 
 All notable milestones of **TAKT** are documented here.
 
+## [2.0.3] — Built-in Zero-Key `@web` Internet Search & URL Reader in TAKT Studio
+- **Built-in `@web` Quarantined Connector (`takt-web`, `takt-build`):** First-class `@web` connector exposing `web_search` (zero-key DuckDuckGo HTML + Wikipedia API fallback + crates.io + optional SearXNG / Brave + `.takt/facts.db` SQLite TTL cache) and `fetch_url` (direct webpage reader with pure-Rust HTML/script stripping and `Untrusted -> SanitizedFact` prompt-injection quarantine).
+- **1-Click `Web Off` / `Web On` Toggle (`takt-admin`):** Added instant top-bar toggle pill + Settings checkbox synchronized with `sovereign` lock so users stay 100% local-only by default and enable live web search & URL reading across Quick Ship planning, milestone builds, and direct repo loops in one click.
+
 ## [2.0.2] — Anti-Hollow-UI Browser Smoke Gate & Domain-Fidelity Planner
 - **Automatic Anti-Hollow-UI Browser Smoke Audit (`takt-uat`, `takt-build`):** Frontend/UI HTTP milestones can no longer lock a BLAKE3 guard with a 2-heading stub or empty `<div id="quiz"></div>` shell. TAKT automatically verifies HTML structure AND boots the live page in headless Chrome/Edge CDP to enforce `0` JS `pageerror`/`console.error`/`HTTP 5xx`, `>= 3` visible interactive controls (`button`/`input`/`select`/`canvas`), non-trivial rendered content, and zero unrendered empty app containers — feeding actionable diagnostics straight into the self-healing loop.
 - **Exact `TextMatcher` Failure Diagnostics (`takt-uat`):** Reports the exact missing `contains` substrings, forbidden `not_contains` hits, or regex mismatches on `body`, `header`, `stdout`, and `stderr` assertions instead of generic mismatch messages.

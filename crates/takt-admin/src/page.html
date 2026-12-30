@@ -310,6 +310,10 @@ input::placeholder,textarea::placeholder{color:#5a6477}
       <button id="btn-flow-pill" class="pill-btn ok" onclick="openFlowModal()" title="View live measured Flow and Addiction Score (0-100)">
         <span id="tb-flow-label">Flow --</span>
       </button>
+      <button id="btn-web-toggle" class="pill-btn" onclick="toggleWebSearch()" title="Toggle quarantined live internet search and URL reader (@web)">
+        <span class="dot" id="tb-web-dot"></span>
+        <span id="tb-web-label">Web Off</span>
+      </button>
       <button id="btn-sound-toggle" class="pill-btn" onclick="toggleSoundChimes()" title="Toggle subtle completion chimes">
         <span id="tb-sound-label">SFX On</span>
       </button>
@@ -840,9 +844,13 @@ input::placeholder,textarea::placeholder{color:#5a6477}
           <h3 style="margin:0">Privacy &amp; Role Routing</h3>
           <button class="btn sm" onclick="discoverLocalModels()">Auto-Discover Local Models</button>
         </div>
-        <label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;cursor:pointer">
-          <input id="m-sovereign" type="checkbox" style="width:auto">
+        <label style="display:flex;align-items:center;gap:8px;margin-bottom:8px;cursor:pointer">
+          <input id="m-sovereign" type="checkbox" style="width:auto" onchange="if(this.checked)document.getElementById('m-web-enabled').checked=false;">
           <span><strong>Sovereign lock:</strong> allow local &amp; private LAN endpoints only</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;cursor:pointer">
+          <input id="m-web-enabled" type="checkbox" style="width:auto" onchange="if(this.checked)document.getElementById('m-sovereign').checked=false;">
+          <span><strong>Live Internet Search (@web):</strong> enable quarantined zero-key web search &amp; URL reader (DuckDuckGo / Wikipedia / SearXNG)</span>
         </label>
         <div class="grid2" style="margin-bottom:10px">
           <div>
@@ -2317,16 +2325,50 @@ async function openSettingsModal() {
   await Promise.all([loadModels(), loadLimits()]);
 }
 
+let lastModelsData = null;
+
 function updateTopAiPill(m) {
+  lastModelsData = m;
   const gearName = m.builder || 'gear1_local';
   const info = (m.gears && m.gears[gearName]) || {};
   const model = info.model || 'unconfigured';
   const sov = !!m.sovereign;
+  const webOn = !!m.web_enabled && !sov;
   const pill = document.getElementById('btn-ai-pill');
   const dot = document.getElementById('tb-ai-dot');
   pill.className = 'pill-btn ' + (sov ? 'ok' : 'warn');
   dot.className = 'dot ' + (sov ? 'ok' : '');
-  document.getElementById('tb-ai-label').textContent = model + (sov ? ' (Local)' : ' (Cloud)');
+  document.getElementById('tb-ai-label').textContent = model + (sov ? ' (Local)' : ' (Web/Cloud)');
+  const wp = document.getElementById('btn-web-toggle');
+  const wd = document.getElementById('tb-web-dot');
+  const wl = document.getElementById('tb-web-label');
+  if (wp && wd && wl) {
+    wp.className = 'pill-btn ' + (webOn ? 'ok' : '');
+    wd.className = 'dot ' + (webOn ? 'ok' : '');
+    wl.textContent = webOn ? 'Web On' : 'Web Off';
+  }
+}
+
+async function toggleWebSearch() {
+  const curWeb = !!(lastModelsData && lastModelsData.web_enabled && !lastModelsData.sovereign);
+  const nextWeb = !curWeb;
+  try {
+    await api('PUT', '/api/models', {
+      web_enabled: nextWeb,
+      sovereign: !nextWeb,
+    });
+    await loadModels();
+    await refreshCapabilities();
+    notice(
+      'center-notice',
+      'ok',
+      nextWeb
+        ? 'Live @web Search & URL Reader ON — AI can now search the web and read URLs in prompts (quarantined).'
+        : 'Live @web Search OFF — Sovereign local-only lock restored.'
+    );
+  } catch (e) {
+    notice('center-notice', 'err', 'Failed toggling @web: ' + e.message);
+  }
 }
 
 async function loadModels() {
@@ -2334,6 +2376,8 @@ async function loadModels() {
     const data = await api('GET', '/api/models');
     updateTopAiPill(data);
     document.getElementById('m-sovereign').checked = !!data.sovereign;
+    const webChk = document.getElementById('m-web-enabled');
+    if (webChk) webChk.checked = !!data.web_enabled && !data.sovereign;
     document.getElementById('m-analyst').value = data.analyst || 'gear1_local';
     document.getElementById('m-builder').value = data.builder || 'gear1_local';
     keystoreAvailable = !!(data.keystore && data.keystore.available);
@@ -2383,13 +2427,17 @@ async function discoverLocalModels() {
 
 async function saveModelRoles() {
   try {
+    const webChk = document.getElementById('m-web-enabled');
+    const sov = document.getElementById('m-sovereign').checked;
     await api('PUT', '/api/models', {
-      sovereign: document.getElementById('m-sovereign').checked,
+      sovereign: sov,
+      web_enabled: webChk ? (webChk.checked && !sov) : false,
       analyst: document.getElementById('m-analyst').value,
       builder: document.getElementById('m-builder').value,
     });
-    notice('settings-msg', 'ok', 'Saved privacy and role settings.');
-    loadModels();
+    notice('settings-msg', 'ok', 'Saved privacy, web search, and role settings.');
+    await loadModels();
+    await refreshCapabilities();
   } catch (e) { notice('settings-msg', 'err', e.message); }
 }
 
@@ -3140,17 +3188,20 @@ function renderConnectorsManager() {
     const stDot = c.last_status === 'ok' ? 'ok' : (c.last_status === 'error' ? 'bad' : '');
     const lat = c.last_latency_ms != null ? (' ' + c.last_latency_ms + ' ms') : '';
     const toolsHtml = (c.tools || []).map(t => '<span class="badge info mono">' + esc(t.name) + '</span>').join('');
-    const target = c.kind === 'mcp_stdio' || c.kind === 'cli_tool'
-      ? ((c.command || '') + ' ' + (c.args || []).join(' ')).trim()
-      : ((c.method || 'GET') + ' ' + (c.url || ''));
+    const target = c.kind === 'builtin_web'
+      ? 'Built-in quarantined search (DuckDuckGo / Wikipedia / SearXNG) + URL page reader'
+      : (c.kind === 'mcp_stdio' || c.kind === 'cli_tool'
+        ? ((c.command || '') + ' ' + (c.args || []).join(' ')).trim()
+        : ((c.method || 'GET') + ' ' + (c.url || '')));
+    const isBuiltin = c.scope === 'builtin' || c.kind === 'builtin_web';
     return '<div class="cap-card conn">'
       + '<div class="between">'
       + '<div class="row"><span class="dot ' + stDot + '"></span><strong>' + esc(c.name) + '</strong><span class="badge info mono">@' + esc(c.id) + '</span><span class="badge">' + esc(c.kind) + '</span><span class="mono" style="font-size:10.5px;color:var(--muted)">' + esc(lat) + '</span></div>'
       + '<div class="row">' + renderModeSeg('conn', c.id, c.mode)
       + '<button class="btn sm primary" onclick="testConnectorLive(\'' + esc(c.id) + '\')">Test &amp; Discover</button>'
       + '<button class="btn sm" onclick="runConnectorSampleCall(\'' + esc(c.id) + '\')">Try Tool</button>'
-      + '<button class="btn sm" onclick="openConnectorEditor(\'' + esc(c.id) + '\')">Edit</button>'
-      + '<button class="btn sm danger" onclick="deleteConnectorUI(\'' + esc(c.id) + '\')">Delete</button></div>'
+      + (isBuiltin ? '' : '<button class="btn sm" onclick="openConnectorEditor(\'' + esc(c.id) + '\')">Edit</button>')
+      + (isBuiltin ? '' : '<button class="btn sm danger" onclick="deleteConnectorUI(\'' + esc(c.id) + '\')">Delete</button>') + '</div>'
       + '</div>'
       + '<div class="sub" style="margin:5px 0 3px">' + esc(c.description || '') + '</div>'
       + '<div class="mono" style="font-size:11px;color:var(--muted)">' + esc(target) + '</div>'
