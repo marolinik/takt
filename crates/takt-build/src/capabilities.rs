@@ -1945,11 +1945,18 @@ mod tests {
 
     #[tokio::test]
     async fn live_mcp_stdio_connector_discovers_and_calls_tools() {
-        let py = if std::process::Command::new("python").arg("--version").output().is_ok() {
-            "python"
-        } else {
-            "python3"
-        };
+        let py = ["python3", "python"]
+            .into_iter()
+            .find(|cand| {
+                std::process::Command::new(cand)
+                    .arg("--version")
+                    .output()
+                    .is_ok_and(|o| {
+                        o.status.success()
+                            && String::from_utf8_lossy(&o.stdout).starts_with("Python 3")
+                    })
+            })
+            .unwrap_or("python3");
         let script = r#"
 import sys, json
 for line in sys.stdin:

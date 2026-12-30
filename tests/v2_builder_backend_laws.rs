@@ -14,11 +14,15 @@ fn takt_bin() -> PathBuf {
 }
 
 fn python_cmd() -> &'static str {
-    if Command::new("python").arg("--version").output().is_ok() {
-        "python"
-    } else {
-        "python3"
+    for cand in ["python3", "python"] {
+        if let Ok(o) = Command::new(cand).arg("--version").output()
+            && o.status.success()
+            && String::from_utf8_lossy(&o.stdout).starts_with("Python 3")
+        {
+            return cand;
+        }
     }
+    "python3"
 }
 
 /// Simulated untrusted external coding agent script:
@@ -71,7 +75,9 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.reply(400, {"error": "bad"})
         d = load(); it = {"id": f"T-{d['n']}", "title": body["title"].strip()}; d["n"] += 1; d["items"].append(it); save(d)
         self.reply(201, it)
-http.server.ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+import socketserver as _ss
+_ss.ThreadingTCPServer.allow_reuse_address = True
+_ss.ThreadingTCPServer(("127.0.0.1", PORT), H).serve_forever()
 '''
 
 SERVER_M2_BUGGY = '''import http.server, json, os, sys, urllib.parse
@@ -97,7 +103,9 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.reply(400, {"error": "bad"})
         it = {"id": f"T-{MEM['n']}", "title": body["title"].strip()}; MEM["n"] += 1; MEM["items"].append(it)
         self.reply(201, it)
-http.server.ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+import socketserver as _ss
+_ss.ThreadingTCPServer.allow_reuse_address = True
+_ss.ThreadingTCPServer(("127.0.0.1", PORT), H).serve_forever()
 '''
 
 SERVER_M2_FIXED = '''import http.server, json, os, sys, urllib.parse
@@ -127,7 +135,9 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.reply(400, {"error": "bad"})
         d = load(); it = {"id": f"T-{d['n']}", "title": body["title"].strip()}; d["n"] += 1; d["items"].append(it); save(d)
         self.reply(201, it)
-http.server.ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+import socketserver as _ss
+_ss.ThreadingTCPServer.allow_reuse_address = True
+_ss.ThreadingTCPServer(("127.0.0.1", PORT), H).serve_forever()
 '''
 
 if mid == "M1":

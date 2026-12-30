@@ -16,11 +16,15 @@ fn takt_bin() -> PathBuf {
 }
 
 fn python_cmd() -> &'static str {
-    if Command::new("python").arg("--version").output().is_ok() {
-        "python"
-    } else {
-        "python3"
+    for cand in ["python3", "python"] {
+        if let Ok(o) = Command::new(cand).arg("--version").output()
+            && o.status.success()
+            && String::from_utf8_lossy(&o.stdout).starts_with("Python 3")
+        {
+            return cand;
+        }
     }
+    "python3"
 }
 
 /// M1 server: issue CRUD with persistence across restarts (hardened against hostile inputs).
@@ -74,7 +78,9 @@ class H(http.server.BaseHTTPRequestHandler):
         save(d)
         self.reply(201, item)
 
-http.server.ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+import socketserver as _ss
+_ss.ThreadingTCPServer.allow_reuse_address = True
+_ss.ThreadingTCPServer(("127.0.0.1", PORT), H).serve_forever()
 "#;
 
 /// M2 server WITH REGRESSION: adds `/api/search` (passing M2 tests!), but forgets to save DB
@@ -122,7 +128,9 @@ class H(http.server.BaseHTTPRequestHandler):
         # BUG: forgot to persist to DB_PATH!
         self.reply(201, item)
 
-http.server.ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+import socketserver as _ss
+_ss.ThreadingTCPServer.allow_reuse_address = True
+_ss.ThreadingTCPServer(("127.0.0.1", PORT), H).serve_forever()
 "#;
 
 /// M2 server FIXED: persists to DB_PATH AND supports `/api/search`.
@@ -180,7 +188,9 @@ class H(http.server.BaseHTTPRequestHandler):
         save(d)
         self.reply(201, item)
 
-http.server.ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+import socketserver as _ss
+_ss.ThreadingTCPServer.allow_reuse_address = True
+_ss.ThreadingTCPServer(("127.0.0.1", PORT), H).serve_forever()
 "#;
 
 #[test]

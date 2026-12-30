@@ -322,7 +322,10 @@ fn parse_list_headers(stderr: &str) -> Vec<BinaryKey> {
             let rest = rest.strip_prefix("unittests ").unwrap_or(rest);
             if let Some(open_pos) = rest.rfind(" (")
                 && let Some(inside) = rest[open_pos + 2..].strip_suffix(')')
-                && (inside.contains("deps/") || inside.contains("deps\\"))
+                && (inside.contains("deps/")
+                    || inside.contains("deps\\")
+                    || inside.contains("/out/")
+                    || inside.contains("\\out\\"))
             {
                 let src_path = rest[..open_pos].trim().replace('\\', "/");
                 let base = inside.rsplit(['/', '\\']).next().unwrap_or("");

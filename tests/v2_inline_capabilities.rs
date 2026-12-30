@@ -218,11 +218,17 @@ for line in sys.stdin:
     assert_eq!(st, 200, "{raw}");
 
     // 4. Add real MCP stdio connector, discover tools live, and call tool live!
-    let py = if Command::new("python").arg("--version").output().is_ok() {
-        "python"
-    } else {
-        "python3"
-    };
+    let py = ["python3", "python"]
+        .into_iter()
+        .find(|cand| {
+            Command::new(cand)
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| {
+                    o.status.success() && String::from_utf8_lossy(&o.stdout).starts_with("Python 3")
+                })
+        })
+        .unwrap_or("python3");
     let (st, raw) = http_req(
         port,
         "POST",

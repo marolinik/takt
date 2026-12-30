@@ -359,11 +359,15 @@ fn gear_to_name(gear: Gear) -> &'static str {
 // ---------------------------------------------------------------------------
 
 fn detect_python_bin() -> &'static str {
-    if Command::new("python").arg("--version").output().is_ok() {
-        "python"
-    } else {
-        "python3"
+    for cand in ["python3", "python"] {
+        if let Ok(o) = Command::new(cand).arg("--version").output()
+            && o.status.success()
+            && String::from_utf8_lossy(&o.stdout).starts_with("Python 3")
+        {
+            return cand;
+        }
     }
+    "python3"
 }
 
 fn default_target_hint(stack: StackProfile) -> String {

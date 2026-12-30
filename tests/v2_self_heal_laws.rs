@@ -19,11 +19,15 @@ use takt_build::{
 use takt_core::{ProviderKind, TaktConfig};
 
 fn python_cmd() -> &'static str {
-    if Command::new("python").arg("--version").output().is_ok() {
-        "python"
-    } else {
-        "python3"
+    for cand in ["python3", "python"] {
+        if let Ok(o) = Command::new(cand).arg("--version").output()
+            && o.status.success()
+            && String::from_utf8_lossy(&o.stdout).starts_with("Python 3")
+        {
+            return cand;
+        }
     }
+    "python3"
 }
 
 struct MockOpenAiServer {
@@ -204,7 +208,9 @@ class H(http.server.BaseHTTPRequestHandler):
         con.close()
         self.send_j(201, {"id": nid, "name": body["name"].strip()})
 
-http.server.ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+import socketserver as _ss
+_ss.ThreadingTCPServer.allow_reuse_address = True
+_ss.ThreadingTCPServer(("127.0.0.1", PORT), H).serve_forever()
 "#;
 
 const PARTIAL_SERVER_PY: &str = r#"import http.server, json, sys
@@ -227,7 +233,9 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         self.send_j(404, {"error": "missing items route"})
 
-http.server.ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+import socketserver as _ss
+_ss.ThreadingTCPServer.allow_reuse_address = True
+_ss.ThreadingTCPServer(("127.0.0.1", PORT), H).serve_forever()
 "#;
 
 #[tokio::test]

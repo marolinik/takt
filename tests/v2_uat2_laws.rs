@@ -14,11 +14,15 @@ fn takt_bin() -> PathBuf {
 }
 
 fn python_cmd() -> &'static str {
-    if Command::new("python").arg("--version").output().is_ok() {
-        "python"
-    } else {
-        "python3"
+    for cand in ["python3", "python"] {
+        if let Ok(o) = Command::new(cand).arg("--version").output()
+            && o.status.success()
+            && String::from_utf8_lossy(&o.stdout).starts_with("Python 3")
+        {
+            return cand;
+        }
     }
+    "python3"
 }
 
 /// Minimal Mini-Linear HTTP issue server written in stdlib Python.
@@ -117,7 +121,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         self.send_json(404, {"error": "unknown route"})
 
-http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+import socketserver as _ss
+_ss.ThreadingTCPServer.allow_reuse_address = True
+_ss.ThreadingTCPServer(("127.0.0.1", PORT), Handler).serve_forever()
 "#;
 
 #[test]

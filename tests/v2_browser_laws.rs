@@ -14,17 +14,21 @@ fn takt_bin() -> PathBuf {
 }
 
 fn python_cmd() -> &'static str {
-    if Command::new("python").arg("--version").output().is_ok() {
-        "python"
-    } else {
-        "python3"
+    for cand in ["python3", "python"] {
+        if let Ok(o) = Command::new(cand).arg("--version").output()
+            && o.status.success()
+            && String::from_utf8_lossy(&o.stdout).starts_with("Python 3")
+        {
+            return cand;
+        }
     }
+    "python3"
 }
 
 /// Full-stack Mini-Linear web app (HTML/CSS/JS Kanban UI + REST API + JSON disk persistence).
 /// When `BUGGY_UI=1`, clicking `#bug-btn` throws an uncaught JS error AND hits a 500 endpoint.
 const FULLSTACK_KANBAN_PY: &str = r#"
-import http.server, json, os, sys
+import http.server, json, os, socketserver, sys
 
 PORT = int(sys.argv[1])
 DB = os.environ["DB_PATH"]
@@ -149,7 +153,14 @@ class H(http.server.BaseHTTPRequestHandler):
                 return self.send_json(200, it)
         self.send_json(404, {"error": "not found"})
 
-http.server.ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+class FastSrv(http.server.ThreadingHTTPServer):
+    allow_reuse_address = True
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = "127.0.0.1"
+        self.server_port = self.server_address[1]
+
+FastSrv(("127.0.0.1", PORT), H).serve_forever()
 "#;
 
 #[test]

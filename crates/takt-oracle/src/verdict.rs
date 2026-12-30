@@ -220,7 +220,7 @@ pub fn parse_oracle_run(
 fn interleave_cargo_streams(stdout: &str, stderr: &str) -> String {
     static RUNNING_HDR_RE: OnceLock<Regex> = OnceLock::new();
     let running_re = RUNNING_HDR_RE.get_or_init(|| {
-        Regex::new(r"^\s*(?:Running\s+(?:unittests\s+)?.+?\(.*?deps[/\\][^/\\)]+\)|Doc-tests\s+\S+)")
+        Regex::new(r"^\s*(?:Running\s+(?:unittests\s+)?.+?\(.*?(?:deps|out)[/\\][^/\\)]+\)|Doc-tests\s+\S+)")
             .unwrap()
     });
     static SECTION_START_RE: OnceLock<Regex> = OnceLock::new();
@@ -297,7 +297,7 @@ pub fn parse_oracle_output(
 
     static RUNNING_RE: OnceLock<Regex> = OnceLock::new();
     let running_re = RUNNING_RE.get_or_init(|| {
-        Regex::new(r"^Running\s+(unittests\s+)?(.+?)\s+\(.*?deps[/\\]([^/\\)]+?)(?:-[0-9a-f]{8,})?(?:\.exe)?\)").unwrap()
+        Regex::new(r"^Running\s+(unittests\s+)?(.+?)\s+\(.*?(?:deps|out)[/\\]([^/\\)]+?)(?:-[0-9a-f]{8,})?(?:\.exe)?\)").unwrap()
     });
     static TEST_LINE_RE: OnceLock<Regex> = OnceLock::new();
     let test_re = TEST_LINE_RE
