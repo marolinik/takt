@@ -8,14 +8,28 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-10b981.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Built%20with-Pure%20Rust-10b981.svg)](Cargo.toml)
-[![Version](https://img.shields.io/badge/Release-v2.0.3-10b981.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Release-v2.1.0-10b981.svg)](CHANGELOG.md)
 [![Local-First](https://img.shields.io/badge/Privacy-Sovereign%20Local--First-0f172a.svg)](SECURITY.md)
 
 <br/>
 
-<img src="docs/assets/studio-hero.png" alt="TAKT Studio Workbench with 1-Click Quick Ship, inline @mention Skills & MCP autocomplete, and live diff stream" width="100%" />
+<img src="docs/assets/studio-hero.png" alt="TAKT Studio v2.1 2-Pane Chat-First Workbench with 4 Design Kits, Web On | Local LLM, and Break It Autopsy" width="100%" />
 
 </div>
+
+---
+
+## ⚡ Roast & Heal Any Vibe-Coded App (Zero Config)
+
+Point TAKT at **any existing Cursor, Lovable, Bolt, v0, or Claude Code folder** — zero `project.json` or test config required:
+
+```bash
+takt roast . --heal --card TAKT_ROAST.svg
+```
+
+TAKT auto-discovers routes, streams live hostile attacks (`malformed JSON`, `XSS`, `int64` overflow, `HTTP 5xx`, crashes) plus headless Chrome CDP DOM/console/320px audits, renders a **Crimson `1200×675` Vibe-Code Autopsy Card**, and with **1 click (`Auto-Heal & Seal BLAKE3 Proof`)** repairs the bugs live and flips the card to **Emerald (`0 ESCAPES · BLAKE3 SEALED`)**:
+
+<img src="docs/assets/studio-break-it.png" alt="TAKT Studio v2.1 Live Break It Arena catching 11 escapes with 1-click Auto-Heal & BLAKE3 Seal" width="100%" />
 
 ---
 
@@ -33,9 +47,10 @@ Every AI coding demo looks magical on prompt #1 — and collapses on prompt #4:
 1. **Sealed Hidden Checks (`takt-uat/2`)** — Every milestone generates both visible checks and **sealed hidden checks** (including server restart persistence tests) that the coding model is structurally prevented from ever reading.
 2. **Cumulative BLAKE3 Regression Guards** — Once Milestone `M1` is accepted, its full visible + hidden contract is sealed with BLAKE3. Every future milestone (`M2..MN`) and every compounded feature must pass **all prior locked guards with zero regressions**.
 3. **Built-in HTTP Hostile Probe Fuzzer & Anti-Hollow-UI Browser Gate** — Before any HTTP brick can lock, TAKT attacks it with malformed JSON, wrong field types, empty payloads, path traversal, and `int64` overflows (`0` crashes, `0` HTTP `5xx` required). On UI/frontend milestones, TAKT also boots the live page in headless Chrome/Edge CDP to reject blank heading-only stubs, JS `SyntaxError`/`pageerror`/`console.error`, and unrendered empty containers before locking the guard.
-4. **Autonomous Self-Healing + Scar Memory** — Captures real server `stderr` tracebacks, enforces a monotonic best-attempt snapshot ratchet (bad edits can never erase earlier progress), runs a clean-context Root-Cause Analyst on thrashing, audits unlocked contracts without weakening coverage, and saves cured lessons in `.takt/project/scars.json`.
-5. **Inline `@` Skills, Built-in `@web` Search & Live MCP Connectors** — Attach domain skills (`SKILL.md` compatible), toggle the built-in zero-key quarantined **`@web`** search & URL reader (`web_search` / `fetch_url` with `Untrusted -> SanitizedFact` prompt-injection stripping) in 1 click, or connect live **MCP JSON-RPC 2.0 (stdio / HTTP)**, **REST / OpenAPI**, and **local CLI** tools on-demand (`Auto` / `Always` / `Off` or inline `@mention`).
-6. **Verifiable Proof Receipts & 1-Click Docker Export** — Every shipped app produces a shareable cryptographic SVG certificate (`TAKT_PROOF.svg`), Markdown verification table, and standalone `Dockerfile` + start scripts.
+4. **Autonomous Self-Healing + SQLite WAL State & Scar Memory** — Captures real server `stderr` tracebacks, enforces a monotonic best-attempt snapshot ratchet (content-addressed Undo checkpoints in `.takt/studio.db` — zero NTFS hard-link aliasing!), runs a clean-context Root-Cause Analyst on thrashing, audits unlocked contracts without weakening coverage, and stores cured lessons in bitemporal SQLite WAL `takt-scars`.
+5. **Conversational 2-Pane Studio, 4 Design Kits & Click-to-Edit (`V`)** — Persistent streaming Agent Chat (real OpenAI-compatible SSE + multiplexed `/api/events`), Fast-Path Surgical Edits (`SEARCH/REPLACE`) without milestone spam, 4 zero-CDN art-directed Design Kits (`Broadcast Bold`, `Paper Light`, `Editorial`, `Precision Dark`), and isolated Click-to-Edit DOM inspection running on a dedicated second loopback proxy origin (`sandbox` + nonce-bound `postMessage`).
+6. **Orthogonal Sovereign Egress, Inline `@` Skills & Hash-Pinned MCP Paste-to-Install** — Splits `llm_egress` (`LocalOnly` default) from `web_access` (`SafePublic` default with post-DNS & redirect SSRF blocking) under a master `Air-Gapped` kill-switch. Paste any `mcpServers` JSON or `SKILL.md` directly into chat or the Skills drawer for a **BLAKE3 hash-pinned Approval Card** before attaching.
+7. **Verifiable Proof Receipts, `takt doctor --json` & 1-Click Docker Export** — Every shipped app produces a shareable cryptographic SVG certificate (`TAKT_PROOF.svg`), Markdown verification table, and standalone `Dockerfile` + start scripts; `takt doctor --json` reports CPU, RAM, NVIDIA GPU VRAM, toolchains, and Chrome CDP readiness (`DEGRADED_NO_BROWSER` when Chrome/Edge is absent).
 
 ---
 

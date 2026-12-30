@@ -449,7 +449,7 @@ async fn m4_standin_keystore_authenticates_and_never_leaks_to_files_or_output() 
     assert!(!list_out.contains("SENTINEL"));
 
     // 2. model test sends the key in Authorization header and never prints it
-    let mut router = GearboxRouter::new(cfg.clone()).with_key_store(store.clone());
+    let router = GearboxRouter::new(cfg.clone()).with_key_store(store.clone());
     let test_res = router.test_gear("gear2_fast").await.unwrap();
     assert_eq!(test_res.model, "secured-model");
     assert!(!format!("{test_res:?}").contains(SECRET));

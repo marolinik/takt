@@ -160,7 +160,7 @@ impl GearboxRouter {
         let Ok(ep) = self.endpoint_for(gear) else {
             return 32_768;
         };
-        if SovereignGuard::check_endpoint(&ep.endpoint, self.cfg.general.sovereign).is_err() {
+        if SovereignGuard::check_endpoint(&ep.endpoint, self.cfg.general.is_llm_local_only()).is_err() {
             return ep.context_length.unwrap_or(32_768);
         }
         let http = if SovereignGuard::is_local_url(&ep.endpoint) {
@@ -169,7 +169,7 @@ impl GearboxRouter {
             &self.client
         };
 
-        // 1. Try GET <origin>/health -> max_context (llama.cpp / Zika)
+        // 1. Try GET <origin>/health -> max_context (llama.cpp / local inference server)
         let base_no_v1 = ep
             .endpoint
             .trim_end_matches('/')
@@ -240,7 +240,7 @@ impl GearboxRouter {
         let g3_pct = self.pacer.remaining_pct();
         let max_races = configured_races.max(1);
 
-        if force_escalate && !self.cfg.general.sovereign {
+        if force_escalate && !self.cfg.general.is_llm_local_only() {
             if self.cfg.gearbox.gear3_frontier.is_some() && self.pacer.allow_manual_escalation() {
                 return GearDecision {
                     gear: Gear::G3Frontier,
@@ -260,7 +260,7 @@ impl GearboxRouter {
         }
 
         let is_thrashing = !matches!(thrash_state, ThrashState::Steady);
-        if is_thrashing && !self.cfg.general.sovereign {
+        if is_thrashing && !self.cfg.general.is_llm_local_only() {
             let thrash_label = match &thrash_state {
                 ThrashState::Repeated(h) => format!("Repeated error signature {}", h),
                 ThrashState::Oscillating(a, b) => format!("Oscillation cycle {} <-> {}", a, b),
@@ -365,7 +365,7 @@ impl GearboxRouter {
         reasoning_override: Option<ReasoningMode>,
     ) -> Result<ModelResponse> {
         let ep = self.endpoint_for(gear)?.clone();
-        SovereignGuard::check_endpoint(&ep.endpoint, self.cfg.general.sovereign)?;
+        SovereignGuard::check_endpoint(&ep.endpoint, self.cfg.general.is_llm_local_only())?;
 
         let gear_key_name = match gear {
             Gear::G0Deterministic | Gear::G1Local => self
@@ -392,6 +392,171 @@ impl GearboxRouter {
             self.pacer.record_usage(used.max(1));
         }
         Ok(resp)
+    }
+
+    /// Streams tokens live via `on_delta` (true SSE `"stream": true` for OpenAI-compatible endpoints
+    /// covering Cocoon, Ollama, vLLM, LM Studio, OpenAI, DeepSeek, OpenRouter; clean single-turn
+    /// emission fallback for Anthropic/Gemini). Returns the full assembled `ModelResponse`.
+    pub async fn send_messages_streaming<F>(
+        &self,
+        gear: Gear,
+        messages: &[ChatMessage],
+        max_tokens: usize,
+        temperature: f32,
+        reasoning_override: Option<ReasoningMode>,
+        mut on_delta: F,
+    ) -> Result<ModelResponse>
+    where
+        F: FnMut(&str) + Send,
+    {
+        let ep = self.endpoint_for(gear)?.clone();
+        SovereignGuard::check_endpoint(&ep.endpoint, self.cfg.general.is_llm_local_only())?;
+        if ep.provider != ProviderKind::OpenAiCompat {
+            let resp = self
+                .send_messages(gear, messages, max_tokens, temperature, reasoning_override)
+                .await?;
+            if !resp.content.is_empty() {
+                on_delta(&resp.content);
+            }
+            return Ok(resp);
+        }
+
+        let gear_key_name = match gear {
+            Gear::G0Deterministic | Gear::G1Local => self
+                .cfg
+                .gear1_credential_override
+                .as_deref()
+                .unwrap_or("gear1_local"),
+            Gear::G2FastCloud => "gear2_fast",
+            Gear::G3Frontier => "gear3_frontier",
+        };
+        let t0 = std::time::Instant::now();
+        let is_local = SovereignGuard::is_local_url(&ep.endpoint);
+        let http_client = if is_local {
+            &self.local_client
+        } else {
+            &self.client
+        };
+        let api_key = self
+            .key_store
+            .get_key(gear_key_name)
+            .ok()
+            .flatten()
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                ep.api_key_env
+                    .as_deref()
+                    .and_then(|k| std::env::var(k).ok())
+                    .filter(|s| !s.is_empty())
+            });
+        let reasoning = reasoning_override.unwrap_or_else(|| ep.effective_reasoning(is_local));
+        let url = format!("{}/chat/completions", ep.endpoint.trim_end_matches('/'));
+        let mut body = json!({
+            "model": ep.model,
+            "stream": true,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "messages": messages,
+        });
+        if reasoning == ReasoningMode::Off {
+            body["reasoning_effort"] = json!("none");
+        }
+        let mut req = http_client.post(&url).json(&body);
+        if let Some(key) = api_key {
+            req = req.bearer_auth(key);
+        }
+        let mut resp = req
+            .send()
+            .await
+            .with_context(|| format!("Failed connecting to streaming model endpoint {}", url))?;
+        if !resp.status().is_success() {
+            let st = resp.status();
+            let txt = resp.text().await.unwrap_or_default();
+            bail!(
+                "Streaming endpoint {} returned HTTP {}: {}",
+                url,
+                st,
+                txt.chars().take(240).collect::<String>()
+            );
+        }
+
+        let mut content = String::new();
+        let mut reasoning_content = String::new();
+        let mut finish_reason = "stop".to_string();
+        let mut model = ep.model.clone();
+        let mut prompt_tokens = 0usize;
+        let mut cached_tokens = 0usize;
+        let mut completion_tokens = 0usize;
+        let mut pending = String::new();
+
+        while let Some(chunk) = resp.chunk().await? {
+            pending.push_str(&String::from_utf8_lossy(&chunk));
+            while let Some(nl) = pending.find('\n') {
+                let line = pending[..nl].trim().to_string();
+                pending.drain(..=nl);
+                let Some(data) = line.strip_prefix("data:") else {
+                    continue;
+                };
+                let data = data.trim();
+                if data.is_empty() || data == "[DONE]" {
+                    continue;
+                }
+                let Ok(val) = serde_json::from_str::<serde_json::Value>(data) else {
+                    continue;
+                };
+                if let Some(m) = val["model"].as_str() {
+                    model = m.to_string();
+                }
+                if let Some(delta) = val["choices"][0]["delta"]["content"].as_str()
+                    && !delta.is_empty()
+                {
+                    content.push_str(delta);
+                    on_delta(delta);
+                }
+                if let Some(rdelta) = val["choices"][0]["delta"]["reasoning_content"].as_str()
+                    && !rdelta.is_empty()
+                {
+                    reasoning_content.push_str(rdelta);
+                }
+                if let Some(fr) = val["choices"][0]["finish_reason"].as_str()
+                    && !fr.is_empty()
+                {
+                    finish_reason = fr.to_string();
+                }
+                if let Some(pt) = val["usage"]["prompt_tokens"].as_u64() {
+                    prompt_tokens = pt as usize;
+                }
+                if let Some(ct) = val["usage"]["completion_tokens"].as_u64() {
+                    completion_tokens = ct as usize;
+                }
+                if let Some(c) = val["usage"]["prompt_tokens_details"]["cached_tokens"]
+                    .as_u64()
+                    .or_else(|| val["timings"]["cache_n"].as_u64())
+                {
+                    cached_tokens = c as usize;
+                }
+            }
+        }
+
+        if gear == Gear::G3Frontier {
+            let used = prompt_tokens + completion_tokens;
+            self.pacer.record_usage(used.max(1));
+        }
+
+        Ok(ModelResponse {
+            content,
+            reasoning_content: if reasoning_content.is_empty() {
+                None
+            } else {
+                Some(reasoning_content)
+            },
+            finish_reason,
+            model,
+            prompt_tokens,
+            cached_tokens,
+            completion_tokens,
+            duration_ms: t0.elapsed().as_millis(),
+        })
     }
 
     /// Sends a prompt-cache primer (`max_tokens: 16`, WO-001 §6.7).
@@ -457,7 +622,7 @@ impl GearboxRouter {
         introspection: &EnvIntrospection,
     ) -> Vec<OutcomeCard> {
         let ep = self.cfg.gearbox.gear1_local.clone();
-        if SovereignGuard::check_endpoint(&ep.endpoint, self.cfg.general.sovereign).is_ok() {
+        if SovereignGuard::check_endpoint(&ep.endpoint, self.cfg.general.is_llm_local_only()).is_ok() {
             let msgs = vec![
                 ChatMessage::system(
                     "Decompose the user's app/feature impulse into 3-5 verifiable outcome cards. \

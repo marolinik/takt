@@ -132,7 +132,8 @@ pub struct ProjectBuildAllReport {
 }
 
 // ---------------------------------------------------------------------------
-// Project Scar Memory (`.takt/project/scars.json`)
+// Project Scar Memory (backed by versioned SQLite WAL `takt-scars::ScarStore`)
+// Retires the legacy flat `.takt/project/scars.json` with one-time auto-migration.
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -144,16 +145,45 @@ pub struct ProjectScar {
     pub recorded_at: String,
 }
 
-fn project_scars_path(project_dir: &Path) -> std::path::PathBuf {
+fn legacy_project_scars_path(project_dir: &Path) -> std::path::PathBuf {
     project_meta_dir(project_dir).join("scars.json")
 }
 
+fn open_migrated_scar_store(project_dir: &Path) -> Option<takt_scars::ScarStore> {
+    let store = takt_scars::ScarStore::open(project_dir).ok()?;
+    let legacy = legacy_project_scars_path(project_dir);
+    if legacy.is_file() {
+        if let Ok(raw) = std::fs::read_to_string(&legacy)
+            && let Ok(list) = serde_json::from_str::<Vec<ProjectScar>>(&raw)
+        {
+            for s in list {
+                let _ = store.record_scar(&s.milestone_id, &s.signature, &s.lesson, &s.source);
+            }
+        }
+        let _ = std::fs::remove_file(&legacy);
+    }
+    Some(store)
+}
+
 pub fn load_project_scars(project_dir: &Path) -> Vec<ProjectScar> {
-    let path = project_scars_path(project_dir);
-    let Ok(raw) = std::fs::read_to_string(path) else {
+    let Some(store) = open_migrated_scar_store(project_dir) else {
         return Vec::new();
     };
-    serde_json::from_str(&raw).unwrap_or_default()
+    let Ok(scars) = store.list_all_active(40) else {
+        return Vec::new();
+    };
+    scars
+        .into_iter()
+        .map(|s| ProjectScar {
+            milestone_id: s.symbol_scope,
+            signature: s.error_signature,
+            lesson: s.lesson,
+            source: s.source,
+            recorded_at: chrono::DateTime::from_timestamp(s.valid_from, 0)
+                .map(|dt| dt.to_rfc3339())
+                .unwrap_or_default(),
+        })
+        .collect()
 }
 
 pub fn record_project_scar(
@@ -167,30 +197,8 @@ pub fn record_project_scar(
     if clean.is_empty() {
         return;
     }
-    let mut list = load_project_scars(project_dir);
-    if list
-        .iter()
-        .any(|s| s.signature == signature && s.lesson == clean)
-    {
-        return;
-    }
-    list.push(ProjectScar {
-        milestone_id: milestone_id.to_string(),
-        signature: signature.to_string(),
-        lesson: clean,
-        source: source.to_string(),
-        recorded_at: now_rfc3339_utc(),
-    });
-    if list.len() > 40 {
-        let drop_n = list.len() - 40;
-        list.drain(0..drop_n);
-    }
-    let path = project_scars_path(project_dir);
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Ok(body) = serde_json::to_string_pretty(&list) {
-        let _ = std::fs::write(path, body);
+    if let Some(store) = open_migrated_scar_store(project_dir) {
+        let _ = store.record_scar(milestone_id, signature, &clean, source);
     }
 }
 
@@ -322,7 +330,7 @@ pub fn failure_signature(ver: &MilestoneVerificationReport) -> String {
 /// Selects the next higher-capability gear when stuck on thrashing.
 /// Strictly respects `sovereign = true` (never escalates off `gear1_local` when locked local!).
 pub fn next_escalation_gear(cfg: &TaktConfig, current: Gear) -> Option<(Gear, &'static str)> {
-    if cfg.general.sovereign {
+    if cfg.general.is_llm_local_only() {
         return None;
     }
     match current {
@@ -957,7 +965,7 @@ async fn generate_milestone_uat_with_hint(
             0.2,
             &resolved_caps,
             project_dir,
-            cfg.general.sovereign,
+            cfg.general.is_web_air_gapped(),
             None,
             on_log,
         )
@@ -1332,7 +1340,7 @@ pub async fn build_milestone_self_healing(
         .filter(|s| !s.is_empty() && *s != "auto")
         .unwrap_or(&cfg.build.builder);
     let mut active_gear = gear_name_to_enum(initial_gear_name).unwrap_or(Gear::G1Local);
-    if cfg.general.sovereign && active_gear != Gear::G1Local {
+    if cfg.general.is_llm_local_only() && active_gear != Gear::G1Local {
         active_gear = Gear::G1Local;
     }
     let analyst_gear = gear_name_to_enum(&cfg.build.analyst).unwrap_or(Gear::G1Local);
@@ -1410,12 +1418,22 @@ pub async fn build_milestone_self_healing(
             None,
         ));
 
+        let design_kit = crate::design_kits::DesignKit::select_for_prompt(
+            &format!("{} {} {}", rec.name, rec.goal, milestone.goal),
+            None,
+        );
+        let design_kit_block = if rec.stack != crate::project::StackProfile::RustCli {
+            format!("\n{}\n", design_kit.prompt_directive())
+        } else {
+            String::new()
+        };
+
         let mut prompt = format!(
             "Project: {} (stack: {})\nMilestone {}: {}\nGoal: {}\n\n\
              ## Architecture Contract\n{}\n\n\
              ## Target & Visible Checks (hidden checks exist too — handle all edge cases & persistence!)\n{}\n\n\
              Visible contract JSON:\n{}\n\
-             {}{}{}{}\n\
+             {}{}{}{}{}\n\
              ## Current Workspace Files\n{}\n",
             rec.name,
             rec.stack.as_str(),
@@ -1426,6 +1444,7 @@ pub async fn build_milestone_self_healing(
             visible_plain,
             visible_json,
             prior_locked_vis,
+            design_kit_block,
             skills_sec,
             conns_sec,
             scars_text,
@@ -1467,7 +1486,7 @@ pub async fn build_milestone_self_healing(
             temp,
             &resolved_caps,
             project_dir,
-            cfg.general.sovereign,
+            cfg.general.is_web_air_gapped(),
             opts.cancel.as_ref(),
             &mut connector_cache,
             on_log,

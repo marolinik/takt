@@ -21,8 +21,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use takt_sandbox::SupervisedProcess;
 
 pub const FORMAT_V2_ID: &str = "takt-uat/2";
 const HTTP_BODY_CAP: usize = 2 * 1024 * 1024;
@@ -847,26 +848,12 @@ fn reserve_free_port() -> Result<u16, String> {
     Ok(port)
 }
 
-fn kill_process_tree(child: &mut Child) {
-    let pid = child.id();
-    #[cfg(windows)]
-    {
-        let _ = Command::new("taskkill")
-            .args(["/F", "/T", "/PID", &pid.to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
 struct ManagedServer {
     target: TargetV2,
     project_dir: PathBuf,
     workdir: PathBuf,
     port: u16,
-    child: Option<Child>,
+    child: Option<SupervisedProcess>,
 }
 
 impl ManagedServer {
@@ -944,8 +931,7 @@ impl ManagedServer {
             cmd.env(k, self.subst(v));
         }
 
-        let mut child = cmd
-            .spawn()
+        let mut child = SupervisedProcess::spawn(cmd, true, 0)
             .map_err(|e| format!("could not start server `{program}`: {e}"))?;
 
         let deadline = Instant::now() + Duration::from_secs(self.target.ready_timeout_s);
@@ -977,7 +963,7 @@ impl ManagedServer {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        kill_process_tree(&mut child);
+        child.terminate();
         let tail = self.stderr_tail(2000);
         let suffix = if tail.is_empty() {
             String::new()
@@ -992,14 +978,14 @@ impl ManagedServer {
 
     fn is_alive(&mut self) -> bool {
         match self.child.as_mut() {
-            Some(c) => matches!(c.try_wait(), Ok(None)),
+            Some(c) => c.is_alive(),
             None => false,
         }
     }
 
     fn stop(&mut self) {
         if let Some(mut c) = self.child.take() {
-            kill_process_tree(&mut c);
+            c.terminate();
         }
     }
 
@@ -1235,9 +1221,12 @@ fn run_command_step(
         command.env(k, subst(v));
     }
 
+    takt_sandbox::scrub_std_command_env(&mut command);
+    takt_sandbox::configure_std_process_group(&mut command);
     let mut child = command
         .spawn()
         .map_err(|e| ("spawn".to_string(), format!("cannot spawn `{program}`: {e}")))?;
+    let mut tree_guard = takt_sandbox::ProcessTreeGuard::attach(child.id(), 0);
 
     if let Some(mut sin) = child.stdin.take() {
         let bytes = interpolate_str(stdin_str, vars).into_bytes();
@@ -1261,11 +1250,14 @@ fn run_command_step(
     let exit_code: i32 = loop {
         match child.try_wait() {
             Ok(Some(st)) => {
+                tree_guard.disarm();
                 break st.code().unwrap_or(-1);
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    kill_process_tree(&mut child);
+                    tree_guard.terminate();
+                    let _ = child.kill();
+                    let _ = child.wait();
                     let _ = out_handle.join();
                     let _ = err_handle.join();
                     return Err((
@@ -1276,7 +1268,9 @@ fn run_command_step(
                 std::thread::sleep(Duration::from_millis(15));
             }
             Err(e) => {
-                kill_process_tree(&mut child);
+                tree_guard.terminate();
+                let _ = child.kill();
+                let _ = child.wait();
                 return Err(("spawn".to_string(), format!("wait error: {e}")));
             }
         }
@@ -2143,6 +2137,19 @@ fn harvest_probe_vars(doc: &UatDocV2, port: u16, set: SetFilter) -> BTreeMap<Str
     vars
 }
 
+/// Live streaming event emitted for every attack executed during `⚡ Break It` / HTTP hostile probe.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProbeStreamEvent {
+    pub index: usize,
+    pub total: usize,
+    pub method: String,
+    pub path: String,
+    pub label: String,
+    pub survived: bool,
+    pub outcome: String,
+    pub detail: String,
+}
+
 /// Runs the HTTP hostile-input probe against a `takt-uat/2` `"http"` target.
 /// Every planned hostile request must finish within 5 s, never crash the server,
 /// and never return HTTP `5xx`.
@@ -2151,6 +2158,19 @@ pub fn run_http_probe(
     project_dir: &Path,
     set: SetFilter,
 ) -> Result<ProbeReport, String> {
+    run_http_probe_with_events(doc, project_dir, set, |_| {})
+}
+
+/// Streaming variant of `run_http_probe` emitting a `ProbeStreamEvent` on each hostile attack.
+pub fn run_http_probe_with_events<F>(
+    doc: &UatDocV2,
+    project_dir: &Path,
+    set: SetFilter,
+    mut on_event: F,
+) -> Result<ProbeReport, String>
+where
+    F: FnMut(ProbeStreamEvent),
+{
     if doc.target.kind != "http" {
         return Err(format!(
             "HTTP probe requires target.kind == \"http\" (got `{}`)",
@@ -2217,16 +2237,27 @@ pub fn run_http_probe(
                     }
                     said.push_str(&trim_said(&tail));
                 }
+                let how = format!("http-{}", resp.status);
+                on_event(ProbeStreamEvent {
+                    index: ran,
+                    total: planned,
+                    method: call.method.clone(),
+                    path: call.path.clone(),
+                    label: call.label.clone(),
+                    survived: false,
+                    outcome: how.clone(),
+                    detail: said.clone(),
+                });
                 calls.push(ProbeDiedCall {
                     from: call.from.clone(),
                     step: call.step,
                     args: vec![call.method.clone(), call.path.clone()],
                     stdin: Some(call.label.clone()),
-                    how: format!("http-{}", resp.status),
+                    how,
                     said,
                 });
             }
-            Ok(_) => {
+            Ok(resp) => {
                 if !srv.is_alive() {
                     let tail = srv.stderr_tail(600);
                     let said = if tail.is_empty() {
@@ -2234,6 +2265,16 @@ pub fn run_http_probe(
                     } else {
                         format!("server exited | stderr: {}", trim_said(&tail))
                     };
+                    on_event(ProbeStreamEvent {
+                        index: ran,
+                        total: planned,
+                        method: call.method.clone(),
+                        path: call.path.clone(),
+                        label: call.label.clone(),
+                        survived: false,
+                        outcome: "server-crash".into(),
+                        detail: said.clone(),
+                    });
                     calls.push(ProbeDiedCall {
                         from: call.from.clone(),
                         step: call.step,
@@ -2242,16 +2283,38 @@ pub fn run_http_probe(
                         how: "server-crash".into(),
                         said,
                     });
+                } else {
+                    on_event(ProbeStreamEvent {
+                        index: ran,
+                        total: planned,
+                        method: call.method.clone(),
+                        path: call.path.clone(),
+                        label: call.label.clone(),
+                        survived: true,
+                        outcome: format!("http-{}", resp.status),
+                        detail: String::new(),
+                    });
                 }
             }
             Err(HttpError::Timeout) => {
+                let said = format!("no response within {PROBE_CALL_TIMEOUT_SECS} s");
+                on_event(ProbeStreamEvent {
+                    index: ran,
+                    total: planned,
+                    method: call.method.clone(),
+                    path: call.path.clone(),
+                    label: call.label.clone(),
+                    survived: false,
+                    outcome: "timeout".into(),
+                    detail: said.clone(),
+                });
                 calls.push(ProbeDiedCall {
                     from: call.from.clone(),
                     step: call.step,
                     args: vec![call.method.clone(), call.path.clone()],
                     stdin: Some(call.label.clone()),
                     how: "timeout".into(),
-                    said: format!("no response within {PROBE_CALL_TIMEOUT_SECS} s"),
+                    said,
                 });
                 let _ = srv.restart();
             }
@@ -2261,26 +2324,48 @@ pub fn run_http_probe(
                 } else {
                     "connection-drop"
                 };
+                let said = trim_said(&e);
+                on_event(ProbeStreamEvent {
+                    index: ran,
+                    total: planned,
+                    method: call.method.clone(),
+                    path: call.path.clone(),
+                    label: call.label.clone(),
+                    survived: false,
+                    outcome: how.into(),
+                    detail: said.clone(),
+                });
                 calls.push(ProbeDiedCall {
                     from: call.from.clone(),
                     step: call.step,
                     args: vec![call.method.clone(), call.path.clone()],
                     stdin: Some(call.label.clone()),
                     how: how.into(),
-                    said: trim_said(&e),
+                    said,
                 });
                 if !srv.is_alive() {
                     let _ = srv.restart();
                 }
             }
             Err(HttpError::Malformed(e)) => {
+                let said = trim_said(&e);
+                on_event(ProbeStreamEvent {
+                    index: ran,
+                    total: planned,
+                    method: call.method.clone(),
+                    path: call.path.clone(),
+                    label: call.label.clone(),
+                    survived: false,
+                    outcome: "malformed-http".into(),
+                    detail: said.clone(),
+                });
                 calls.push(ProbeDiedCall {
                     from: call.from.clone(),
                     step: call.step,
                     args: vec![call.method.clone(), call.path.clone()],
                     stdin: Some(call.label.clone()),
                     how: "malformed-http".into(),
-                    said: trim_said(&e),
+                    said,
                 });
             }
         }
@@ -2304,10 +2389,21 @@ pub struct UiSmokeAuditReport {
     pub path: String,
     pub passed: bool,
     pub browser_checked: bool,
+    /// Explicit verdict: `"PASSED"`, `"FAILED"`, or `"DEGRADED_NO_BROWSER"` (never silently hides missing Chrome/Edge).
+    #[serde(default = "default_ui_verdict")]
+    pub verdict: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_warning: Option<String>,
     pub html_bytes: usize,
     pub visible_controls: usize,
     pub rendered_text_len: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mobile_overflow_px: Option<i64>,
     pub issues: Vec<String>,
+}
+
+fn default_ui_verdict() -> String {
+    "PASSED".into()
 }
 
 /// Fast deterministic structural check on raw HTML served by a UI route.
@@ -2408,6 +2504,8 @@ pub fn run_ui_smoke_audit(
     let mut browser_checked = false;
     let mut visible_controls = 0usize;
     let mut rendered_text_len = 0usize;
+    let mut mobile_overflow_px: Option<i64> = None;
+    let mut browser_warning: Option<String> = None;
 
     if crate::browser::has_local_browser()
         && let Ok(mut sess) = CdpSession::launch(12)
@@ -2493,16 +2591,55 @@ pub fn run_ui_smoke_audit(
                     issues.push(format!("failed DOM completeness inspection: {e}"));
                 }
             }
+
+            // Deterministic 320px mobile overflow audit (reported cleanly, non-blocking for legacy desktop-only specs unless severe)
+            if sess
+                .call(
+                    "Emulation.setDeviceMetricsOverride",
+                    serde_json::json!({
+                        "width": 320,
+                        "height": 640,
+                        "deviceScaleFactor": 1,
+                        "mobile": true
+                    }),
+                    Duration::from_secs(3),
+                )
+                .is_ok()
+            {
+                sess.drain_events(Duration::from_millis(80));
+                if let Ok(ov) = sess.eval_value(
+                    "Math.max(0, Math.round((document.documentElement?.scrollWidth || 0) - window.innerWidth))",
+                    Duration::from_secs(3),
+                ) {
+                    mobile_overflow_px = ov.as_i64();
+                }
+            }
         }
+    } else {
+        browser_warning = Some(
+            "DEGRADED_NO_BROWSER: Chrome/Edge binary not found locally — live DOM, JS console, and 320px mobile audits were skipped (install Chrome/Edge or set TAKT_BROWSER_PATH)".into(),
+        );
     }
+
+    let passed = issues.is_empty();
+    let verdict = if !passed {
+        "FAILED".to_string()
+    } else if !browser_checked {
+        "DEGRADED_NO_BROWSER".to_string()
+    } else {
+        "PASSED".to_string()
+    };
 
     Ok(UiSmokeAuditReport {
         path: ui_path.to_string(),
-        passed: issues.is_empty(),
+        passed,
         browser_checked,
+        verdict,
+        browser_warning,
         html_bytes: html.len(),
         visible_controls,
         rendered_text_len,
+        mobile_overflow_px,
         issues,
     })
 }

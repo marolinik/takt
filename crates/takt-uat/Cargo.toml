@@ -8,4 +8,5 @@ license.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+takt-sandbox.workspace = true
 tempfile.workspace = true

@@ -4,10 +4,15 @@
 //! `Host` header validation on mutating requests, zero external network assets,
 //! and OS credential store integration for model API keys.
 
+pub mod events;
+pub mod preview_proxy;
 pub mod studio;
+pub mod v21_api;
 
+use crate::events::EventBus;
+use crate::preview_proxy::PreviewInspectorProxy;
 use crate::studio::{
-    AppPreviewManager, FlowTelemetryStore, JobRegistry, browse_directory, build_proof_card,
+    AppPreviewManager, JobRegistry, browse_directory, build_proof_card, doctor_hardware_report,
     export_standalone_bundle, git_commit_all, git_diff_report, git_init_repo, git_revert_all,
     git_status_report, probe_openai_endpoint_models, read_file_tree, read_safe_file,
     run_workspace_test_cmd, slugify_project_prompt, strip_unc_prefix, write_safe_file,
@@ -36,8 +41,8 @@ use takt_build::{
     strip_sealed_v2, takt_engine, takt_uat, validate_build_folder, verify_milestone,
 };
 use takt_core::{
-    EndpointConfig, LoopContract, LoopEvent, LoopOutcome, PolicyConfig, ProviderKind, RatchetMode,
-    TaktConfig,
+    EndpointConfig, LlmEgressPolicy, LoopContract, LoopEvent, LoopOutcome, PolicyConfig,
+    ProviderKind, RatchetMode, TaktConfig, WebAccessPolicy,
 };
 use takt_router::{GearboxRouter, discover_providers};
 use takt_sec::{KeyStore, SovereignGuard, default_key_store, key_source};
@@ -46,6 +51,10 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 
 pub const ADMIN_PAGE_HTML: &str = include_str!("page.html");
+pub const STUDIO_CSS: &str = include_str!("studio.css");
+pub const STUDIO_JS: &str = include_str!("studio.js");
+
+const STUDIO_CSP_HEADER: &str = "Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src http://127.0.0.1:* http://localhost:*; base-uri 'none'; object-src 'none'; frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n";
 
 const MAX_REQ_BYTES: usize = 4 * 1024 * 1024;
 
@@ -111,19 +120,20 @@ struct ActiveBuild {
     inbox: Arc<BuildInbox>,
 }
 
-struct AdminState {
-    workspace: Mutex<PathBuf>,
-    port: u16,
-    token: String,
-    key_store: Arc<dyn KeyStore>,
+pub(crate) struct AdminState {
+    pub(crate) workspace: Mutex<PathBuf>,
+    pub(crate) port: u16,
+    pub(crate) token: String,
+    pub(crate) key_store: Arc<dyn KeyStore>,
     active: Mutex<HashMap<String, ActiveBuild>>,
-    jobs: Arc<JobRegistry>,
-    preview: Arc<AppPreviewManager>,
-    flow: Arc<FlowTelemetryStore>,
+    pub(crate) events: Arc<EventBus>,
+    pub(crate) jobs: Arc<JobRegistry>,
+    pub(crate) preview: Arc<AppPreviewManager>,
+    pub(crate) preview_proxy: Arc<PreviewInspectorProxy>,
 }
 
 impl AdminState {
-    fn current_workspace(&self) -> PathBuf {
+    pub(crate) fn current_workspace(&self) -> PathBuf {
         self.workspace.lock().unwrap().clone()
     }
 }
@@ -150,6 +160,10 @@ pub async fn run_studio_server(
     let listener = TcpListener::bind(("127.0.0.1", port)).await?;
     let actual_port = listener.local_addr()?.port();
     let token = generate_token()?;
+    let inspector_nonce = generate_token()?;
+    let preview_proxy = PreviewInspectorProxy::start(actual_port, inspector_nonce).await?;
+    let events = EventBus::new();
+    let jobs = JobRegistry::with_event_bus(Arc::clone(&events));
     let url = format!("http://127.0.0.1:{actual_port}/?token={token}");
 
     println!("ADMIN {url}");
@@ -165,9 +179,10 @@ pub async fn run_studio_server(
         token,
         key_store: default_key_store(),
         active: Mutex::new(HashMap::new()),
-        jobs: JobRegistry::new(),
+        events,
+        jobs,
         preview: AppPreviewManager::new(),
-        flow: FlowTelemetryStore::open_default(),
+        preview_proxy,
     });
 
     loop {
@@ -376,7 +391,17 @@ fn is_local_host_header(host: &str, port: u16) -> bool {
     allowed.iter().any(|a| a == &h)
 }
 
-fn parse_query_param(query: &str, key: &str) -> Option<String> {
+fn is_local_origin_header(origin: &str, port: u16) -> bool {
+    let o = origin.trim().trim_end_matches('/').to_ascii_lowercase();
+    let allowed = [
+        format!("http://127.0.0.1:{port}"),
+        format!("http://localhost:{port}"),
+        format!("http://[::1]:{port}"),
+    ];
+    allowed.iter().any(|a| a == &o)
+}
+
+pub(crate) fn parse_query_param(query: &str, key: &str) -> Option<String> {
     for pair in query.split('&') {
         if let Some((k, v)) = pair.split_once('=')
             && k == key
@@ -506,7 +531,7 @@ async fn write_response(
     Ok(())
 }
 
-async fn write_json(stream: &mut TcpStream, status: u16, reason: &str, val: &Value) -> Result<()> {
+pub(crate) async fn write_json(stream: &mut TcpStream, status: u16, reason: &str, val: &Value) -> Result<()> {
     let body = serde_json::to_string(val)?;
     write_response(
         stream,
@@ -523,6 +548,47 @@ async fn handle_conn(mut stream: TcpStream, state: Arc<AdminState>) -> Result<()
     let Some(req) = read_request(&mut stream).await? else {
         return Ok(());
     };
+
+    // Static Studio shell assets (`/__takt/studio.css`, `/__takt/studio.js`) carry zero secrets
+    // or workspace data; allow loopback `GET` so `<link>` / `<script>` tags load cleanly after
+    // `history.replaceState` scrubs `?token=` from the URL bar.
+    if req.method == "GET" && matches!(req.path.as_str(), "/__takt/studio.css" | "/__takt/studio.js")
+    {
+        let host_ok = req
+            .headers
+            .get("host")
+            .is_some_and(|h| is_local_host_header(h, state.port));
+        if !host_ok {
+            return write_json(
+                &mut stream,
+                403,
+                "Forbidden",
+                &json!({"error": "Host header must be this machine"}),
+            )
+            .await;
+        }
+        return if req.path == "/__takt/studio.css" {
+            write_response(
+                &mut stream,
+                200,
+                "OK",
+                "text/css; charset=utf-8",
+                "X-Content-Type-Options: nosniff\r\n",
+                STUDIO_CSS.as_bytes(),
+            )
+            .await
+        } else {
+            write_response(
+                &mut stream,
+                200,
+                "OK",
+                "application/javascript; charset=utf-8",
+                "X-Content-Type-Options: nosniff\r\n",
+                STUDIO_JS.as_bytes(),
+            )
+            .await
+        };
+    }
 
     let is_mutating = matches!(req.method.as_str(), "POST" | "PUT" | "DELETE" | "PATCH");
     let hdr_tok = req.headers.get("x-takt-token").map(String::as_str);
@@ -560,6 +626,17 @@ async fn handle_conn(mut stream: TcpStream, state: Arc<AdminState>) -> Result<()
             )
             .await;
         }
+        if let Some(origin) = req.headers.get("origin")
+            && !is_local_origin_header(origin, state.port)
+        {
+            return write_json(
+                &mut stream,
+                403,
+                "Forbidden",
+                &json!({"error": "Origin header does not match Studio loopback origin"}),
+            )
+            .await;
+        }
     }
 
     // Route dispatch
@@ -570,11 +647,34 @@ async fn handle_conn(mut stream: TcpStream, state: Arc<AdminState>) -> Result<()
                 200,
                 "OK",
                 "text/html; charset=utf-8",
-                "",
+                STUDIO_CSP_HEADER,
                 ADMIN_PAGE_HTML.as_bytes(),
             )
             .await
         }
+        ("GET", "/__takt/studio.css") => {
+            write_response(
+                &mut stream,
+                200,
+                "OK",
+                "text/css; charset=utf-8",
+                "X-Content-Type-Options: nosniff\r\n",
+                STUDIO_CSS.as_bytes(),
+            )
+            .await
+        }
+        ("GET", "/__takt/studio.js") => {
+            write_response(
+                &mut stream,
+                200,
+                "OK",
+                "application/javascript; charset=utf-8",
+                "X-Content-Type-Options: nosniff\r\n",
+                STUDIO_JS.as_bytes(),
+            )
+            .await
+        }
+        ("GET", "/api/events") => handle_get_events_sse(&mut stream, &state, &req).await,
         ("GET", "/api/health") => {
             write_json(
                 &mut stream,
@@ -618,8 +718,32 @@ async fn handle_conn(mut stream: TcpStream, state: Arc<AdminState>) -> Result<()
         ("POST", "/api/projects/quick-ship") => {
             handle_post_project_quick_ship(&mut stream, &state, &req.body).await
         }
-        ("GET", "/api/flow") => handle_get_flow(&mut stream, &state).await,
-        ("POST", "/api/flow/event") => handle_post_flow_event(&mut stream, &state, &req.body).await,
+        ("GET", "/api/doctor") => handle_get_doctor(&mut stream, &state).await,
+        ("GET", "/api/design-kits") => v21_api::handle_get_design_kits(&mut stream).await,
+        ("GET", "/api/chat/turns") => {
+            v21_api::handle_get_chat_turns(&mut stream, &state, &req.query).await
+        }
+        ("POST", "/api/chat/send") => {
+            v21_api::handle_post_chat_send(&mut stream, &state, &req.body).await
+        }
+        ("POST", "/api/chat/undo") => {
+            v21_api::handle_post_chat_undo(&mut stream, &state, &req.body).await
+        }
+        ("POST", "/api/roast") => {
+            v21_api::handle_post_roast(&mut stream, &state, &req.body, false).await
+        }
+        ("POST", "/api/roast/heal") => {
+            v21_api::handle_post_roast(&mut stream, &state, &req.body, true).await
+        }
+        ("POST", "/api/preview/start-workspace") => {
+            v21_api::handle_post_preview_start_workspace(&mut stream, &state, &req.body).await
+        }
+        ("POST", "/api/capabilities/paste-preview") => {
+            v21_api::handle_post_paste_preview(&mut stream, &req.body).await
+        }
+        ("POST", "/api/capabilities/paste-install") => {
+            v21_api::handle_post_paste_install(&mut stream, &state, &req.body).await
+        }
         ("GET", "/api/capabilities") => {
             handle_get_capabilities(&mut stream, &state, &req.query).await
         }
@@ -650,10 +774,18 @@ async fn handle_conn(mut stream: TcpStream, state: Arc<AdminState>) -> Result<()
             write_json(&mut stream, 200, "OK", &json!({"jobs": list})).await
         }
         ("GET", "/api/preview/status") => {
-            let st = state.preview.status();
+            let mut st = state.preview.status();
+            let app_port = st.get("port").and_then(|v| v.as_u64()).map(|p| p as u16);
+            state.preview_proxy.set_target_port(app_port);
+            if let Some(obj) = st.as_object_mut() {
+                obj.insert("proxy_url".into(), json!(state.preview_proxy.preview_url()));
+                obj.insert("proxy_origin".into(), json!(state.preview_proxy.proxy_origin()));
+                obj.insert("inspector_nonce".into(), json!(state.preview_proxy.nonce()));
+            }
             write_json(&mut stream, 200, "OK", &st).await
         }
         ("POST", "/api/preview/stop") => {
+            state.preview_proxy.set_target_port(None);
             let res = state.preview.stop();
             write_json(&mut stream, 200, "OK", &res).await
         }
@@ -1436,8 +1568,11 @@ async fn handle_get_models(stream: &mut TcpStream, state: &Arc<AdminState>) -> R
     let needs_setup = !home_cfg_exists && !env_configured;
     let payload = json!({
         "needs_setup": needs_setup,
-        "sovereign": cfg.general.sovereign,
-        "web_enabled": cfg.web.enabled && !cfg.general.sovereign,
+        "sovereign": cfg.general.is_llm_local_only(),
+        "llm_egress": if cfg.general.is_llm_local_only() { "local_only" } else { "cloud_allowed" },
+        "web_access": if cfg.general.is_web_air_gapped() { "air_gapped" } else { "safe_public" },
+        "air_gapped": cfg.general.air_gapped,
+        "web_enabled": cfg.web.enabled && !cfg.general.is_web_air_gapped(),
         "web_provider": cfg.web.provider,
         "analyst": cfg.build.analyst,
         "builder": cfg.build.builder,
@@ -1457,6 +1592,9 @@ async fn handle_get_models(stream: &mut TcpStream, state: &Arc<AdminState>) -> R
 #[derive(Deserialize)]
 struct PutModelRolesBody {
     sovereign: Option<bool>,
+    llm_egress: Option<String>,
+    web_access: Option<String>,
+    air_gapped: Option<bool>,
     web_enabled: Option<bool>,
     analyst: Option<String>,
     builder: Option<String>,
@@ -1478,13 +1616,56 @@ async fn handle_put_model_roles(stream: &mut TcpStream, body: &str) -> Result<()
     let mut cfg = TaktConfig::load_home_or_default().unwrap_or_default();
     if let Some(sov) = parsed.sovereign {
         cfg.general.sovereign = sov;
+        cfg.general.llm_egress = Some(if sov {
+            LlmEgressPolicy::LocalOnly
+        } else {
+            LlmEgressPolicy::CloudAllowed
+        });
+    }
+    if let Some(ref le) = parsed.llm_egress {
+        match le.as_str() {
+            "local_only" => {
+                cfg.general.sovereign = true;
+                cfg.general.llm_egress = Some(LlmEgressPolicy::LocalOnly);
+            }
+            "cloud_allowed" => {
+                cfg.general.sovereign = false;
+                cfg.general.llm_egress = Some(LlmEgressPolicy::CloudAllowed);
+            }
+            _ => {}
+        }
+    }
+    if let Some(ag) = parsed.air_gapped {
+        cfg.general.air_gapped = ag;
+        if ag {
+            cfg.general.web_access = WebAccessPolicy::AirGapped;
+        }
+    }
+    if let Some(ref wa) = parsed.web_access {
+        match wa.as_str() {
+            "safe_public" => {
+                cfg.general.web_access = WebAccessPolicy::SafePublic;
+                cfg.general.air_gapped = false;
+            }
+            "air_gapped" => {
+                cfg.general.web_access = WebAccessPolicy::AirGapped;
+            }
+            _ => {}
+        }
     }
     if let Some(web_on) = parsed.web_enabled {
+        // Neon Law 0.6: Toggling Web On/Off NEVER relaxes `llm_egress: LocalOnly`!
         cfg.web.enabled = web_on;
+        if web_on {
+            cfg.general.web_access = WebAccessPolicy::SafePublic;
+            cfg.general.air_gapped = false;
+        } else {
+            cfg.general.web_access = WebAccessPolicy::AirGapped;
+        }
         let _ = set_connector_mode(
             "web",
             if web_on {
-                CapabilityMode::Always
+                CapabilityMode::Auto
             } else {
                 CapabilityMode::Off
             },
@@ -1698,7 +1879,7 @@ async fn handle_test_gear(
             .await;
         }
     };
-    if let Err(e) = SovereignGuard::check_endpoint(&ep.endpoint, cfg.general.sovereign) {
+    if let Err(e) = SovereignGuard::check_endpoint(&ep.endpoint, cfg.general.is_llm_local_only()) {
         return write_json(
             stream,
             200,
@@ -1904,7 +2085,7 @@ fn find_build_record(state: &AdminState, id: &str) -> Option<(PathBuf, BuildReco
     found.into_iter().find(|(_, r)| r.id == id)
 }
 
-fn find_project_record(state: &AdminState, id: &str) -> Option<(PathBuf, ProjectRecord)> {
+pub(crate) fn find_project_record(state: &AdminState, id: &str) -> Option<(PathBuf, ProjectRecord)> {
     scan_workspace_projects(&state.current_workspace())
         .into_iter()
         .find(|(_, r)| r.id == id || r.name == id)
@@ -2404,7 +2585,6 @@ async fn handle_post_project_milestone_build(
     };
     let parsed: MilestoneBuildBody = serde_json::from_str(body).unwrap_or_default();
     let jobs = Arc::clone(&state.jobs);
-    let flow_bg = Arc::clone(&state.flow);
     let job_id = jobs.start(
         "milestone_build",
         format!("{} / {}", rec.name, mid),
@@ -2438,14 +2618,6 @@ async fn handle_post_project_milestone_build(
         .await;
         match res {
             Ok(rep) => {
-                if rep.accepted {
-                    let probes = rep
-                        .verification
-                        .as_ref()
-                        .and_then(|v| v.probe_ran)
-                        .unwrap_or(0) as u64;
-                    flow_bg.record_brick_locked(probes, rep.attempts > 1);
-                }
                 let msg = if rep.accepted {
                     format!(
                         "Milestone {mid_owned} ACCEPTED & GUARD LOCKED ({} file(s), {} attempt(s))",
@@ -2482,7 +2654,6 @@ async fn handle_post_project_build_all(
     };
     let parsed: MilestoneBuildBody = serde_json::from_str(body).unwrap_or_default();
     let jobs = Arc::clone(&state.jobs);
-    let flow_bg = Arc::clone(&state.flow);
     let job_id = jobs.start(
         "project_build_all",
         rec.name.clone(),
@@ -2515,19 +2686,6 @@ async fn handle_post_project_build_all(
         .await;
         match res {
             Ok(rep) => {
-                for r in &rep.completed {
-                    if r.accepted {
-                        let probes = r
-                            .verification
-                            .as_ref()
-                            .and_then(|v| v.probe_ran)
-                            .unwrap_or(0) as u64;
-                        flow_bg.record_brick_locked(probes, r.attempts > 1);
-                    }
-                }
-                if rep.all_accepted {
-                    flow_bg.record_app_shipped();
-                }
                 let msg = if rep.all_accepted {
                     format!("All {} completed milestone(s) ACCEPTED & GUARD LOCKED", rep.completed.len())
                 } else if rep.cancelled {
@@ -2943,63 +3101,91 @@ async fn handle_post_project_preview_start(
     })
     .await?;
     match res {
-        Ok(val) => {
-            state.flow.record_live_launch();
+        Ok(mut val) => {
+            let app_port = val.get("port").and_then(|v| v.as_u64()).map(|p| p as u16);
+            state.preview_proxy.set_target_port(app_port);
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("proxy_url".into(), json!(state.preview_proxy.preview_url()));
+                obj.insert("proxy_origin".into(), json!(state.preview_proxy.proxy_origin()));
+                obj.insert("inspector_nonce".into(), json!(state.preview_proxy.nonce()));
+            }
+            state.events.publish("preview_ready", val.clone());
             write_json(stream, 200, "OK", &val).await
         }
         Err(e) => write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await,
     }
 }
 
-async fn handle_get_flow(stream: &mut TcpStream, state: &Arc<AdminState>) -> Result<()> {
-    let projects = scan_workspace_projects(&state.current_workspace());
-    let mut ws_bricks = 0u64;
-    let mut ws_apps = 0u64;
-    let mut ws_probes = 0u64;
-    for (_, p) in &projects {
-        let mut all_ok = !p.milestones.is_empty();
-        for m in &p.milestones {
-            if m.status == MilestoneStatus::Accepted {
-                ws_bricks += 1;
-                if let Some(ref v) = m.last_verification {
-                    ws_probes += v.probe_ran.unwrap_or(0) as u64;
-                }
-            } else {
-                all_ok = false;
-            }
-        }
-        if all_ok {
-            ws_apps += 1;
-        }
-    }
-    let snap = state.flow.snapshot(ws_bricks, ws_apps, ws_probes);
-    write_json(stream, 200, "OK", &snap).await
-}
-
-#[derive(Deserialize)]
-struct FlowEventBody {
-    kind: String,
-    #[serde(default)]
-    value_ms: Option<u64>,
-    #[serde(default)]
-    sound_enabled: Option<bool>,
-}
-
-async fn handle_post_flow_event(
+async fn handle_get_events_sse(
     stream: &mut TcpStream,
     state: &Arc<AdminState>,
-    body: &str,
+    req: &HttpRequest,
 ) -> Result<()> {
-    let parsed: FlowEventBody = match serde_json::from_str(body) {
-        Ok(b) => b,
-        Err(e) => {
-            return write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await;
+    let last_id: u64 = req
+        .headers
+        .get("last-event-id")
+        .and_then(|s| s.trim().parse().ok())
+        .or_else(|| parse_query_param(&req.query, "last_event_id").and_then(|s| s.parse().ok()))
+        .unwrap_or(0);
+
+    let head = "HTTP/1.1 200 OK\r\n\
+                Content-Type: text/event-stream; charset=utf-8\r\n\
+                Cache-Control: no-cache, no-store\r\n\
+                X-Accel-Buffering: no\r\n\
+                Connection: keep-alive\r\n\r\n";
+    stream.write_all(head.as_bytes()).await?;
+    let hello = format!(
+        "event: ready\ndata: {}\n\n",
+        json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "proxy_origin": state.preview_proxy.proxy_origin(),
+        })
+    );
+    stream.write_all(hello.as_bytes()).await?;
+    if last_id > 0 {
+        for ev in state.events.replay_since(last_id) {
+            stream.write_all(ev.to_sse_frame().as_bytes()).await?;
         }
-    };
-    state
-        .flow
-        .record_ui_event(&parsed.kind, parsed.value_ms, parsed.sound_enabled);
-    handle_get_flow(stream, state).await
+    }
+    stream.flush().await?;
+
+    let mut rx = state.events.subscribe();
+    let mut keepalive = tokio::time::interval(std::time::Duration::from_secs(15));
+    keepalive.tick().await;
+    loop {
+        tokio::select! {
+            _ = keepalive.tick() => {
+                if stream.write_all(b": keepalive\n\n").await.is_err() {
+                    break;
+                }
+                let _ = stream.flush().await;
+            }
+            msg = rx.recv() => {
+                match msg {
+                    Ok(ev) => {
+                        if stream.write_all(ev.to_sse_frame().as_bytes()).await.is_err() {
+                            break;
+                        }
+                        let _ = stream.flush().await;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        if stream.write_all(b"event: resync\ndata: {}\n\n").await.is_err() {
+                            break;
+                        }
+                        let _ = stream.flush().await;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn handle_get_doctor(stream: &mut TcpStream, state: &Arc<AdminState>) -> Result<()> {
+    let ws = state.current_workspace();
+    let rep = tokio::task::spawn_blocking(move || doctor_hardware_report(&ws)).await?;
+    write_json(stream, 200, "OK", &rep).await
 }
 
 #[derive(Deserialize)]
@@ -3079,11 +3265,11 @@ async fn handle_post_project_quick_ship(
         }
     };
 
-    state.flow.record_one_shot();
     let auto_build = parsed.auto_build.unwrap_or(true);
     let jobs = Arc::clone(&state.jobs);
-    let flow_bg = Arc::clone(&state.flow);
     let preview_bg = Arc::clone(&state.preview);
+    let proxy_bg = Arc::clone(&state.preview_proxy);
+    let events_bg = Arc::clone(&state.events);
     let job_id = jobs.start(
         "quick_ship",
         rec.name.clone(),
@@ -3156,18 +3342,7 @@ async fn handle_post_project_quick_ship(
                 .await
                 {
                     Ok(rep) => {
-                        for r in &rep.completed {
-                            if r.accepted {
-                                let probes = r
-                                    .verification
-                                    .as_ref()
-                                    .and_then(|v| v.probe_ran)
-                                    .unwrap_or(0) as u64;
-                                flow_bg.record_brick_locked(probes, r.attempts > 1);
-                            }
-                        }
                         if rep.all_accepted {
-                            flow_bg.record_app_shipped();
                             // Auto-launch Live App Preview when every brick locks!
                             let uat_files: Vec<String> = takt_build::load_project(&proj_dir)
                                 .map(|p| {
@@ -3180,12 +3355,20 @@ async fn handle_post_project_quick_ship(
                             let pdir2 = proj_dir.clone();
                             let pid2 = pid.clone();
                             let pname2 = pname.clone();
-                            if let Ok(Ok(pv)) = tokio::task::spawn_blocking(move || {
+                            if let Ok(Ok(mut pv)) = tokio::task::spawn_blocking(move || {
                                 preview_bg.start_project(&pdir2, &pid2, &pname2, &uat_files)
                             })
                             .await
                             {
-                                flow_bg.record_live_launch();
+                                let app_port =
+                                    pv.get("port").and_then(|v| v.as_u64()).map(|p| p as u16);
+                                proxy_bg.set_target_port(app_port);
+                                if let Some(obj) = pv.as_object_mut() {
+                                    obj.insert("proxy_url".into(), json!(proxy_bg.preview_url()));
+                                    obj.insert("proxy_origin".into(), json!(proxy_bg.proxy_origin()));
+                                    obj.insert("inspector_nonce".into(), json!(proxy_bg.nonce()));
+                                }
+                                events_bg.publish("preview_ready", pv.clone());
                                 jobs.push(
                                     &jid,
                                     LiveLogEvent::new(
@@ -3278,12 +3461,9 @@ async fn handle_post_project_add_feature(
             return write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await;
         }
     };
-    state.flow.record_feature_compounded();
-
     let mut job_id_opt = None;
     if parsed.auto_build {
         let jobs = Arc::clone(&state.jobs);
-        let flow_bg = Arc::clone(&state.flow);
         let mid = added.id.clone();
         let jid = jobs.start(
             "feature_extend",
@@ -3321,14 +3501,6 @@ async fn handle_post_project_add_feature(
             .await
             {
                 Ok(rep) => {
-                    if rep.accepted {
-                        let probes = rep
-                            .verification
-                            .as_ref()
-                            .and_then(|v| v.probe_ran)
-                            .unwrap_or(0) as u64;
-                        flow_bg.record_brick_locked(probes, rep.attempts > 1);
-                    }
                     let msg = if rep.accepted {
                         format!("Feature {mid_bg} ACCEPTED & GUARD LOCKED ({} attempt(s))", rep.attempts)
                     } else if rep.cancelled {
@@ -3734,7 +3906,12 @@ async fn handle_post_connector_test(
         .and_then(|d| TaktConfig::load_or_default(d).ok())
         .or_else(|| TaktConfig::load_home_or_default().ok())
         .unwrap_or_default();
-    let res = probe_connector(&conn, pdir.as_deref(), cfg.general.sovereign).await;
+    let sov = if conn.kind == ConnectorKind::BuiltinWeb {
+        cfg.general.is_web_air_gapped()
+    } else {
+        cfg.general.is_llm_local_only()
+    };
+    let res = probe_connector(&conn, pdir.as_deref(), sov).await;
     write_json(stream, 200, "OK", &serde_json::to_value(&res)?).await
 }
 
@@ -3780,7 +3957,12 @@ async fn handle_post_connector_call(
     } else {
         parsed.arguments
     };
-    let res = execute_connector_call(&conn, tool, &args, pdir.as_deref(), cfg.general.sovereign).await;
+    let sov = if conn.kind == ConnectorKind::BuiltinWeb {
+        cfg.general.is_web_air_gapped()
+    } else {
+        cfg.general.is_llm_local_only()
+    };
+    let res = execute_connector_call(&conn, tool, &args, pdir.as_deref(), sov).await;
     write_json(stream, 200, "OK", &serde_json::to_value(&res)?).await
 }
 
@@ -3851,6 +4033,10 @@ mod tests {
         assert!(is_local_host_header("127.0.0.1", 8080));
         assert!(!is_local_host_header("evil.com", 8080));
         assert!(!is_local_host_header("127.0.0.1.evil.com:8080", 8080));
+        assert!(is_local_origin_header("http://127.0.0.1:8080", 8080));
+        assert!(is_local_origin_header("http://localhost:8080", 8080));
+        assert!(!is_local_origin_header("http://127.0.0.1:9999", 8080));
+        assert!(!is_local_origin_header("https://evil.example", 8080));
 
         let tok = generate_token().unwrap();
         assert_eq!(tok.len(), 32);
@@ -3859,10 +4045,20 @@ mod tests {
     }
 
     #[test]
-    fn embedded_page_is_small_and_has_no_external_urls() {
-        assert!(ADMIN_PAGE_HTML.len() < 300 * 1024);
-        let low = ADMIN_PAGE_HTML.to_ascii_lowercase();
-        assert!(!low.contains("http://"));
-        assert!(!low.contains("https://"));
+    fn embedded_assets_have_no_external_urls() {
+        for (name, asset) in [
+            ("page.html", ADMIN_PAGE_HTML),
+            ("studio.css", STUDIO_CSS),
+            ("studio.js", STUDIO_JS),
+        ] {
+            assert!(
+                asset.len() < 350 * 1024,
+                "asset {name} unexpectedly large ({} bytes)",
+                asset.len()
+            );
+            let low = asset.to_ascii_lowercase();
+            assert!(!low.contains("http://"), "external http:// in {name}");
+            assert!(!low.contains("https://"), "external https:// in {name}");
+        }
     }
 }

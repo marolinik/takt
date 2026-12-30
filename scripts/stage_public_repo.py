@@ -32,8 +32,8 @@ EXCLUDE_EXACT = {
 }
 
 LEAK_PATTERNS = [
-    ("private_lan_ip", re.compile(r"\b10\.33\.0\.\d+\b")),
-    ("personal_user_path", re.compile(r"(?i)MarkoMarkovic|OneDrive\s*-\s*Egzakta")),
+    ("private_lan_ip", re.compile(r"\b(?:10\.\d{1,3}|192\.168)\.\d{1,3}\.\d{1,3}\b")),
+    ("personal_user_path", re.compile(r"(?i)[A-Z]:\\Users\\[^\\]+\\OneDrive\s*-")),
     ("openai_secret", re.compile(r"\bsk-[A-Za-z0-9]{20,}\b")),
     ("github_token", re.compile(r"\bgh[opsu]_[A-Za-z0-9]{20,}\b")),
     ("aws_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),

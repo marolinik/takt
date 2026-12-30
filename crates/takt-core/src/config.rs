@@ -164,18 +164,62 @@ pub struct ContractConfig {
     pub frozen: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LlmEgressPolicy {
+    LocalOnly,
+    CloudAllowed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebAccessPolicy {
+    #[default]
+    SafePublic,
+    AirGapped,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GeneralConfig {
     #[serde(default = "default_altitude")]
     pub default_altitude: AltitudeMode,
-    /// Law 6: Local by default. Non-local endpoints are refused unless explicitly disabled.
+    /// Law 6: Local LLM egress by default. Non-local LLM endpoints are refused unless explicitly enabled.
     #[serde(default = "default_true")]
     pub sovereign: bool,
+    /// Orthogonal LLM egress policy (Neon Law 0.6). When unset, inherits `sovereign`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm_egress: Option<LlmEgressPolicy>,
+    /// Orthogonal public web policy (Neon Law 0.6): `SafePublic` by default (SSRF + quarantine hardened)
+    /// without ever opening cloud LLM egress.
+    #[serde(default)]
+    pub web_access: WebAccessPolicy,
+    /// Master air-gap kill-switch overriding both `llm_egress` and `web_access` to local-only.
+    #[serde(default)]
+    pub air_gapped: bool,
     /// Taken strictly from configuration (default 1; never altered by CPU load).
     #[serde(default = "default_max_races")]
     pub max_parallel_races: usize,
     #[serde(default = "default_thermal_ceiling")]
     pub thermal_cpu_ceiling: f32,
+}
+
+impl GeneralConfig {
+    /// Effective LLM egress policy: true means strictly local/RFC1918 endpoints only.
+    pub fn is_llm_local_only(&self) -> bool {
+        if self.air_gapped {
+            return true;
+        }
+        match self.llm_egress {
+            Some(LlmEgressPolicy::CloudAllowed) => false,
+            Some(LlmEgressPolicy::LocalOnly) => true,
+            None => self.sovereign,
+        }
+    }
+
+    /// Effective web access policy: true blocks public internet search/fetch.
+    pub fn is_web_air_gapped(&self) -> bool {
+        self.air_gapped || self.web_access == WebAccessPolicy::AirGapped
+    }
 }
 
 fn default_altitude() -> AltitudeMode {
@@ -193,6 +237,9 @@ impl Default for GeneralConfig {
         Self {
             default_altitude: AltitudeMode::Auto,
             sovereign: true,
+            llm_egress: None,
+            web_access: WebAccessPolicy::SafePublic,
+            air_gapped: false,
             max_parallel_races: 1,
             thermal_cpu_ceiling: 80.0,
         }
@@ -624,6 +671,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = TaktConfig::default();
         assert!(cfg.general.sovereign, "Law 6: sovereign must default to true");
+        assert!(cfg.general.is_llm_local_only(), "Law 6: LLM egress must default to LocalOnly");
+        assert!(!cfg.general.is_web_air_gapped(), "Law 0.6: Web must default to SafePublic without opening cloud LLM");
         assert_eq!(cfg.general.max_parallel_races, 1);
         assert!(cfg.write_default_if_missing(tmp.path()).unwrap());
         let loaded = TaktConfig::load_or_default(tmp.path()).unwrap();

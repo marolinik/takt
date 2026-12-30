@@ -3,12 +3,17 @@ pub mod isolation;
 mod job_win;
 pub mod preview;
 pub mod shadow;
+pub mod supervisor;
 
 pub use isolation::{build_linux_bwrap_args, build_macos_seatbelt_profile};
 pub use preview::PreviewSlot;
 pub use shadow::{
     RepoPidLock, ShadowWorkspace, UndoFileEntry, UndoManifest, atomic_apply_with_undo,
     repo_id_for, takt_home_dir, undo_last_applied,
+};
+pub use supervisor::{
+    ProcessTreeGuard, SECRET_ENV_VARS, SupervisedProcess, configure_std_process_group,
+    configure_tokio_process_group, scrub_std_command_env, scrub_tokio_command_env,
 };
 
 use anyhow::{Context, Result, bail};

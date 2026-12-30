@@ -11,11 +11,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use takt_build::{LiveLogEvent, make_build_id, now_rfc3339_utc, takt_uat};
+use takt_sandbox::SupervisedProcess;
 
 const MAX_TREE_FILES: usize = 400;
 const MAX_READ_BYTES: usize = 200 * 1024;
@@ -38,6 +39,7 @@ pub struct LiveJob {
 pub struct JobRegistry {
     inner: Mutex<HashMap<String, LiveJob>>,
     cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    events: Mutex<Option<Arc<crate::events::EventBus>>>,
 }
 
 impl JobRegistry {
@@ -45,18 +47,34 @@ impl JobRegistry {
         Arc::new(Self::default())
     }
 
+    pub fn with_event_bus(bus: Arc<crate::events::EventBus>) -> Arc<Self> {
+        Arc::new(Self {
+            inner: Mutex::new(HashMap::new()),
+            cancels: Mutex::new(HashMap::new()),
+            events: Mutex::new(Some(bus)),
+        })
+    }
+
+    fn emit(&self, kind: &str, payload: Value) {
+        if let Some(bus) = self.events.lock().unwrap().as_ref() {
+            bus.publish(kind, payload);
+        }
+    }
+
     pub fn start(&self, kind: &str, target: impl Into<String>, initial_msg: impl Into<String>) -> String {
         let target_s = target.into();
+        let initial_s = initial_msg.into();
         let id = make_build_id(&format!("{kind}-{target_s}"));
         let now = now_rfc3339_utc();
+        let first_ev = LiveLogEvent::new("start", initial_s, None);
         let job = LiveJob {
             id: id.clone(),
             kind: kind.to_string(),
-            target: target_s,
+            target: target_s.clone(),
             status: "running".to_string(),
             started_at: now,
             finished_at: None,
-            events: vec![LiveLogEvent::new("start", initial_msg, None)],
+            events: vec![first_ev.clone()],
             summary: None,
         };
         self.inner.lock().unwrap().insert(id.clone(), job);
@@ -64,6 +82,10 @@ impl JobRegistry {
             .lock()
             .unwrap()
             .insert(id.clone(), Arc::new(AtomicBool::new(false)));
+        self.emit(
+            "job_start",
+            json!({ "job_id": id, "kind": kind, "target": target_s, "event": first_ev }),
+        );
         id
     }
 
@@ -84,18 +106,26 @@ impl JobRegistry {
     }
 
     pub fn push(&self, id: &str, ev: LiveLogEvent) {
+        let ev_clone = ev.clone();
         if let Some(job) = self.inner.lock().unwrap().get_mut(id) {
             job.events.push(ev);
         }
+        self.emit("job_event", json!({ "job_id": id, "event": ev_clone }));
     }
 
     pub fn finish(&self, id: &str, ok: bool, summary: impl Into<String>) {
+        let sum_s = summary.into();
+        let status = if ok { "succeeded" } else { "failed" };
         if let Some(job) = self.inner.lock().unwrap().get_mut(id) {
-            job.status = if ok { "succeeded" } else { "failed" }.to_string();
+            job.status = status.to_string();
             job.finished_at = Some(now_rfc3339_utc());
-            job.summary = Some(summary.into());
+            job.summary = Some(sum_s.clone());
         }
         self.cancels.lock().unwrap().remove(id);
+        self.emit(
+            "job_finish",
+            json!({ "job_id": id, "ok": ok, "status": status, "summary": sum_s }),
+        );
     }
 
     pub fn get(&self, id: &str) -> Option<LiveJob> {
@@ -681,7 +711,7 @@ struct RunningPreview {
     project_name: String,
     port: u16,
     url: String,
-    child: Child,
+    child: SupervisedProcess,
     stderr_log: PathBuf,
 }
 
@@ -716,7 +746,7 @@ impl AppPreviewManager {
     pub fn stop(&self) -> Value {
         let mut guard = self.active.lock().unwrap();
         if let Some(mut p) = guard.take() {
-            kill_preview_tree(&mut p.child);
+            p.child.terminate();
             return json!({ "ok": true, "stopped": p.project_name });
         }
         json!({ "ok": true, "stopped": null })
@@ -748,16 +778,14 @@ impl AppPreviewManager {
         }
         let cmd_parts = match start_cmd {
             Some(c) => c,
-            None if project_dir.join("app.py").is_file() => {
-                vec!["python".into(), "app.py".into(), "${PORT}".into()]
-            }
-            None if project_dir.join("server.mjs").is_file() => {
-                vec!["node".into(), "server.mjs".into(), "${PORT}".into()]
-            }
-            None if project_dir.join("Cargo.toml").is_file() => {
-                vec!["cargo".into(), "run".into(), "--quiet".into(), "--".into(), "${PORT}".into()]
-            }
-            None => bail!("no runnable server entrypoint found (build at least M1 first)"),
+            None => match takt_build::discover_roast_target(project_dir) {
+                Ok(t) => {
+                    health_path = t.health_path;
+                    extra_env = t.env;
+                    t.start_cmd
+                }
+                Err(_) => bail!("no runnable server entrypoint found (build at least M1 or open a web app folder)"),
+            },
         };
 
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
@@ -792,8 +820,7 @@ impl AppPreviewManager {
             cmd.env(k, subst(v));
         }
 
-        let mut child = cmd
-            .spawn()
+        let mut child = SupervisedProcess::spawn(cmd, true, 0)
             .with_context(|| format!("failed launching `{program}`"))?;
 
         let wait_secs = if program.eq_ignore_ascii_case("cargo") { 30 } else { 12 };
@@ -812,7 +839,7 @@ impl AppPreviewManager {
             std::thread::sleep(Duration::from_millis(120));
         }
         if !ready {
-            kill_preview_tree(&mut child);
+            child.terminate();
             bail!("app did not respond on `GET {health_path}` within {wait_secs}s");
         }
 
@@ -842,25 +869,10 @@ impl Drop for AppPreviewManager {
         if let Ok(mut guard) = self.active.lock()
             && let Some(mut p) = guard.take()
         {
-            kill_preview_tree(&mut p.child);
+            p.child.terminate();
             let _ = p.stderr_log;
         }
     }
-}
-
-fn kill_preview_tree(child: &mut Child) {
-    let pid = child.id();
-    #[cfg(windows)]
-    {
-        let _ = Command::new("taskkill")
-            .args(["/F", "/T", "/PID", &pid.to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 fn probe_loopback_http(port: u16, path: &str) -> bool {
@@ -881,8 +893,8 @@ fn probe_loopback_http(port: u16, path: &str) -> bool {
     line.contains(" 200 ") || line.contains(" 204 ") || line.contains(" 302 ")
 }
 
-/// Fetches the list of served models from any OpenAI-compatible `/v1` endpoint (Zika, DGX Spark,
-/// Cocoon, Ollama, vLLM, LM Studio, llama.cpp) using direct HTTP with proxy bypass for LAN/loopback.
+/// Fetches the list of served models from any OpenAI-compatible `/v1` endpoint (local/LAN GPU
+/// servers, Cocoon, Ollama, vLLM, LM Studio, llama.cpp) using direct HTTP with proxy bypass.
 pub fn probe_openai_endpoint_models(endpoint: &str) -> Result<Value> {
     let base = endpoint.trim().trim_end_matches('/');
     if base.is_empty() {
@@ -912,6 +924,12 @@ pub fn probe_openai_endpoint_models(endpoint: &str) -> Result<Value> {
     let addr = addrs
         .next()
         .ok_or_else(|| anyhow::anyhow!("no socket address for `{host}:{port}`"))?;
+    if !takt_sec::sovereign::is_local_ip(addr.ip()) {
+        bail!(
+            "SSRF blocked: direct model probe only permits loopback or RFC1918 LAN addresses (resolved `{}` is not local/LAN; cloud metadata 169.254.x.x and public hosts are blocked)",
+            addr.ip()
+        );
+    }
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(4))
         .with_context(|| format!("cannot connect to `{host}:{port}`"))?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -965,288 +983,164 @@ pub fn probe_openai_endpoint_models(endpoint: &str) -> Result<Value> {
 }
 
 // ---------------------------------------------------------------------------
-// Local Flow & Addiction Telemetry Engine (`<TAKT_HOME>/flow_telemetry.json`)
-// 100% local on-disk metrics — zero external reporting.
+// Hardware & Browser Pre-Flight Probe (`takt doctor --json` & `/api/doctor`)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FlowTelemetryData {
-    #[serde(default)]
-    pub sessions: u64,
-    #[serde(default)]
-    pub active_dates: Vec<String>,
-    #[serde(default)]
-    pub bricks_locked: u64,
-    #[serde(default)]
-    pub apps_shipped: u64,
-    #[serde(default)]
-    pub hostile_attacks_survived: u64,
-    #[serde(default)]
-    pub self_heals_won: u64,
-    #[serde(default)]
-    pub features_compounded: u64,
-    #[serde(default)]
-    pub live_app_launches: u64,
-    #[serde(default)]
-    pub one_shot_ships: u64,
-    #[serde(default)]
-    pub command_palette_uses: u64,
-    #[serde(default = "default_true_flow")]
-    pub sound_enabled: bool,
-    #[serde(default)]
-    pub ui_latency_samples_ms: Vec<u64>,
-    #[serde(default)]
-    pub best_ttfw_ms: Option<u64>,
-    #[serde(default)]
-    pub last_updated: String,
-}
-
-fn default_true_flow() -> bool {
-    true
-}
-
-impl Default for FlowTelemetryData {
-    fn default() -> Self {
-        Self {
-            sessions: 0,
-            active_dates: Vec::new(),
-            bricks_locked: 0,
-            apps_shipped: 0,
-            hostile_attacks_survived: 0,
-            self_heals_won: 0,
-            features_compounded: 0,
-            live_app_launches: 0,
-            one_shot_ships: 0,
-            command_palette_uses: 0,
-            sound_enabled: true,
-            ui_latency_samples_ms: Vec::new(),
-            best_ttfw_ms: None,
-            last_updated: String::new(),
-        }
+fn probe_nvidia_gpus() -> Vec<Value> {
+    let Ok(out) = Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=name,memory.total,memory.free",
+            "--format=csv,noheader,nounits",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
     }
-}
-
-pub struct FlowTelemetryStore {
-    path: PathBuf,
-    data: Mutex<FlowTelemetryData>,
-}
-
-impl FlowTelemetryStore {
-    pub fn open_default() -> Arc<Self> {
-        let path = takt_core::takt_home_dir().join("flow_telemetry.json");
-        Self::open_at(path)
-    }
-
-    pub fn open_at(path: PathBuf) -> Arc<Self> {
-        let loaded = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<FlowTelemetryData>(&s).ok())
-            .unwrap_or_default();
-        let store = Arc::new(Self {
-            path,
-            data: Mutex::new(loaded),
-        });
-        store.record_session();
-        store
-    }
-
-    fn save_locked(&self, d: &mut FlowTelemetryData) {
-        d.last_updated = now_rfc3339_utc();
-        if let Some(parent) = self.path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(json_s) = serde_json::to_string_pretty(d) {
-            let _ = std::fs::write(&self.path, json_s);
-        }
-    }
-
-    pub fn record_session(&self) {
-        let mut d = self.data.lock().unwrap();
-        d.sessions = d.sessions.saturating_add(1);
-        let today = now_rfc3339_utc().chars().take(10).collect::<String>();
-        if !d.active_dates.contains(&today) {
-            d.active_dates.push(today);
-            if d.active_dates.len() > 90 {
-                let drop_n = d.active_dates.len() - 90;
-                d.active_dates.drain(0..drop_n);
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let parts: Vec<&str> = line.split(',').map(str::trim).collect();
+            if parts.len() < 3 {
+                return None;
             }
-        }
-        self.save_locked(&mut d);
-    }
-
-    pub fn record_brick_locked(&self, probe_ran: u64, self_healed: bool) {
-        let mut d = self.data.lock().unwrap();
-        d.bricks_locked = d.bricks_locked.saturating_add(1);
-        d.hostile_attacks_survived = d.hostile_attacks_survived.saturating_add(probe_ran);
-        if self_healed {
-            d.self_heals_won = d.self_heals_won.saturating_add(1);
-        }
-        self.save_locked(&mut d);
-    }
-
-    pub fn record_app_shipped(&self) {
-        let mut d = self.data.lock().unwrap();
-        d.apps_shipped = d.apps_shipped.saturating_add(1);
-        self.save_locked(&mut d);
-    }
-
-    pub fn record_one_shot(&self) {
-        let mut d = self.data.lock().unwrap();
-        d.one_shot_ships = d.one_shot_ships.saturating_add(1);
-        self.save_locked(&mut d);
-    }
-
-    pub fn record_feature_compounded(&self) {
-        let mut d = self.data.lock().unwrap();
-        d.features_compounded = d.features_compounded.saturating_add(1);
-        self.save_locked(&mut d);
-    }
-
-    pub fn record_live_launch(&self) {
-        let mut d = self.data.lock().unwrap();
-        d.live_app_launches = d.live_app_launches.saturating_add(1);
-        self.save_locked(&mut d);
-    }
-
-    pub fn record_ui_event(
-        &self,
-        kind: &str,
-        value_ms: Option<u64>,
-        sound_enabled: Option<bool>,
-    ) {
-        let mut d = self.data.lock().unwrap();
-        match kind {
-            "command_palette" => d.command_palette_uses = d.command_palette_uses.saturating_add(1),
-            "latency" => {
-                if let Some(ms) = value_ms {
-                    d.ui_latency_samples_ms.push(ms.min(10_000));
-                    if d.ui_latency_samples_ms.len() > 40 {
-                        let drop_n = d.ui_latency_samples_ms.len() - 40;
-                        d.ui_latency_samples_ms.drain(0..drop_n);
-                    }
-                }
-            }
-            "ttfw" => {
-                if let Some(ms) = value_ms {
-                    d.best_ttfw_ms = Some(match d.best_ttfw_ms {
-                        Some(prev) => prev.min(ms),
-                        None => ms,
-                    });
-                }
-            }
-            "sound_toggle" => {
-                if let Some(on) = sound_enabled {
-                    d.sound_enabled = on;
-                }
-            }
-            _ => {}
-        }
-        self.save_locked(&mut d);
-    }
-
-    /// Computes a transparent, real 6-pillar **Flow & Addiction Score (0-100)** combining
-    /// Studio interaction speed, zero-friction shipping capability, cryptographic trust wins,
-    /// compounding feature momentum, tactile control, and return habit pull.
-    pub fn snapshot(&self, workspace_bricks_locked: u64, workspace_apps_complete: u64, workspace_probes: u64) -> Value {
-        let d = self.data.lock().unwrap().clone();
-        let total_bricks = d.bricks_locked.max(workspace_bricks_locked);
-        let total_apps = d.apps_shipped.max(workspace_apps_complete);
-        let total_probes = d.hostile_attacks_survived.max(workspace_probes);
-
-        let avg_latency_ms: u64 = if d.ui_latency_samples_ms.is_empty() {
-            18
-        } else {
-            d.ui_latency_samples_ms.iter().sum::<u64>() / d.ui_latency_samples_ms.len() as u64
-        };
-        let p95_latency_ms: u64 = if d.ui_latency_samples_ms.is_empty() {
-            32
-        } else {
-            let mut s = d.ui_latency_samples_ms.clone();
-            s.sort_unstable();
-            s[(s.len() * 95 / 100).min(s.len() - 1)]
-        };
-
-        // 1. Velocity & Latency (0..=20): Linear <100ms standard
-        let p_velocity: u64 = if avg_latency_ms <= 40 {
-            20
-        } else if avg_latency_ms <= 80 {
-            18
-        } else if avg_latency_ms <= 120 {
-            15
-        } else if avg_latency_ms <= 250 {
-            11
-        } else {
-            7
-        };
-
-        // 2. Zero-Friction / TTFW (0..=20): 1-prompt Quick Ship architecture + observed speed
-        let p_ttfw: u64 = (14
-            + if d.one_shot_ships > 0 { 3 } else { 0 }
-            + if d.best_ttfw_ms.is_some_and(|ms| ms <= 60_000) { 3 } else if total_bricks > 0 { 2 } else { 0 })
-        .min(20);
-
-        // 3. Trust & Dopamine Loop (0..=20): real verified guard locks + hostile probes survived + self-heals
-        let p_dopamine: u64 = (6
-            + (total_bricks * 2).min(8)
-            + if total_probes >= 50 { 4 } else if total_probes > 0 { 2 } else { 0 }
-            + (d.self_heals_won * 2).min(2))
-        .min(20);
-
-        // 4. Compounding Momentum ("Just One More Feature", 0..=15)
-        let p_compound: u64 = (5
-            + (total_apps * 4).min(5)
-            + (d.features_compounded * 3).min(5))
-        .min(15);
-
-        // 5. Tactile Control & Juice (0..=15): Command Palette + Live Preview + Audio Chimes + Splitters
-        let p_juice: u64 = (9
-            + if d.live_app_launches > 0 { 3 } else { 0 }
-            + if d.command_palette_uses > 0 { 2 } else { 0 }
-            + if d.sound_enabled { 1 } else { 0 })
-        .min(15);
-
-        // 6. Return Pull / Habit Loop (0..=10)
-        let streak_days = d.active_dates.len() as u64;
-        let p_habit: u64 = (4 + (streak_days * 2).min(4) + if d.sessions >= 2 { 2 } else { 0 }).min(10);
-
-        let score = (p_velocity + p_ttfw + p_dopamine + p_compound + p_juice + p_habit).min(100);
-        let grade = match score {
-            95..=100 => "S+",
-            88..=94 => "S",
-            78..=87 => "A",
-            65..=77 => "B",
-            _ => "C",
-        };
-
-        json!({
-            "score": score,
-            "grade": grade,
-            "pillars": [
-                { "id": "velocity", "label": "Velocity (<100ms)", "score": p_velocity, "max": 20, "detail": format!("avg {avg_latency_ms} ms | p95 {p95_latency_ms} ms") },
-                { "id": "ttfw", "label": "Zero-Friction TTFW", "score": p_ttfw, "max": 20, "detail": format!("1-prompt Quick Ship | {} quick-ship(s)", d.one_shot_ships) },
-                { "id": "dopamine", "label": "Verified Dopamine Loop", "score": p_dopamine, "max": 20, "detail": format!("{total_bricks} guards locked | {total_probes} attacks survived | {} self-heals", d.self_heals_won) },
-                { "id": "compound", "label": "Compounding Momentum", "score": p_compound, "max": 15, "detail": format!("{total_apps} full app(s) | {} added feature(s)", d.features_compounded) },
-                { "id": "juice", "label": "Tactile Control & Juice", "score": p_juice, "max": 15, "detail": format!("{} live launch(es) | {} Ctrl+K uses | chimes {}", d.live_app_launches, d.command_palette_uses, if d.sound_enabled { "on" } else { "off" }) },
-                { "id": "habit", "label": "Return Pull & Memory", "score": p_habit, "max": 10, "detail": format!("{streak_days} active day(s) | {} session(s)", d.sessions) }
-            ],
-            "metrics": {
-                "sessions": d.sessions,
-                "streak_days": streak_days,
-                "bricks_locked": total_bricks,
-                "apps_shipped": total_apps,
-                "hostile_attacks_survived": total_probes,
-                "self_heals_won": d.self_heals_won,
-                "features_compounded": d.features_compounded,
-                "live_app_launches": d.live_app_launches,
-                "one_shot_ships": d.one_shot_ships,
-                "command_palette_uses": d.command_palette_uses,
-                "sound_enabled": d.sound_enabled,
-                "avg_latency_ms": avg_latency_ms,
-                "p95_latency_ms": p95_latency_ms,
-                "best_ttfw_ms": d.best_ttfw_ms,
-            }
+            Some(json!({
+                "name": parts[0],
+                "vram_total_mb": parts[1].parse::<u64>().unwrap_or(0),
+                "vram_free_mb": parts[2].parse::<u64>().unwrap_or(0),
+            }))
         })
+        .collect()
+}
+
+fn has_command_on_path(bin: &str) -> bool {
+    takt_sandbox::resolve_program_on_path(bin, Path::new(".")).is_some()
+}
+
+/// Probes OS, RAM, CPU cores, local NVIDIA GPUs, installed Chrome/Edge, and key runtimes.
+/// Used by both `takt doctor --json` and Studio's `/api/doctor` pre-flight check.
+pub fn doctor_hardware_report(workspace: &Path) -> Value {
+    let mut sys = sysinfo::System::new();
+    sys.refresh_memory();
+    sys.refresh_cpu_all();
+    let total_ram_mb = sys.total_memory() / (1024 * 1024);
+    let avail_ram_mb = sys.available_memory() / (1024 * 1024);
+    let cpu_cores = sys.cpus().len();
+    let gpus = probe_nvidia_gpus();
+    let browser_bin = takt_uat::discover_browser_binary();
+    let browser_ready = browser_bin.is_some();
+
+    json!({
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "workspace": strip_unc_prefix(workspace),
+        "cpu_cores": cpu_cores,
+        "ram_total_mb": total_ram_mb,
+        "ram_available_mb": avail_ram_mb,
+        "gpus": gpus,
+        "browser": {
+            "ready": browser_ready,
+            "path": browser_bin.map(|p| strip_unc_prefix(&p)),
+            "verdict": if browser_ready { "READY" } else { "DEGRADED_NO_BROWSER" },
+        },
+        "toolchains": {
+            "git": has_command_on_path("git"),
+            "cargo": has_command_on_path("cargo"),
+            "python": has_command_on_path("python") || has_command_on_path("python3"),
+            "node": has_command_on_path("node"),
+        }
+    })
+}
+
+/// Builds a shareable 1200×675 SVG social card for `⚡ Roast & Heal Any Vibe-Coded App`
+/// transitioning from CRIMSON (escapes found) to EMERALD (0 escapes · BLAKE3 sealed).
+pub fn build_roast_autopsy_card(
+    project_name: &str,
+    stack: &str,
+    attacks_ran: usize,
+    escapes_found: usize,
+    healed: bool,
+    highlights: &[String],
+    proof_hash: Option<&str>,
+) -> String {
+    let clean = escapes_found == 0;
+    let accent = if clean { "#10b981" } else { "#e11d48" };
+    let accent_hi = if clean { "#68dba9" } else { "#ffb4ab" };
+    let pill_bg = if clean { "#052e20" } else { "#3b0a14" };
+    let badge = if clean && healed {
+        "HEALED & BLAKE3 SEALED"
+    } else if clean {
+        "0 ESCAPES · SURVIVED ALL ATTACKS"
+    } else {
+        "VIBE-CODE AUTOPSY · CRACKS FOUND"
+    };
+    let headline = if clean {
+        format!("{attacks_ran}/{attacks_ran} ATTACKS SURVIVED · 0 ESCAPES")
+    } else {
+        format!("{escapes_found} ESCAPE{} CAUGHT IN LIVE BREAK-IT", if escapes_found == 1 { "" } else { "S" })
+    };
+    let survived = attacks_ran.saturating_sub(escapes_found);
+    let short_hash: String = proof_hash
+        .unwrap_or("unsealed")
+        .chars()
+        .take(18)
+        .collect();
+
+    let mut rows_svg = String::new();
+    for (i, line) in highlights.iter().take(4).enumerate() {
+        let y = 396 + (i as i32) * 44;
+        let dot = if clean { "#4edea3" } else { "#fb7185" };
+        let clipped: String = line.chars().take(88).collect();
+        rows_svg.push_str(&format!(
+            "<rect x=\"48\" y=\"{}\" width=\"1104\" height=\"36\" rx=\"8\" fill=\"#181a24\" stroke=\"#282b3a\"/>\
+             <circle cx=\"68\" cy=\"{}\" r=\"5\" fill=\"{dot}\"/>\
+             <text x=\"86\" y=\"{}\" fill=\"#e3e1ec\" font-family=\"ui-monospace,Consolas,monospace\" font-size=\"15\">{}</text>",
+            y - 24,
+            y - 6,
+            y,
+            xml_escape(&clipped)
+        ));
     }
+
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1200\" height=\"675\" viewBox=\"0 0 1200 675\">\
+         <defs><linearGradient id=\"bg\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0%\" stop-color=\"#0d0e15\"/><stop offset=\"100%\" stop-color=\"#151724\"/></linearGradient></defs>\
+         <rect x=\"2\" y=\"2\" width=\"1196\" height=\"671\" rx=\"22\" fill=\"url(#bg)\" stroke=\"{accent}\" stroke-width=\"2.5\"/>\
+         <rect x=\"48\" y=\"44\" width=\"42\" height=\"42\" rx=\"10\" fill=\"{accent}\"/>\
+         <text x=\"69\" y=\"72\" text-anchor=\"middle\" fill=\"#07120e\" font-family=\"system-ui,Segoe UI,sans-serif\" font-size=\"22\" font-weight=\"900\">T</text>\
+         <text x=\"106\" y=\"64\" fill=\"#f8fafc\" font-family=\"system-ui,Segoe UI,sans-serif\" font-size=\"24\" font-weight=\"800\">{}</text>\
+         <text x=\"106\" y=\"86\" fill=\"#94a3b8\" font-family=\"ui-monospace,Consolas,monospace\" font-size=\"14\">TAKT Studio v2.1 · stack: {} · zero-config Break It</text>\
+         <rect x=\"772\" y=\"44\" width=\"380\" height=\"40\" rx=\"20\" fill=\"{pill_bg}\" stroke=\"{accent}\" stroke-width=\"1.5\"/>\
+         <text x=\"962\" y=\"69\" text-anchor=\"middle\" fill=\"{accent_hi}\" font-family=\"ui-monospace,Consolas,monospace\" font-size=\"14\" font-weight=\"800\">{}</text>\
+         <text x=\"48\" y=\"174\" fill=\"{accent_hi}\" font-family=\"system-ui,Segoe UI,sans-serif\" font-size=\"42\" font-weight=\"900\">{}</text>\
+         <rect x=\"48\" y=\"208\" width=\"352\" height=\"126\" rx=\"14\" fill=\"#12131a\" stroke=\"#292931\"/>\
+         <text x=\"72\" y=\"240\" fill=\"#94a3b8\" font-family=\"system-ui,sans-serif\" font-size=\"14\" font-weight=\"700\">HOSTILE ATTACKS</text>\
+         <text x=\"72\" y=\"296\" fill=\"#f8fafc\" font-family=\"ui-monospace,Consolas,monospace\" font-size=\"44\" font-weight=\"800\">{survived}/{attacks_ran}</text>\
+         <text x=\"72\" y=\"320\" fill=\"#64748b\" font-family=\"system-ui,sans-serif\" font-size=\"14\">malformed JSON, XSS, crash probes</text>\
+         <rect x=\"424\" y=\"208\" width=\"352\" height=\"126\" rx=\"14\" fill=\"#12131a\" stroke=\"#292931\"/>\
+         <text x=\"448\" y=\"240\" fill=\"#94a3b8\" font-family=\"system-ui,sans-serif\" font-size=\"14\" font-weight=\"700\">ESCAPES CAUGHT</text>\
+         <text x=\"448\" y=\"296\" fill=\"{accent_hi}\" font-family=\"ui-monospace,Consolas,monospace\" font-size=\"44\" font-weight=\"800\">{escapes_found}</text>\
+         <text x=\"448\" y=\"320\" fill=\"#64748b\" font-family=\"system-ui,sans-serif\" font-size=\"14\">5xx, crashes, JS errors, hollow UI</text>\
+         <rect x=\"800\" y=\"208\" width=\"352\" height=\"126\" rx=\"14\" fill=\"#12131a\" stroke=\"#292931\"/>\
+         <text x=\"824\" y=\"240\" fill=\"#94a3b8\" font-family=\"system-ui,sans-serif\" font-size=\"14\" font-weight=\"700\">BLAKE3 RECEIPT</text>\
+         <text x=\"824\" y=\"290\" fill=\"{accent_hi}\" font-family=\"ui-monospace,Consolas,monospace\" font-size=\"22\" font-weight=\"800\">{short_hash}</text>\
+         <text x=\"824\" y=\"320\" fill=\"#64748b\" font-family=\"system-ui,sans-serif\" font-size=\"14\">deterministic local verification</text>\
+         <text x=\"48\" y=\"360\" fill=\"#94a3b8\" font-family=\"system-ui,sans-serif\" font-size=\"13\" font-weight=\"700\">LIVE AUTOPSY LOG</text>\
+         {rows_svg}\
+         <line x1=\"48\" y1=\"596\" x2=\"1152\" y2=\"596\" stroke=\"#252734\" stroke-width=\"1\"/>\
+         <text x=\"48\" y=\"634\" fill=\"#94a3b8\" font-family=\"ui-monospace,Consolas,monospace\" font-size=\"15\">AI built it. TAKT tried to break it.</text>\
+         <text x=\"1152\" y=\"634\" text-anchor=\"end\" fill=\"#64748b\" font-family=\"ui-monospace,Consolas,monospace\" font-size=\"15\">github.com/marolinik/takt</text>\
+         </svg>",
+        xml_escape(project_name),
+        xml_escape(stack),
+        xml_escape(badge),
+        xml_escape(&headline),
+    )
 }
 
 /// Derives a clean 1..32 char project slug (`a-z0-9-`) from a free-form prompt.
@@ -1483,26 +1377,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn flow_telemetry_computes_bounded_score_and_persists() {
-        let dir = std::env::temp_dir().join(format!("takt-flow-test-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("flow.json");
-        let _ = std::fs::remove_file(&path);
-        let st = FlowTelemetryStore::open_at(path.clone());
-        st.record_one_shot();
-        st.record_brick_locked(94, true);
-        st.record_brick_locked(96, false);
-        st.record_app_shipped();
-        st.record_feature_compounded();
-        st.record_live_launch();
-        st.record_ui_event("command_palette", None, None);
-        st.record_ui_event("latency", Some(15), None);
-        st.record_ui_event("ttfw", Some(25_000), None);
-        let snap = st.snapshot(2, 1, 190);
-        let score = snap["score"].as_u64().unwrap();
-        assert!((70..=100).contains(&score), "unexpected flow score: {snap}");
-        assert!(path.is_file());
-        let _ = std::fs::remove_dir_all(&dir);
+    fn doctor_report_ssrf_probe_and_roast_card() {
         assert_eq!(slugify_project_prompt("Build a Mini-Linear App!"), "build-a-mini-linear-app");
+
+        // Cloud metadata SSRF must be rejected before connecting!
+        let err = probe_openai_endpoint_models("http://169.254.169.254/latest/meta-data").unwrap_err();
+        assert!(err.to_string().contains("SSRF blocked"), "got: {err}");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let doc = doctor_hardware_report(tmp.path());
+        assert!(doc["cpu_cores"].as_u64().unwrap_or(0) >= 1);
+        assert!(doc["browser"]["verdict"].as_str().is_some());
+
+        let svg_red = build_roast_autopsy_card(
+            "demo-app",
+            "python-fastapi",
+            42,
+            3,
+            false,
+            &["POST /api/items crashed with HTTP 500 on null JSON".into()],
+            None,
+        );
+        assert!(svg_red.contains("#e11d48"));
+        assert!(svg_red.contains("3 ESCAPES"));
+
+        let svg_green = build_roast_autopsy_card(
+            "demo-app",
+            "python-fastapi",
+            42,
+            0,
+            true,
+            &["42/42 hostile probes survived".into()],
+            Some("abcdef0123456789"),
+        );
+        assert!(svg_green.contains("#10b981"));
+        assert!(svg_green.contains("HEALED &amp; BLAKE3 SEALED"));
     }
 }

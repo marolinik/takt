@@ -7,11 +7,20 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 blake3.workspace = true
+chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sysinfo.workspace = true
 tokio.workspace = true
+url.workspace = true
 
 takt-build.workspace = true
 takt-core.workspace = true
 takt-router.workspace = true
+takt-sandbox.workspace = true
 takt-sec.workspace = true
+takt-uat.workspace = true
+takt-web.workspace = true
+
+[dev-dependencies]
+tempfile = "3.14"

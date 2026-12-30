@@ -18,7 +18,7 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -33,6 +33,7 @@ struct Mock {
     /// Completion requests that consumed a scripted reply.
     calls: Arc<AtomicUsize>,
     /// Cache-primer requests (`max_tokens` <= 16), answered with `READY`.
+    #[allow(dead_code)]
     primers: Arc<AtomicUsize>,
     /// One entry per completion request, in arrival order: (is_primer, all message contents joined).
     prompts: Arc<Mutex<Vec<(bool, String)>>>,

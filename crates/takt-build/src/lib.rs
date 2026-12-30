@@ -1,13 +1,30 @@
 //! Outer-loop specification-to-program build orchestration (`takt build`).
 
+pub mod agent_chat;
 pub mod asked;
 pub mod backend;
 pub mod capabilities;
+pub mod design_kits;
 pub mod llm_builder;
 pub mod model;
 pub mod project;
 pub mod prompts;
+pub mod roast;
 pub mod runner;
+pub mod studio_db;
+
+pub use agent_chat::{
+    AgentChatReply, AgentChatRequest, ChatIntent, InspectedElementContext, classify_chat_intent,
+    run_agent_chat_turn,
+};
+pub use design_kits::DesignKit;
+pub use roast::{
+    DiscoveredRoastTarget, RoastEscape, RoastReport, compute_roast_proof_hash,
+    discover_roast_target, heal_roast_escapes, roast_directory,
+};
+pub use studio_db::{
+    ChatChip, ChatTurnRecord, CheckpointSummary, RoastRunRecord, STUDIO_DB_SCHEMA_VERSION, StudioDb,
+};
 
 pub use asked::{ASKED_FORMAT_ID, AskedLog, AskedRecord, asked_filename};
 pub use capabilities::{

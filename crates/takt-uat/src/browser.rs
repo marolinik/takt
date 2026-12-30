@@ -13,8 +13,9 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use takt_sandbox::SupervisedProcess;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrowserFillV2 {
@@ -181,20 +182,8 @@ pub fn discover_browser_binary() -> Option<PathBuf> {
     None
 }
 
-fn kill_browser_tree(child: &mut Child) {
-    #[cfg(windows)]
-    {
-        let pid = child.id();
-        let _ = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-}
+// Process cleanup handled deterministically by `takt_sandbox::SupervisedProcess`
+// (Win32 Job Object `KILL_ON_JOB_CLOSE` + Unix `process_group`/`killpg`).
 
 #[derive(Debug, Default, Clone)]
 pub struct BrowserAudit {
@@ -419,7 +408,7 @@ impl WsClient {
 }
 
 pub struct CdpSession {
-    child: Child,
+    child: SupervisedProcess,
     _profile_dir: tempfile::TempDir,
     ws: WsClient,
     next_id: u64,
@@ -470,7 +459,7 @@ impl CdpSession {
             cmd.arg("--no-sandbox");
         }
 
-        let mut child = cmd.spawn().map_err(|e| {
+        let mut child = SupervisedProcess::spawn(cmd, true, 0).map_err(|e| {
             format!(
                 "failed to launch headless browser `{}`: {e}",
                 browser_bin.display()
@@ -485,7 +474,7 @@ impl CdpSession {
                 ));
             }
             if Instant::now() >= deadline {
-                kill_browser_tree(&mut child);
+                child.terminate();
                 return Err(format!(
                     "headless browser CDP did not become ready on port {cdp_port}"
                 ));
@@ -523,7 +512,7 @@ impl CdpSession {
         let ws = match WsClient::connect(cdp_port, &ws_path, Duration::from_secs(10)) {
             Ok(w) => w,
             Err(e) => {
-                kill_browser_tree(&mut child);
+                child.terminate();
                 return Err(e);
             }
         };
@@ -822,7 +811,7 @@ impl CdpSession {
 
 impl Drop for CdpSession {
     fn drop(&mut self) {
-        kill_browser_tree(&mut self.child);
+        self.child.terminate();
     }
 }
 

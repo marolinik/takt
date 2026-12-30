@@ -80,10 +80,8 @@ impl ParsedOracleVerdict {
     pub fn passed_count(&self) -> usize {
         if !self.passed_tests.is_empty() || !self.failed_tests.is_empty() {
             self.passed_tests.len()
-        } else if let Some(p) = self.metric_passed {
-            p
         } else {
-            0
+            self.metric_passed.unwrap_or_default()
         }
     }
 

@@ -36,6 +36,9 @@ impl FactCache {
         let conn = Connection::open(dir.join("facts.db"))?;
         conn.execute_batch(
             "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             PRAGMA busy_timeout=5000;
+             PRAGMA wal_autocheckpoint=1000;
              CREATE TABLE IF NOT EXISTS web_facts (
                 query_hash TEXT PRIMARY KEY,
                 query TEXT NOT NULL,
@@ -421,44 +424,81 @@ fn extract_html_title(html: &str) -> Option<String> {
 
 /// Fetches a single URL, strips HTML/scripts/nav/styles, and passes raw external text through
 /// `Untrusted<String> -> SanitizedFact` prompt-injection quarantine.
-/// Strictly enforces `sovereign` (blocks public hosts when `sovereign = true`) and `allowed_domains`.
+///
+/// Security invariants:
+/// - When `sovereign == false` (public Web On), strictly enforces post-DNS public IP checks
+///   (blocking loopback, RFC1918 LAN, `169.254.0.0/16` cloud metadata, IPv6 ULA/link-local)
+///   on the initial URL AND on every HTTP redirect hop (up to 5 hops).
+/// - When `sovereign == true` (air-gapped), permits only local/LAN endpoints (still blocking
+///   `169.254.x.x` metadata and public internet).
 pub async fn fetch_and_distill_url(
     raw_url: &str,
     sovereign: bool,
     allowed_domains: &[String],
     max_chars: usize,
 ) -> Result<FactCapsule> {
-    let url = raw_url.trim();
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        anyhow::bail!("URL must start with http:// or https:// (got `{url}`)");
-    }
-    SovereignGuard::check_endpoint(url, sovereign)?;
-    if !SovereignGuard::is_local_url(url)
-        && !allowed_domains.is_empty()
-        && !SovereignGuard::is_domain_allowed(url, allowed_domains)
-    {
-        anyhow::bail!("domain not permitted by allowed_domains policy: `{url}`");
+    let mut current_url = raw_url.trim().to_string();
+    if !current_url.starts_with("http://") && !current_url.starts_with("https://") {
+        anyhow::bail!("URL must start with http:// or https:// (got `{current_url}`)");
     }
 
-    let mut builder = Client::builder()
-        .timeout(std::time::Duration::from_secs(12))
-        .user_agent("takt-web-distiller/2.0 (+https://github.com/marolinik/takt)");
-    if SovereignGuard::is_local_url(url) {
-        builder = builder.no_proxy();
+    const MAX_REDIRECTS: usize = 5;
+    let mut resp_opt = None;
+    for hop in 0..=MAX_REDIRECTS {
+        let parsed = if sovereign {
+            SovereignGuard::validate_connector_url_post_dns(&current_url, true)?
+        } else {
+            SovereignGuard::validate_public_url_post_dns(&current_url)?
+        };
+        if !sovereign
+            && !allowed_domains.is_empty()
+            && !SovereignGuard::is_domain_allowed(parsed.as_str(), allowed_domains)
+        {
+            anyhow::bail!("domain not permitted by allowed_domains policy: `{parsed}`");
+        }
+
+        let mut builder = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(12))
+            .user_agent("takt-web-distiller/2.1 (+https://github.com/marolinik/takt)");
+        if sovereign {
+            builder = builder.no_proxy();
+        }
+        let client = builder.build()?;
+        let resp = client.get(parsed.clone()).send().await?;
+        if resp.status().is_redirection() {
+            if hop == MAX_REDIRECTS {
+                anyhow::bail!("too many redirects fetching `{raw_url}`");
+            }
+            let Some(loc) = resp.headers().get(reqwest::header::LOCATION) else {
+                anyhow::bail!("redirect without Location header from `{parsed}`");
+            };
+            let loc_str = loc
+                .to_str()
+                .map_err(|_| anyhow::anyhow!("non-ASCII redirect Location header"))?;
+            let next = parsed
+                .join(loc_str)
+                .map_err(|e| anyhow::anyhow!("invalid redirect URL `{loc_str}`: {e}"))?;
+            current_url = next.to_string();
+            continue;
+        }
+        resp_opt = Some((parsed.to_string(), resp));
+        break;
     }
-    let client = builder.build()?;
-    let resp = client.get(url).send().await?;
+
+    let (final_url, resp) =
+        resp_opt.ok_or_else(|| anyhow::anyhow!("failed fetching `{raw_url}`"))?;
     let status = resp.status();
     if !status.is_success() {
-        anyhow::bail!("GET `{url}` returned HTTP {}", status.as_u16());
+        anyhow::bail!("GET `{final_url}` returned HTTP {}", status.as_u16());
     }
     let bytes = resp.bytes().await?;
     let cap = bytes.len().min(256 * 1024);
     let body = String::from_utf8_lossy(&bytes[..cap]).to_string();
-    let title = extract_html_title(&body).unwrap_or_else(|| url.to_string());
+    let title = extract_html_title(&body).unwrap_or_else(|| final_url.clone());
     let stripped = strip_html_structure(&body);
     let fact: SanitizedFact =
-        Untrusted::new(stripped).sanitize_for_distillation(url, max_chars.clamp(200, 6000));
+        Untrusted::new(stripped).sanitize_for_distillation(&final_url, max_chars.clamp(200, 6000));
     let clean_title = Untrusted::new(title)
         .sanitize_for_distillation("title", 140)
         .content;
@@ -568,5 +608,25 @@ mod tests {
         assert!(fact.summary.contains("Asocijacije"));
         assert!(!fact.summary.contains("evil()"));
         assert!(fact.stripped_injections >= 1);
+
+        // Public Web On (sovereign=false) MUST block SSRF to loopback, LAN, and cloud metadata!
+        assert!(
+            fetch_and_distill_url(&format!("http://127.0.0.1:{port}/rules"), false, &[], 1200)
+                .await
+                .is_err(),
+            "public web fetch must block loopback SSRF"
+        );
+        assert!(
+            fetch_and_distill_url("http://169.254.169.254/latest/meta-data", false, &[], 1200)
+                .await
+                .is_err(),
+            "public web fetch must block cloud metadata SSRF"
+        );
+        assert!(
+            fetch_and_distill_url("http://169.254.169.254/latest/meta-data", true, &[], 1200)
+                .await
+                .is_err(),
+            "sovereign web fetch must also block cloud metadata SSRF"
+        );
     }
 }

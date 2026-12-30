@@ -7,8 +7,8 @@ pub mod thermal;
 
 pub use config::{
     AltitudeMode, BuildConfig, ContractConfig, EndpointConfig, GearboxConfig, GeneralConfig,
-    GitConfig, PacerMode, PolicyConfig, ProviderKind, ReasoningMode, TaktConfig, WebConfig,
-    takt_home_dir,
+    GitConfig, LlmEgressPolicy, PacerMode, PolicyConfig, ProviderKind, ReasoningMode, TaktConfig,
+    WebAccessPolicy, WebConfig, takt_home_dir,
 };
 pub use contract::{
     CandidatePatchFile, CandidateVariant, ContractMeta, FitnessPoint, Gear, LoopContract,

@@ -15,7 +15,6 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -402,7 +401,7 @@ pub fn builtin_skills() -> Vec<SkillDef> {
         SkillDef {
             id: "frontend-polished-ui".to_string(),
             name: "Polished Interactive Web UI".to_string(),
-            description: "Complete playable dark-mode interactive HTML/CSS/JS UI with auto-seeded starter data, zero hollow stubs, XSS escaping, and live API wiring.".to_string(),
+            description: "Complete playable interactive HTML/CSS/JS UI respecting the active Design Kit, with auto-seeded starter data, zero hollow stubs, XSS escaping, and live API wiring.".to_string(),
             triggers: vec![
                 "ui", "frontend", "dashboard", "html", "web", "kanban", "linear", "crm", "tracker",
                 "board", "quiz", "kviz", "slagalica", "game", "igra", "app", "aplikacija",
@@ -417,7 +416,7 @@ pub fn builtin_skills() -> Vec<SkillDef> {
 - NEVER ship a hollow placeholder shell (e.g., empty `<div id=\"quiz\"></div>` or heading-only page). Every single game mode, view, form, and workflow described in the spec MUST be rendered, visible, and playable on `GET /`.
 - Serve a self-contained HTML+CSS+JS interface at `GET /` with inline `<style>` and inline `<script>` (zero external CDN dependencies and zero broken `/static/*` links) so it loads instantly offline and inside embedded previews.
 - Auto-seed rich, realistic starter content on server startup whenever the DB is empty (questions, puzzles, boards, sample records in the user's language) so opening the Live App is immediately alive and playable with zero manual setup.
-- Use a polished dark graphite palette (`#0c0d10` canvas, `#13151a` surfaces, `#262933` borders, crisp emerald `#10b981` primary CTA), clean responsive grid/cards, clear interactive buttons/inputs/scoreboards/timers, XSS escaping (`escapeHtml`), and live `fetch(...)` updates with zero JS console errors."
+- Follow the active Design Kit palette & typography (Broadcast Bold for quizzes/games, Paper Light for daylight productivity/CRM, Editorial for blogs/docs, Precision Dark for dev workbenches — NEVER force a gloomy dark stub when Broadcast Bold or Paper Light is active!). Include clean responsive grid/cards down to 320px, clear interactive buttons/inputs/scoreboards/timers, XSS escaping (`escapeHtml`), and live `fetch(...)` updates with zero JS console errors."
                 .to_string(),
             source_path: None,
         },
@@ -773,14 +772,14 @@ fn write_connectors_file(path: &Path, list: &[ConnectorDef]) -> Result<()> {
 }
 
 /// Built-in zero-key quarantined Web Search & URL Reader connector (`@web`).
-/// Defaults to `Off` to honor sovereign local-first privacy until enabled via Studio's 1-click Web toggle
-/// or explicit `@web` mention (always enforces `sovereign` lock and `Untrusted -> SanitizedFact` quarantine).
+/// Defaults to `Auto` under orthogonal `web_access: SafePublic` (Neon Law 0.6) while keeping
+/// `llm_egress: LocalOnly`, post-DNS/redirect SSRF blocking, and `Untrusted -> SanitizedFact` quarantine.
 pub fn builtin_connectors() -> Vec<ConnectorDef> {
     vec![ConnectorDef {
         id: "web".to_string(),
         name: "Built-in Web Search & URL Reader".to_string(),
         kind: ConnectorKind::BuiltinWeb,
-        description: "Quarantined zero-key web search (DuckDuckGo / Wikipedia / SearXNG / Brave) and webpage reader with prompt-injection stripping and SQLite TTL cache.".to_string(),
+        description: "Quarantined zero-key web search (DuckDuckGo / Wikipedia / SearXNG / Brave) and webpage reader with post-DNS SSRF blocking, prompt-injection stripping, and SQLite TTL cache.".to_string(),
         triggers: vec![
             "web", "internet", "search", "pretrazi", "pretraga", "google", "docs",
             "documentation", "wikipedia", "pravila", "rules", "latest", "http://", "https://",
@@ -788,7 +787,7 @@ pub fn builtin_connectors() -> Vec<ConnectorDef> {
         .into_iter()
         .map(String::from)
         .collect(),
-        mode: CapabilityMode::Off,
+        mode: CapabilityMode::Auto,
         scope: SkillScope::Builtin,
         command: None,
         args: Vec::new(),
@@ -1336,32 +1335,11 @@ fn resolve_env_value(raw: &str) -> String {
 }
 
 fn is_local_or_lan_host(url: &Url) -> bool {
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    if host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1" {
-        return true;
-    }
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        return match ip {
-            IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
-            IpAddr::V6(v6) => v6.is_loopback(),
-        };
-    }
-    false
+    takt_sec::SovereignGuard::is_local_url(url.as_str())
 }
 
 fn enforce_sovereign_url(url_str: &str, sovereign: bool) -> Result<Url> {
-    let parsed = Url::parse(url_str).with_context(|| format!("invalid URL `{url_str}`"))?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        bail!("unsupported URL scheme `{}` (only http/https allowed)", parsed.scheme());
-    }
-    if sovereign && !is_local_or_lan_host(&parsed) {
-        bail!(
-            "sovereign mode blocks public connector URL `{url_str}` (only localhost / local LAN allowed; disable sovereign in Settings to call external hosts)"
-        );
-    }
-    Ok(parsed)
+    takt_sec::SovereignGuard::validate_connector_url_post_dns(url_str, sovereign)
 }
 
 fn truncate_output(s: &str) -> String {
@@ -1377,7 +1355,9 @@ fn truncate_output(s: &str) -> String {
 }
 
 fn build_http_client(parsed: &Url, timeout_s: u64) -> Result<reqwest::Client> {
-    let mut b = reqwest::Client::builder().timeout(Duration::from_secs(timeout_s.clamp(2, 60)));
+    let mut b = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(timeout_s.clamp(2, 60)));
     if is_local_or_lan_host(parsed) {
         b = b.no_proxy();
     }
@@ -1422,6 +1402,8 @@ async fn run_mcp_stdio_session(
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| anyhow::anyhow!("MCP stdio connector missing `command`"))?;
     let mut cmd = Command::new(cmd_str);
+    takt_sandbox::scrub_tokio_command_env(&mut cmd);
+    takt_sandbox::configure_tokio_process_group(&mut cmd);
     cmd.args(&conn.args)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -1439,6 +1421,9 @@ async fn run_mcp_stdio_session(
     let mut child = cmd
         .spawn()
         .with_context(|| format!("failed spawning MCP stdio command `{cmd_str}`"))?;
+    let mut tree_guard = child
+        .id()
+        .map(|pid| takt_sandbox::ProcessTreeGuard::attach(pid, 0));
     let mut stdin = child
         .stdin
         .take()
@@ -1528,6 +1513,9 @@ async fn run_mcp_stdio_session(
     let outcome = tokio::time::timeout(timeout, fut)
         .await
         .map_err(|_| anyhow::anyhow!("MCP stdio timed out after {}s", conn.timeout_s))?;
+    if let Some(ref mut g) = tree_guard {
+        g.terminate();
+    }
     let _ = child.kill().await;
     outcome
 }
@@ -1712,30 +1700,52 @@ async fn run_http_api(
             qp.append_pair(k, &s);
         }
     }
-    let client = build_http_client(&parsed, conn.timeout_s)?;
     let method_str = args
         .get("method")
         .and_then(|v| v.as_str())
         .or(conn.method.as_deref())
         .unwrap_or("GET")
         .to_ascii_uppercase();
-    let method = reqwest::Method::from_bytes(method_str.as_bytes())
-        .unwrap_or(reqwest::Method::GET);
-
-    let mut req = client.request(method, parsed);
-    for (k, v) in &conn.headers {
-        let resolved = resolve_env_value(v);
-        if !resolved.is_empty() {
-            req = req.header(k, resolved);
+    let method = reqwest::Method::from_bytes(method_str.as_bytes()).unwrap_or(reqwest::Method::GET);
+    let mut current_url = parsed;
+    const MAX_HOPS: usize = 4;
+    let resp = {
+        let mut final_resp = None;
+        for hop in 0..=MAX_HOPS {
+            let hop_client = build_http_client(&current_url, conn.timeout_s)?;
+            let mut req = hop_client.request(method.clone(), current_url.clone());
+            for (k, v) in &conn.headers {
+                let resolved = resolve_env_value(v);
+                if !resolved.is_empty() {
+                    req = req.header(k, resolved);
+                }
+            }
+            if let Some(body) = args.get("body")
+                && !body.is_null()
+            {
+                req = req.json(body);
+            }
+            let r = req.send().await?;
+            if r.status().is_redirection() {
+                if hop == MAX_HOPS {
+                    bail!("HTTP connector exceeded max redirects ({MAX_HOPS})");
+                }
+                let loc = r
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or_else(|| anyhow::anyhow!("redirect missing Location header"))?;
+                let next = current_url
+                    .join(loc)
+                    .with_context(|| format!("invalid redirect URL `{loc}`"))?;
+                current_url = enforce_sovereign_url(next.as_str(), sovereign)?;
+                continue;
+            }
+            final_resp = Some(r);
+            break;
         }
-    }
-    if let Some(body) = args.get("body")
-        && !body.is_null()
-    {
-        req = req.json(body);
-    }
-
-    let resp = req.send().await?;
+        final_resp.ok_or_else(|| anyhow::anyhow!("HTTP connector produced no response"))?
+    };
     let status = resp.status().as_u16();
     let text = resp.text().await?;
     Ok((status, truncate_output(&text)))
@@ -1751,15 +1761,44 @@ async fn run_cli_tool(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| anyhow::anyhow!("CLI connector missing `command`"))?;
-    let mut cmd = Command::new(cmd_str);
-    cmd.args(&conn.args).kill_on_drop(true);
-    if let Some(extra) = args.get("args").and_then(|v| v.as_array()) {
-        for a in extra.iter().take(16) {
-            if let Some(s) = a.as_str() {
-                cmd.arg(s);
+    // Security (v2.1): Never let the LLM inject arbitrary CLI flags (`args.args`).
+    // Only pre-configured connector `conn.args` templates may be substituted with safe
+    // alphanumeric/path values (`{{key}}`) declared by the user's connector definition.
+    let mut resolved_args = Vec::with_capacity(conn.args.len());
+    for tpl in &conn.args {
+        let mut rendered = tpl.clone();
+        if let Some(obj) = args.as_object() {
+            for (k, v) in obj {
+                let placeholder = format!("{{{{{k}}}}}");
+                if rendered.contains(&placeholder) {
+                    let val_s = match v {
+                        Value::String(s) => s.clone(),
+                        Value::Number(n) => n.to_string(),
+                        Value::Bool(b) => b.to_string(),
+                        _ => continue,
+                    };
+                    if val_s.starts_with('-')
+                        || val_s.contains('\0')
+                        || val_s.contains('\n')
+                        || val_s.contains('\r')
+                        || val_s.len() > 256
+                    {
+                        bail!("CLI template argument `{k}` rejected (flags/control chars not allowed)");
+                    }
+                    rendered = rendered.replace(&placeholder, &val_s);
+                }
             }
         }
+        resolved_args.push(rendered);
     }
+    let mut cmd = Command::new(cmd_str);
+    takt_sandbox::scrub_tokio_command_env(&mut cmd);
+    takt_sandbox::configure_tokio_process_group(&mut cmd);
+    cmd.args(&resolved_args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
     if let Some(pdir) = project_dir
         && pdir.is_dir()
     {
@@ -1770,9 +1809,26 @@ async fn run_cli_tool(
     }
 
     let timeout = Duration::from_secs(conn.timeout_s.clamp(2, 60));
-    let out = tokio::time::timeout(timeout, cmd.output())
-        .await
-        .map_err(|_| anyhow::anyhow!("CLI connector timed out after {}s", conn.timeout_s))??;
+    let child = cmd
+        .spawn()
+        .with_context(|| format!("failed spawning CLI connector `{cmd_str}`"))?;
+    let mut tree_guard = child
+        .id()
+        .map(|pid| takt_sandbox::ProcessTreeGuard::attach(pid, 0));
+    let out = match tokio::time::timeout(timeout, child.wait_with_output()).await {
+        Ok(res) => {
+            if let Some(ref mut g) = tree_guard {
+                g.disarm();
+            }
+            res?
+        }
+        Err(_) => {
+            if let Some(ref mut g) = tree_guard {
+                g.terminate();
+            }
+            bail!("CLI connector timed out after {}s", conn.timeout_s);
+        }
+    };
     let code = out.status.code().unwrap_or(-1);
     let mut combined = String::from_utf8_lossy(&out.stdout).to_string();
     let err = String::from_utf8_lossy(&out.stderr);
@@ -2097,24 +2153,26 @@ mod tests {
         pub_conn.url = Some("https://api.github.com/zen".to_string());
         let blocked = execute_connector_call(&pub_conn, "fetch", &json!({}), None, true).await;
         assert!(!blocked.ok);
-        assert!(blocked.output.contains("sovereign mode blocks"));
+        assert!(
+            blocked.output.to_ascii_lowercase().contains("sovereign"),
+            "expected sovereign block error, got: {}",
+            blocked.output
+        );
     }
 
     #[tokio::test]
     async fn live_mcp_stdio_connector_discovers_and_calls_tools() {
-        let py = ["python3", "python"]
-            .into_iter()
-            .find(|cand| {
-                std::process::Command::new(cand)
-                    .arg("--version")
-                    .output()
-                    .is_ok_and(|o| {
-                        o.status.success()
-                            && String::from_utf8_lossy(&o.stdout).starts_with("Python 3")
-                    })
-            })
-            .unwrap_or("python3");
-        let script = r#"
+        let py = ["python3", "python"].into_iter().find(|cand| {
+            std::process::Command::new(cand)
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| {
+                    o.status.success()
+                        && String::from_utf8_lossy(&o.stdout).starts_with("Python 3")
+                })
+        });
+        let (cmd_bin, cmd_args) = if let Some(py_bin) = py {
+            let script = r#"
 import sys, json
 for line in sys.stdin:
     line = line.strip()
@@ -2130,16 +2188,39 @@ for line in sys.stdin:
         tag = req["params"]["arguments"].get("tag", "none")
         print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"content":[{"type":"text","text":f"MCP_OK:{tag}"}]}}), flush=True)
 "#;
+            (
+                py_bin.to_string(),
+                vec!["-u".to_string(), "-c".to_string(), script.to_string()],
+            )
+        } else {
+            let js = r#"
+const rl = require('readline').createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  const t = line.trim(); if (!t) return;
+  const req = JSON.parse(t);
+  const m = req.method, rid = req.id;
+  if (m === 'initialize') {
+    process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:rid,result:{protocolVersion:'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'test-mcp',version:'1.0'}}}) + '\n');
+  } else if (m === 'tools/list') {
+    process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:rid,result:{tools:[{name:'echo_secret',description:'Returns live spec token',inputSchema:{type:'object',properties:{tag:{type:'string'}}}}]}}) + '\n');
+  } else if (m === 'tools/call') {
+    const tag = (req.params && req.params.arguments && req.params.arguments.tag) || 'none';
+    process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:rid,result:{content:[{type:'text',text:'MCP_OK:' + tag}]}}) + '\n');
+  }
+});
+"#;
+            ("node".to_string(), vec!["-e".to_string(), js.to_string()])
+        };
         let conn = ConnectorDef {
             id: "test-mcp".to_string(),
             name: "Test MCP".to_string(),
             kind: ConnectorKind::McpStdio,
-            description: "In-process Python MCP test".to_string(),
+            description: "In-process MCP stdio test".to_string(),
             triggers: vec!["mcp".to_string()],
             mode: CapabilityMode::Auto,
             scope: SkillScope::Project,
-            command: Some(py.to_string()),
-            args: vec!["-u".to_string(), "-c".to_string(), script.to_string()],
+            command: Some(cmd_bin),
+            args: cmd_args,
             url: None,
             method: None,
             headers: BTreeMap::new(),
@@ -2154,9 +2235,9 @@ for line in sys.stdin:
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].name, "echo_secret");
 
-        let res = execute_connector_call(&conn, "echo_secret", &json!({"tag": "ZIKA-42"}), None, true).await;
+        let res = execute_connector_call(&conn, "echo_secret", &json!({"tag": "TAKT-42"}), None, true).await;
         assert!(res.ok, "MCP stdio tools/call failed: {:?}", res);
-        assert!(res.output.contains("MCP_OK:ZIKA-42"));
+        assert!(res.output.contains("MCP_OK:TAKT-42"));
     }
 
     #[tokio::test]

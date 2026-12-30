@@ -256,8 +256,12 @@ enum Commands {
         #[arg(long, default_value_t = true)]
         verify: bool,
     },
-    /// Run zero-overhead system, auto-discovery, security, tree-sitter, and toolchain diagnostics
-    Doctor,
+    /// Run zero-overhead system, hardware/VRAM, browser, auto-discovery, security, and toolchain diagnostics
+    Doctor {
+        /// Output machine-readable JSON (consumed by Studio & CI)
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
     /// Check and run `takt-uat/1` acceptance test suites
     Uat {
         #[command(subcommand)]
@@ -302,6 +306,20 @@ enum Commands {
         /// Open in a regular browser tab instead of a standalone app window
         #[arg(long, default_value_t = false)]
         browser: bool,
+    },
+    /// Zero-config hostile Break It + Chrome CDP autopsy (and optional 1-click Auto-Heal) on any repo
+    Roast {
+        /// Target app directory (defaults to current folder)
+        dir: Option<PathBuf>,
+        /// Automatically heal all caught escapes and seal a BLAKE3 proof receipt
+        #[arg(long, default_value_t = false)]
+        heal: bool,
+        /// Output machine-readable JSON
+        #[arg(long, default_value_t = false)]
+        json: bool,
+        /// Optional path to write the shareable 1200x675 Crimson->Emerald SVG Autopsy Card
+        #[arg(long)]
+        card: Option<PathBuf>,
     },
 }
 
@@ -573,6 +591,15 @@ async fn run_cli(cli: Cli) -> Result<i32> {
         takt_admin::run_studio_server(workspace, port, no_open, browser).await?;
         return Ok(0);
     }
+    if let Some(Commands::Roast {
+        dir,
+        heal,
+        json,
+        card,
+    }) = cli.cmd
+    {
+        return Box::pin(cmd_roast(dir, heal, json, card, cli.sovereign)).await;
+    }
 
     let repo_root = std::env::current_dir()?;
     let mut cfg = TaktConfig::load_or_default(&repo_root)?;
@@ -580,6 +607,7 @@ async fn run_cli(cli: Cli) -> Result<i32> {
 
     if cli.sovereign {
         cfg.general.sovereign = true;
+        cfg.general.air_gapped = true;
     }
     if cli.vibe {
         cfg.general.default_altitude = AltitudeMode::Vibe;
@@ -898,10 +926,11 @@ async fn run_cli(cli: Cli) -> Result<i32> {
             }
             Ok(0)
         }
-        Some(Commands::Doctor) => {
-            cmd_doctor(&repo_root, &cfg, &policy).await?;
+        Some(Commands::Doctor { json }) => {
+            cmd_doctor(&repo_root, &cfg, &policy, json).await?;
             Ok(0)
         }
+        Some(Commands::Roast { .. }) => unreachable!(),
         Some(Commands::Uat { action }) => Ok(cmd_uat(action)),
         Some(Commands::Build {
             spec,
@@ -1772,7 +1801,12 @@ async fn cmd_bench(
     Ok(())
 }
 
-async fn cmd_doctor(repo_root: &PathBuf, cfg: &TaktConfig, policy: &PolicyConfig) -> Result<()> {
+async fn cmd_doctor(
+    repo_root: &PathBuf,
+    cfg: &TaktConfig,
+    policy: &PolicyConfig,
+    as_json: bool,
+) -> Result<()> {
     let mut gov = ThermalGovernor::new(
         cfg.general.thermal_cpu_ceiling,
         cfg.general.max_parallel_races,
@@ -1783,9 +1817,70 @@ async fn cmd_doctor(repo_root: &PathBuf, cfg: &TaktConfig, policy: &PolicyConfig
     let audit = AuditLedger::verify_chain(repo_root)?;
     let forge = GitConnector::detect_forge(repo_root).await;
     let discovered = discover_providers().await;
+    let machine = takt_admin::studio::doctor_hardware_report(repo_root);
+
+    if as_json {
+        let payload = serde_json::json!({
+            "machine": machine,
+            "footprint": {
+                "process_ram_mb": hw.process_ram_mb,
+                "cpu_usage_pct": hw.cpu_usage_pct,
+            },
+            "sovereign": cfg.general.sovereign,
+            "gear1_local": {
+                "model": cfg.gearbox.gear1_local.model,
+                "endpoint": cfg.gearbox.gear1_local.endpoint,
+            },
+            "auto_discovery": {
+                "local_runtimes": discovered.local_runtimes.iter().map(|rt| serde_json::json!({
+                    "label": rt.label,
+                    "endpoint": rt.endpoint,
+                    "recommended_model": rt.recommended_model,
+                    "model_count": rt.models.len(),
+                })).collect::<Vec<_>>(),
+                "detected_cloud_keys": discovered.detected_cloud_keys,
+            },
+            "introspection": info.summary_line(),
+            "tree_sitter": {
+                "files": graph.files.len(),
+                "index_ms": graph.index_ms,
+            },
+            "audit": {
+                "valid": audit.valid,
+                "entries_checked": audit.entries_checked,
+            },
+            "git_forge": forge.map(|f| format!("{:?} ({}/{})", f.kind, f.owner, f.repo)),
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+        return Ok(());
+    }
 
     println!("=== TAKT Doctor ===");
-    println!("OS / Arch:       {} / {}", std::env::consts::OS, std::env::consts::ARCH);
+    println!(
+        "OS / Arch:       {} / {} ({} cores, {} MB / {} MB RAM free)",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        machine["cpu_cores"],
+        machine["ram_available_mb"],
+        machine["ram_total_mb"]
+    );
+    if let Some(gpus) = machine["gpus"].as_array()
+        && !gpus.is_empty()
+    {
+        for g in gpus {
+            println!(
+                "GPU:             {} ({} MB free / {} MB VRAM)",
+                g["name"].as_str().unwrap_or("GPU"),
+                g["vram_free_mb"],
+                g["vram_total_mb"]
+            );
+        }
+    }
+    println!(
+        "Browser CDP:     {} ({})",
+        machine["browser"]["verdict"].as_str().unwrap_or("UNKNOWN"),
+        machine["browser"]["path"].as_str().unwrap_or("not installed")
+    );
     println!(
         "Footprint:       RAM {:.1} MB | CPU {:.1}%",
         hw.process_ram_mb, hw.cpu_usage_pct
@@ -1827,6 +1922,90 @@ async fn cmd_doctor(repo_root: &PathBuf, cfg: &TaktConfig, policy: &PolicyConfig
             .unwrap_or_else(|| "none detected".into())
     );
     Ok(())
+}
+
+async fn cmd_roast(
+    dir: Option<PathBuf>,
+    heal: bool,
+    as_json: bool,
+    card_out: Option<PathBuf>,
+    sovereign: bool,
+) -> Result<i32> {
+    let target_dir = dir.unwrap_or(std::env::current_dir()?);
+    let mut cfg = TaktConfig::load_or_default(&target_dir)?;
+    if sovereign {
+        cfg.general.sovereign = true;
+        cfg.general.air_gapped = true;
+    }
+    let rep = if heal {
+        takt_build::heal_roast_escapes(
+            &target_dir,
+            &cfg,
+            4,
+            |ev| {
+                if !as_json {
+                    eprintln!("[{}] {}", ev.stage, ev.message);
+                }
+            },
+            |_| {},
+        )
+        .await?
+    } else {
+        let td = target_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            takt_build::roast_directory(
+                &td,
+                |ev| {
+                    if !as_json {
+                        eprintln!("[{}] {}", ev.stage, ev.message);
+                    }
+                },
+                |_| {},
+            )
+        })
+        .await??
+    };
+
+    if let Some(card_path) = card_out {
+        let svg = takt_admin::studio::build_roast_autopsy_card(
+            &rep.project_name,
+            &rep.stack,
+            rep.attacks_ran,
+            rep.escapes_found,
+            rep.healed,
+            &rep.highlights,
+            rep.proof_hash.as_deref(),
+        );
+        if let Some(parent) = card_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&card_path, svg.as_bytes())?;
+    }
+
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&rep)?);
+    } else {
+        println!("\n=== TAKT Roast Autopsy: {} ({}) ===", rep.project_name, rep.stack);
+        println!(
+            "Attacks ran:     {} | Escapes found: {} | Browser CDP: {}",
+            rep.attacks_ran, rep.escapes_found, rep.browser_verdict
+        );
+        if let Some(ref w) = rep.browser_warning {
+            println!("Warning:         {w}");
+        }
+        for h in &rep.highlights {
+            println!("  • {h}");
+        }
+        if let Some(ref h) = rep.proof_hash {
+            println!("BLAKE3 Proof:    {h}");
+        } else {
+            println!("Run `takt roast --heal` to auto-heal every escape and seal a BLAKE3 proof.");
+        }
+    }
+
+    Ok(if rep.escapes_found == 0 { 0 } else { 2 })
 }
 
 fn cmd_uat(action: UatCommands) -> i32 {
