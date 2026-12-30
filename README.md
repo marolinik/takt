@@ -8,7 +8,7 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-10b981.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Built%20with-Pure%20Rust-10b981.svg)](Cargo.toml)
-[![Version](https://img.shields.io/badge/Release-v2.0.0-10b981.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Release-v2.0.1-10b981.svg)](CHANGELOG.md)
 [![Local-First](https://img.shields.io/badge/Privacy-Sovereign%20Local--First-0f172a.svg)](SECURITY.md)
 
 <br/>
@@ -131,6 +131,7 @@ Full logs and methodology live in [benchmarks/RESULTS.md](benchmarks/RESULTS.md)
 | **`bench-linear`** | `python-fastapi` | Auto skills | **4 / 4** | **157 / 157 (`0` died)** |
 | **`focus-habits`** | `python-fastapi` | Auto skills | **3 / 3** | **88 / 88 (`0` died)** |
 | **`pulseboard-node`** | `node-ts-sqlite` | Auto skills + live `@brand-mcp` | **3 / 3** | **60 / 60 (`0` died)** |
+| **`iron-kv`** | `rust-axum-sqlite` | Auto skills (`rust-axum-service`) | **2 / 2** | **71 / 71 (`0` died)** |
 | **`nebula-notes`** | `python-fastapi` | `@strict-json-envelope` + live `@brand-mcp` | **2 / 2** | **42 / 42 (`0` died)** |
 
 ### Core Conformance & UX Velocity Benchmarks

@@ -1796,8 +1796,29 @@ pub fn run_selected_v2(
     };
 
     let mut cases = Vec::with_capacity(chosen.len());
+    let mut fatal_server_start_err: Option<String> = None;
     for c in chosen {
-        cases.push(run_case_v2(doc, c, &abs_dir));
+        if let Some(ref err_msg) = fatal_server_start_err {
+            cases.push(CaseOutcome {
+                id: c.id.clone(),
+                criterion: c.criterion.clone(),
+                sealed: c.sealed,
+                passed: false,
+                failed_step: Some(1),
+                reason: Some("server-start".to_string()),
+                explanation: Some(err_msg.clone()),
+                actual: None,
+            });
+            continue;
+        }
+        let outcome = run_case_v2(doc, c, &abs_dir);
+        if !outcome.passed
+            && outcome.reason.as_deref() == Some("server-start")
+            && c.files.is_empty()
+        {
+            fatal_server_start_err = outcome.explanation.clone();
+        }
+        cases.push(outcome);
     }
     let failed = cases.iter().filter(|r| !r.passed).count();
     let passed = cases.len() - failed;

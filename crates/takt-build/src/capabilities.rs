@@ -445,6 +445,7 @@ pub fn builtin_skills() -> Vec<SkillDef> {
             scope: SkillScope::Builtin,
             instructions: "\
 - Never call `.unwrap()` or `.expect()` on untrusted user input, network payloads, or filesystem reads in request handlers; map errors cleanly to structured HTTP `4xx`/`5xx` responses or `Result`.
+- When implementing an HTTP server with `std::net::TcpListener`, ALWAYS use ONE `BufReader<&TcpStream>` per connection (never construct two `BufReader`s or clone-and-read headers/body separately, which loses buffered bytes and hangs), set `stream.set_read_timeout(Some(Duration::from_secs(2)))`, read headers until `\\r\\n\\r\\n`, read exact capped `Content-Length` bytes, and include `Connection: close` in responses.
 - Keep modules small, warning-free (`-D warnings`), and covered by deterministic unit tests that use isolated temp directories."
                 .to_string(),
             source_path: None,

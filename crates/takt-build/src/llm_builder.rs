@@ -384,11 +384,14 @@ fn default_target_hint(stack: StackProfile) -> String {
              Implement server.mjs using Node built-in modules (`node:http`, `node:fs`, `node:url`) so ZERO npm install is needed."
                 .to_string()
         }
-        StackProfile::RustAxumSqlite => format!(
-            "If this project does not have pre-cached crates offline, use a zero-dependency runnable server \
-             (either compiled Rust or stdlib Python `[\"{py}\", \"server.py\", \"${{PORT}}\"]` with SQLite) \
-             that starts within 10s, serves `/health` returning HTTP 200 JSON, and persists state to `${{WORKDIR}}/app.sqlite`."
-        ),
+        StackProfile::RustAxumSqlite => {
+            "Use target.kind = \"http\" with start_cmd = [\"cargo\", \"run\", \"--quiet\", \"--\", \"${PORT}\"], \
+             health_path = \"/health\", ready_timeout_s = 30, env = { \"DB_PATH\": \"${WORKDIR}/data.json\" }. \
+             Implement a pure-Rust zero-dependency HTTP server in `Cargo.toml` (`edition = \"2021\"`, empty `[dependencies]`) \
+             and `src/main.rs` using `std::net::TcpListener`, `std::thread`, and `std::fs` so ZERO crates.io download is needed, \
+             it compiles offline in <2s, persists to `DB_PATH` across restarts, and returns orderly 4xx JSON on malformed input."
+                .to_string()
+        }
         StackProfile::RustCli => {
             "Use target.kind = \"command\" with cmd = [\"cargo\", \"test\"] or direct binary invocation."
                 .to_string()

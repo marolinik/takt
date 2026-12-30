@@ -754,6 +754,9 @@ impl AppPreviewManager {
             None if project_dir.join("server.mjs").is_file() => {
                 vec!["node".into(), "server.mjs".into(), "${PORT}".into()]
             }
+            None if project_dir.join("Cargo.toml").is_file() => {
+                vec!["cargo".into(), "run".into(), "--quiet".into(), "--".into(), "${PORT}".into()]
+            }
             None => bail!("no runnable server entrypoint found (build at least M1 first)"),
         };
 
@@ -793,7 +796,8 @@ impl AppPreviewManager {
             .spawn()
             .with_context(|| format!("failed launching `{program}`"))?;
 
-        let deadline = Instant::now() + Duration::from_secs(12);
+        let wait_secs = if program.eq_ignore_ascii_case("cargo") { 30 } else { 12 };
+        let deadline = Instant::now() + Duration::from_secs(wait_secs);
         let mut ready = false;
         while Instant::now() < deadline {
             if let Ok(Some(st)) = child.try_wait() {
@@ -809,7 +813,7 @@ impl AppPreviewManager {
         }
         if !ready {
             kill_preview_tree(&mut child);
-            bail!("app did not respond on `GET {health_path}` within 12s");
+            bail!("app did not respond on `GET {health_path}` within {wait_secs}s");
         }
 
         let url = format!("http://127.0.0.1:{port}/");
@@ -1434,9 +1438,9 @@ pub fn export_standalone_bundle(
             "$Port = if ($env:PORT) { $env:PORT } else { '8080' }\nif (-not $env:DB_PATH) { $env:DB_PATH = '.\\data.json' }\nnode server.mjs $Port\n".to_string(),
         ),
         takt_build::StackProfile::RustAxumSqlite | takt_build::StackProfile::RustCli => (
-            "FROM rust:1.85-slim AS build\nWORKDIR /app\nCOPY . .\nRUN cargo build --release\nFROM debian:bookworm-slim\nWORKDIR /app\nCOPY --from=build /app/target/release/ /app/\nEXPOSE 8080\nCMD [\"sh\", \"-c\", \"./app 8080\"]\n".to_string(),
-            "#!/usr/bin/env sh\nset -eu\ncargo run --release\n".to_string(),
-            "cargo run --release\n".to_string(),
+            "FROM rust:1.85-slim AS build\nWORKDIR /app\nCOPY . .\nRUN cargo build --release\nFROM debian:bookworm-slim\nWORKDIR /app\nCOPY --from=build /app/target/release/ /app/\nENV PORT=8080\nENV DB_PATH=/app/data.json\nEXPOSE 8080\nCMD [\"sh\", \"-c\", \"cargo run --release -- ${PORT:-8080}\"]\n".to_string(),
+            "#!/usr/bin/env sh\nset -eu\nPORT=\"${PORT:-8080}\"\nexport DB_PATH=\"${DB_PATH:-./data.json}\"\nexec cargo run --release -- \"$PORT\"\n".to_string(),
+            "$Port = if ($env:PORT) { $env:PORT } else { '8080' }\nif (-not $env:DB_PATH) { $env:DB_PATH = '.\\data.json' }\ncargo run --release -- $Port\n".to_string(),
         ),
         _ => (
             "FROM python:3.12-slim\nWORKDIR /app\nCOPY . .\nENV PORT=8080\nENV DB_PATH=/app/app.sqlite\nEXPOSE 8080\nCMD [\"python\", \"app.py\", \"8080\"]\n".to_string(),

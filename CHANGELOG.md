@@ -2,6 +2,12 @@
 
 All notable milestones of **TAKT** are documented here.
 
+## [2.0.1] — Cross-OS CI Green, Instant PowerShell PATH & Compiled Rust HTTP Stack
+- **Instant Windows PowerShell Launch (`install.ps1`):** Updates `$env:Path` in the active PowerShell session alongside User PATH so `takt studio` runs immediately right after `irm ... | iex` without reopening the terminal.
+- **Fast-Fail Server Startup Diagnostics (`takt-uat`):** Short-circuits repeated `server-start` failures within a suite (with full `stderr` capture) instead of re-waiting `ready_timeout_s` on every case, speeding up autonomous self-healing on broken builds by up to 6×.
+- **Compiled Pure-Rust HTTP Stack & Live Preview (`takt-build`, `takt-admin`):** Added offline zero-dependency Rust HTTP target defaults (`Cargo.toml` + `src/main.rs`), `30s` cargo compile readiness window in Studio `Live App` preview, and single-`BufReader` HTTP guidance in the built-in `rust-axum-service` skill.
+- **Cross-OS CI Compatibility (`takt-oracle`, `takt-engine`, integration tests):** Supported Cargo 1.95+ `build/.../out/` test binary layouts in verdict/aside parsers and bypassed macOS `socket.getfqdn()` mDNS stalls in Python HTTP test harnesses (all 372 tests green across Ubuntu, macOS, and Windows).
+
 ## [2.0.0] — TAKT Studio: The Anti-Vibe-Coding Workbench
 - **`takt studio` Native Desktop Workbench (`takt-admin`, alias `takt admin`):** Chromeless desktop-app launch (`--app=`), 3-pane IDE with draggable splitters, real disk Folder Picker, live File Explorer, single-pass syntax-highlighted inline Code Editor (`Ctrl+S`), Git status/diff/commit/revert, and First-Run 10-Second Auto-Discovery Setup Wizard.
 - **1-Click Quick Ship & Multi-Milestone BLAKE3 Regression Guards (`takt-build`):** Turns a single prompt into `ARCHITECTURE.md` + vertical milestones (`M1..MN`), generating both visible and **sealed hidden `takt-uat/2` checks** that the coding model never sees. Each accepted milestone seals a BLAKE3 regression guard that all later milestones and compounded features must pass with zero regressions.

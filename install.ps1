@@ -42,7 +42,10 @@ $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
 if (-not $UserPath -or -not ($UserPath.Split(';') -contains $InstallDir)) {
     $NewPath = if ($UserPath) { "$UserPath;$InstallDir" } else { $InstallDir }
     [Environment]::SetEnvironmentVariable("Path", $NewPath, "User")
-    Write-Host "Added $InstallDir to your User PATH (open a new terminal to use 'takt')." -ForegroundColor Green
+    Write-Host "Added $InstallDir to your User PATH." -ForegroundColor Green
+}
+if (-not ($env:Path.Split(';') -contains $InstallDir)) {
+    $env:Path = "$InstallDir;$env:Path"
 }
 
-Write-Host "TAKT installed! Run 'takt studio' to launch TAKT Studio." -ForegroundColor Green
+Write-Host "TAKT installed! Run 'takt studio' right now to launch TAKT Studio." -ForegroundColor Green
