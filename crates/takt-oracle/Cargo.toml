@@ -1,0 +1,16 @@
+[package]
+name = "takt-oracle"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+takt-core.workspace = true
+takt-graph.workspace = true
+takt-sandbox.workspace = true
+takt-sec.workspace = true
+tokio.workspace = true

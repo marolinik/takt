@@ -1,0 +1,28 @@
+[package]
+name = "takt-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+blake3.workspace = true
+chrono.workspace = true
+notify.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+takt-core.workspace = true
+takt-git.workspace = true
+takt-graph.workspace = true
+takt-oracle.workspace = true
+takt-router.workspace = true
+takt-sandbox.workspace = true
+takt-scars.workspace = true
+takt-sec.workspace = true
+takt-web.workspace = true
+tokio.workspace = true
+url.workspace = true
+walkdir.workspace = true
+
+[dev-dependencies]
+tempfile = "3.14"

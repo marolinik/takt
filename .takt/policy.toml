@@ -1,0 +1,35 @@
+[sandbox]
+allow_network_during_verify = false
+max_memory_mb = 0
+timeout_secs = 600
+
+[airlock]
+redact_secrets = true
+blocked_paths = [
+    ".env",
+    ".env.",
+    ".pem",
+    ".key",
+    "id_rsa",
+    "id_ed25519",
+    "credentials.json",
+]
+
+[gates]
+require_human_approval = [
+    "git_push",
+    "forge_pr_create",
+    "dependency_add",
+    "policy_modify",
+    "external_domain_allow",
+    "write_outside_repo",
+]
+allowed_web_domains = [
+    "docs.rs",
+    "crates.io",
+    "developer.mozilla.org",
+    "github.com",
+    "doc.rust-lang.org",
+    "docs.python.org",
+    "pkg.go.dev",
+]

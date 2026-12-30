@@ -1,0 +1,69 @@
+//! Outer-loop specification-to-program build orchestration (`takt build`).
+
+pub mod asked;
+pub mod backend;
+pub mod capabilities;
+pub mod llm_builder;
+pub mod model;
+pub mod project;
+pub mod prompts;
+pub mod runner;
+
+pub use asked::{ASKED_FORMAT_ID, AskedLog, AskedRecord, asked_filename};
+pub use capabilities::{
+    ActiveConnector, ActiveSkill, CapabilityMode, CapabilitySelection, ConnectorCallRequest,
+    ConnectorCallResult, ConnectorDef, ConnectorKind, ConnectorProbeResult, ConnectorToolSchema,
+    ResolvedCapabilities, SkillDef, SkillScope, builtin_skills, connector_templates,
+    delete_connector, delete_skill, execute_connector_call, execute_resolved_connector_call,
+    extract_inline_mentions, format_connectors_prompt_section, format_skills_prompt_section,
+    import_skills_from_dir, is_valid_capability_id, load_all_connectors, load_all_skills,
+    parse_connector_calls, parse_skill_markdown, probe_connector, render_skill_markdown,
+    resolve_capabilities, sanitize_capability_id, save_connector, save_skill, set_connector_mode,
+    set_skill_mode,
+};
+pub use backend::{
+    BuilderAttemptResult, BuilderBackend, ExternalCommandBackend, MilestoneBuildInput,
+    MilestoneRunSummary, format_safe_repair_feedback, run_project_all, run_project_milestone,
+    strip_sealed_v2,
+};
+pub use llm_builder::{
+    ContractAuditDecision, LiveLogEvent, LlmMilestoneBuildReport, MilestoneBuildOptions,
+    ProjectBuildAllReport, ProjectScar, build_milestone_self_healing, build_milestone_with_llm,
+    build_project_all_with_llm, capture_source_snapshot, failure_signature,
+    generate_milestone_uat_with_llm, load_project_scars, next_escalation_gear,
+    parse_contract_audit_decision, parse_multi_file_output, record_project_scar,
+    regenerate_milestone_uat_with_llm, restore_source_snapshot, send_with_inline_connectors,
+    verification_fitness,
+};
+pub use takt_engine;
+pub use project::{
+    GuardCheckResult, MilestonePlanPayload, MilestoneRecord, MilestoneStatus,
+    MilestoneVerificationReport, PROJECT_FORMAT_ID, PROJECT_PLAN_SYSTEM, PlannedMilestoneSpec,
+    ProjectRecord, StackProfile, add_milestone, append_feature_milestone, attach_milestone_uat,
+    audit_locked_guards,
+    format_project_status_plain, init_project, is_valid_milestone_id, load_project,
+    milestone_guard_rel_path, milestone_uat_rel_path, next_ready_milestone,
+    parse_milestone_plan_json, plan_project_with_llm, plan_project_with_llm_and_capabilities,
+    project_meta_dir, project_record_path,
+    render_project_report_md, save_project, scan_workspace_projects, verify_milestone,
+};
+
+pub use model::{
+    Answer, AnswersDecision, BuildModels, BuildPhase, BuildRecord, ConfirmationMeta, Counts,
+    CriteriaDecision, CriterionRecord, DisputedCaseRecord, PlanStep, ProbeRecord, Question,
+    RepairAttempt, RepairRecord, RoleModelInfo, RoleRequestCounts, SetAsideEntry, StepRecord,
+    UatMeta, VerdictRecord, build_root_dir, endpoint_host, format_status_short, latest_id_path,
+    load_record, make_build_id, now_rfc3339_utc, release_binary_rel_path, render_report_md,
+    save_record,
+};
+pub use takt_uat;
+pub use prompts::{
+    CHECK_SYSTEM, CRITERIA_SYSTEM, PLAN_SYSTEM, QUESTIONS_SYSTEM, UAT_SYSTEM, extract_json_object,
+    extract_rust_code_block, render_context_md,
+};
+pub use runner::{
+    AutoInteraction, BuildInteraction, BuildStartError, TerminalInteraction, drive_build,
+    drive_build_with_exe, gear_name_to_enum, is_valid_program_name, prepare_new_build,
+    resume_existing_build, sanitize_program_name, start_new_build, start_new_build_with_exe,
+    validate_build_folder, validate_sovereign_and_gears,
+};

@@ -1,0 +1,12 @@
+/target
+/.takt/sandboxes/
+.takt/runs/
+.takt/undo/
+.takt/*.db
+.takt/*.db-*
+/.takt/audit.jsonl
+__pycache__/
+**/*.rs.bk
+*.pdb
+.DS_Store
+Thumbs.db

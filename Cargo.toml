@@ -1,0 +1,121 @@
+[workspace]
+resolver = "2"
+members = [
+    ".",
+    "crates/takt-core",
+    "crates/takt-sec",
+    "crates/takt-scars",
+    "crates/takt-graph",
+    "crates/takt-router",
+    "crates/takt-sandbox",
+    "crates/takt-oracle",
+    "crates/takt-web",
+    "crates/takt-git",
+    "crates/takt-engine",
+    "crates/takt-lsp",
+    "crates/takt-sovereign",
+    "crates/takt-tui",
+    "crates/takt-uat",
+    "crates/takt-build",
+    "crates/takt-admin",
+]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["TAKT Contributors"]
+repository = "https://github.com/marolinik/takt"
+description = "The Anti-Vibe-Coding Studio: pure-Rust autonomous coding workbench with sealed hidden checks, BLAKE3 regression locks, hostile fuzzing, and inline MCP/Skills"
+
+[workspace.dependencies]
+anyhow = "1.0"
+blake3 = "1.5"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.5", features = ["derive"] }
+crossterm = "0.28"
+ignore = "0.4"
+libc = "0.2"
+notify = "7.0"
+ratatui = "0.29"
+regex = "1.11"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+similar = "2.6"
+sysinfo = "0.33"
+tempfile = "3.14"
+tokio = { version = "1.42", features = ["rt-multi-thread", "macros", "process", "fs", "time", "sync", "net", "io-util", "io-std", "signal"] }
+toml = "0.8"
+tree-sitter = "0.24"
+tree-sitter-go = "0.23"
+tree-sitter-javascript = "0.23"
+tree-sitter-python = "0.23"
+tree-sitter-rust = "0.23"
+tree-sitter-typescript = "0.23"
+url = "2.5"
+walkdir = "2.5"
+
+takt-core = { path = "crates/takt-core" }
+takt-sec = { path = "crates/takt-sec" }
+takt-scars = { path = "crates/takt-scars" }
+takt-graph = { path = "crates/takt-graph" }
+takt-router = { path = "crates/takt-router" }
+takt-sandbox = { path = "crates/takt-sandbox" }
+takt-oracle = { path = "crates/takt-oracle" }
+takt-web = { path = "crates/takt-web" }
+takt-git = { path = "crates/takt-git" }
+takt-engine = { path = "crates/takt-engine" }
+takt-lsp = { path = "crates/takt-lsp" }
+takt-sovereign = { path = "crates/takt-sovereign" }
+takt-tui = { path = "crates/takt-tui" }
+takt-uat = { path = "crates/takt-uat" }
+takt-build = { path = "crates/takt-build" }
+takt-admin = { path = "crates/takt-admin" }
+
+[package]
+name = "takt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description.workspace = true
+
+[[bin]]
+name = "takt"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+toml.workspace = true
+
+takt-core.workspace = true
+takt-sec.workspace = true
+takt-scars.workspace = true
+takt-graph.workspace = true
+takt-router.workspace = true
+takt-sandbox.workspace = true
+takt-oracle.workspace = true
+takt-web.workspace = true
+takt-git.workspace = true
+takt-engine.workspace = true
+takt-lsp.workspace = true
+takt-sovereign.workspace = true
+takt-tui.workspace = true
+takt-uat.workspace = true
+takt-build.workspace = true
+takt-admin.workspace = true
+
+[dev-dependencies]
+tempfile = "3.14"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

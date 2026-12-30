@@ -1,0 +1,406 @@
+use anyhow::Result;
+use chrono::Utc;
+use regex::Regex;
+use reqwest::Client;
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::sync::OnceLock;
+use takt_core::TaktConfig;
+use takt_sec::{SanitizedFact, SovereignGuard, Untrusted};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FactCapsule {
+    pub url: String,
+    pub title: String,
+    pub summary: String,
+    pub cached: bool,
+    pub stripped_injections: usize,
+}
+
+impl FactCapsule {
+    pub fn format_for_prompt(&self) -> String {
+        format!("[{}] {} — {}", self.url, self.title, self.summary)
+    }
+}
+
+/// Persistent SQLite TTL cache for distilled Web Fact Capsules (`.takt/facts.db`).
+pub struct FactCache {
+    conn: Connection,
+}
+
+impl FactCache {
+    pub fn open(repo_root: &Path) -> Result<Self> {
+        let dir = repo_root.join(".takt");
+        std::fs::create_dir_all(&dir)?;
+        let conn = Connection::open(dir.join("facts.db"))?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE IF NOT EXISTS web_facts (
+                query_hash TEXT PRIMARY KEY,
+                query TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                expires_at INTEGER NOT NULL
+             );",
+        )?;
+        Ok(Self { conn })
+    }
+
+    pub fn get(&self, query: &str) -> Option<Vec<FactCapsule>> {
+        let key = query_hash(query);
+        let now = Utc::now().timestamp();
+        let raw: String = self
+            .conn
+            .query_row(
+                "SELECT payload_json FROM web_facts WHERE query_hash = ?1 AND expires_at > ?2",
+                params![key, now],
+                |r| r.get(0),
+            )
+            .ok()?;
+        let mut facts: Vec<FactCapsule> = serde_json::from_str(&raw).ok()?;
+        for f in &mut facts {
+            f.cached = true;
+        }
+        Some(facts)
+    }
+
+    pub fn put(&self, query: &str, facts: &[FactCapsule], ttl_hours: u64) -> Result<()> {
+        let key = query_hash(query);
+        let expires_at = Utc::now().timestamp() + (ttl_hours.max(1) as i64) * 3600;
+        let payload = serde_json::to_string(facts)?;
+        self.conn.execute(
+            "INSERT INTO web_facts (query_hash, query, payload_json, expires_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(query_hash) DO UPDATE SET payload_json = excluded.payload_json, expires_at = excluded.expires_at",
+            params![key, query, payload, expires_at],
+        )?;
+        Ok(())
+    }
+}
+
+fn query_hash(q: &str) -> String {
+    blake3::hash(q.trim().to_ascii_lowercase().as_bytes())
+        .to_hex()
+        .to_string()[..24]
+        .to_string()
+}
+
+#[derive(Deserialize)]
+struct SearxResp {
+    results: Vec<SearxHit>,
+}
+
+#[derive(Deserialize)]
+struct SearxHit {
+    title: String,
+    url: String,
+    content: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CratesResp {
+    crates: Vec<CrateHit>,
+}
+
+#[derive(Deserialize)]
+struct CrateHit {
+    name: String,
+    max_version: String,
+    description: Option<String>,
+    documentation: Option<String>,
+}
+
+/// Quarantined Web-to-Fact Distillation Pipeline:
+/// 1. Checks `.takt/facts.db` TTL cache (1 ms hit)
+/// 2. Queries configured search backend (SearXNG -> Brave -> crates.io / zero-key DuckDuckGo HTML)
+/// 3. Enforces `--sovereign` URL lock and `allowed_domains`
+/// 4. Strips HTML/scripts/nav/hidden elements in pure Rust
+/// 5. Passes raw external bytes through type-level `Untrusted<String>` -> `SanitizedFact`
+pub async fn search_and_distill(
+    repo_root: &Path,
+    cfg: &TaktConfig,
+    query: &str,
+) -> Result<Vec<FactCapsule>> {
+    if !cfg.web.enabled {
+        return Ok(Vec::new());
+    }
+
+    let cache = FactCache::open(repo_root).ok();
+    if let Some(ref c) = cache {
+        if let Some(hit) = c.get(query) {
+            return Ok(hit);
+        }
+    }
+
+    let client = Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .user_agent("takt-web-distiller/0.2 (+https://github.com/takt-dev/takt)")
+        .build()?;
+
+    let mut raw_hits: Vec<(String, String, String)> = Vec::new();
+    let provider = cfg.web.provider.to_ascii_lowercase();
+
+    // 1. SearXNG (supports LAN / --sovereign!)
+    if provider == "searxng" || provider == "auto" {
+        if SovereignGuard::check_endpoint(&cfg.web.search_endpoint, cfg.general.sovereign).is_ok() {
+            let sx_client = if SovereignGuard::is_local_url(&cfg.web.search_endpoint) {
+                Client::builder()
+                    .no_proxy()
+                    .timeout(std::time::Duration::from_secs(5))
+                    .build()
+                    .unwrap_or_else(|_| client.clone())
+            } else {
+                client.clone()
+            };
+            if let Ok(resp) = sx_client
+                .get(&cfg.web.search_endpoint)
+                .query(&[("q", query), ("format", "json")])
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(parsed) = resp.json::<SearxResp>().await {
+                        for h in parsed.results.into_iter().take(6) {
+                            raw_hits.push((h.url, h.title, h.content.unwrap_or_default()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Brave Search API (when configured and not sovereign)
+    if raw_hits.is_empty() && !cfg.general.sovereign && (provider == "brave" || provider == "auto") {
+        if let Some(key_env) = &cfg.web.api_key_env {
+            if let Ok(key) = std::env::var(key_env) {
+                let url = "https://api.search.brave.com/res/v1/web/search";
+                if let Ok(resp) = client
+                    .get(url)
+                    .header("X-Subscription-Token", key)
+                    .query(&[("q", query), ("count", "5")])
+                    .send()
+                    .await
+                {
+                    if let Ok(val) = resp.json::<serde_json::Value>().await {
+                        if let Some(arr) = val["web"]["results"].as_array() {
+                            for item in arr.iter().take(5) {
+                                let u = item["url"].as_str().unwrap_or_default().to_string();
+                                let t = item["title"].as_str().unwrap_or_default().to_string();
+                                let d = item["description"].as_str().unwrap_or_default().to_string();
+                                if !u.is_empty() {
+                                    raw_hits.push((u, t, d));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Direct crates.io registry lookup (zero API key, structured, high-trust for Rust queries)
+    if raw_hits.is_empty()
+        && !cfg.general.sovereign
+        && (provider == "crates"
+            || (provider == "auto"
+                && (query.to_ascii_lowercase().contains("rust")
+                    || query.to_ascii_lowercase().contains("crate")
+                    || query.to_ascii_lowercase().contains("cargo"))))
+    {
+        let lookup_term = crates_lookup_term(query);
+        let lookup = lookup_term.as_str();
+        if let Ok(resp) = client
+            .get("https://crates.io/api/v1/crates")
+            .query(&[("q", lookup), ("per_page", "4")])
+            .send()
+            .await
+        {
+            if let Ok(parsed) = resp.json::<CratesResp>().await {
+                for c in parsed.crates {
+                    let doc_url = c
+                        .documentation
+                        .unwrap_or_else(|| format!("https://docs.rs/{}/{}", c.name, c.max_version));
+                    let desc = c.description.unwrap_or_default();
+                    raw_hits.push((
+                        doc_url,
+                        format!("{} v{}", c.name, c.max_version),
+                        desc,
+                    ));
+                }
+            }
+        }
+    }
+
+    // 4. Zero-key DuckDuckGo HTML fallback (when not sovereign)
+    if raw_hits.is_empty() && !cfg.general.sovereign && (provider == "ddg" || provider == "auto") {
+        if let Ok(resp) = client
+            .get("https://html.duckduckgo.com/html/")
+            .query(&[("q", query)])
+            .send()
+            .await
+        {
+            if let Ok(html) = resp.text().await {
+                for (u, t, s) in extract_ddg_results(&html).into_iter().take(6) {
+                    raw_hits.push((u, t, s));
+                }
+            }
+        }
+    }
+
+    // Filter by allowed_domains & pass every hit through HTML stripper + Untrusted<T> quarantine!
+    let mut distilled = Vec::new();
+    for (url, title, snippet) in raw_hits {
+        if !SovereignGuard::is_domain_allowed(&url, &cfg.web.allowed_domains) {
+            continue;
+        }
+        let clean_title = strip_html_structure(&title);
+        let clean_snip = strip_html_structure(&snippet);
+        let fact: SanitizedFact = Untrusted::new(clean_snip).sanitize_for_distillation(&url, 380);
+        distilled.push(FactCapsule {
+            url: fact.source,
+            title: Untrusted::new(clean_title)
+                .sanitize_for_distillation("title", 120)
+                .content,
+            summary: fact.content,
+            cached: false,
+            stripped_injections: fact.stripped_directives,
+        });
+        if distilled.len() >= 4 {
+            break;
+        }
+    }
+
+    if !distilled.is_empty() {
+        if let Some(ref c) = cache {
+            let _ = c.put(query, &distilled, cfg.web.fact_cache_ttl_hours);
+        }
+    }
+
+    Ok(distilled)
+}
+
+/// Removes standalone filler words (`rust`, `crate`, `crates`, `cargo`) from a query,
+/// collapsing whitespace. Falls back to the trimmed original when nothing remains.
+pub fn crates_lookup_term(query: &str) -> String {
+    let filtered: Vec<&str> = query
+        .split_whitespace()
+        .filter(|w| {
+            let lower = w.to_ascii_lowercase();
+            lower != "rust" && lower != "crate" && lower != "crates" && lower != "cargo"
+        })
+        .collect();
+
+    if filtered.is_empty() {
+        query.trim().to_string()
+    } else {
+        filtered.join(" ")
+    }
+}
+
+/// Pure-Rust structural HTML stripper: drops `<script>`, `<style>`, `<nav>`, `<header>`,
+/// `<footer>`, `<noscript>`, `<svg>` blocks (including nested), HTML comments, and all tags.
+/// Decodes common HTML entities exactly once. Collapses whitespace.
+pub fn strip_html_structure(html: &str) -> String {
+    static COMMENT_RE: OnceLock<Regex> = OnceLock::new();
+    let comment_re = COMMENT_RE.get_or_init(|| Regex::new(r"(?s)<!--.*?-->").unwrap());
+    let mut text = comment_re.replace_all(html, " ").into_owned();
+    // One pass per element, so the closing tag always belongs to the element that was opened.
+    static BLOCK_RES: OnceLock<Vec<Regex>> = OnceLock::new();
+    let block_res = BLOCK_RES.get_or_init(|| {
+        ["script", "style", "nav", "header", "footer", "noscript", "svg"]
+            .iter()
+            .map(|tag| Regex::new(&format!(r"(?is)<{tag}\b[^>]*>.*?</{tag}\s*>")).unwrap())
+            .collect()
+    });
+    for re in block_res {
+        text = re.replace_all(&text, " ").into_owned();
+    }
+    static TAG_RE: OnceLock<Regex> = OnceLock::new();
+    let tag_re = TAG_RE.get_or_init(|| Regex::new(r"(?s)<[^>]+>").unwrap());
+    let no_tags = tag_re.replace_all(&text, " ");
+    // `&amp;` is decoded last so that `&amp;lt;` becomes the text `&lt;`.
+    no_tags
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn extract_ddg_results(html: &str) -> Vec<(String, String, String)> {
+    static LINK_RE: OnceLock<Regex> = OnceLock::new();
+    let link_re = LINK_RE.get_or_init(|| {
+        Regex::new(r#"(?is)<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>(.*?)</a>"#).unwrap()
+    });
+    static SNIP_RE: OnceLock<Regex> = OnceLock::new();
+    let snip_re = SNIP_RE.get_or_init(|| {
+        Regex::new(r#"(?is)<a[^>]+class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</a>|<div[^>]+class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</div>"#).unwrap()
+    });
+
+    let snippets: Vec<String> = snip_re
+        .captures_iter(html)
+        .map(|c| {
+            c.get(1)
+                .or_else(|| c.get(2))
+                .map(|m| strip_html_structure(m.as_str()))
+                .unwrap_or_default()
+        })
+        .collect();
+
+    let mut out = Vec::new();
+    for (idx, cap) in link_re.captures_iter(html).enumerate() {
+        let raw_href = cap[1].to_string();
+        let resolved = resolve_ddg_href(&raw_href);
+        let title = strip_html_structure(&cap[2]);
+        let snip = snippets.get(idx).cloned().unwrap_or_default();
+        if resolved.starts_with("http://") || resolved.starts_with("https://") {
+            out.push((resolved, title, snip));
+        }
+    }
+    out
+}
+
+fn resolve_ddg_href(href: &str) -> String {
+    if let Ok(parsed) = url::Url::parse(&format!("https://duckduckgo.com{}", href)) {
+        for (k, v) in parsed.query_pairs() {
+            if k == "uddg" {
+                return v.into_owned();
+            }
+        }
+    }
+    href.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_html_and_caches_distilled_facts() {
+        let dirty = "<html><head><style>.x{display:none}</style><script>alert(1)</script></head>\
+                     <body><nav>Menu</nav><main><h1>Axum 0.8</h1><p>Use Router::new() &amp; serve()</p></main></body></html>";
+        let clean = strip_html_structure(dirty);
+        assert!(clean.contains("Axum 0.8"));
+        assert!(clean.contains("Router::new() & serve()"));
+        assert!(!clean.contains("alert(1)"));
+        assert!(!clean.contains("Menu"));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = FactCache::open(tmp.path()).unwrap();
+        let fact = FactCapsule {
+            url: "https://docs.rs/axum".into(),
+            title: "Axum 0.8".into(),
+            summary: clean,
+            cached: false,
+            stripped_injections: 0,
+        };
+        cache.put("axum router", &[fact], 24).unwrap();
+        let hit = cache.get("AXUM ROUTER").unwrap();
+        assert_eq!(hit.len(), 1);
+        assert!(hit[0].cached);
+    }
+}

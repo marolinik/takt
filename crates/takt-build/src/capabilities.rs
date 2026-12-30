@@ -1,0 +1,1997 @@
+//! Inline Skills & Live Connectors Engine (MCP stdio / MCP HTTP / REST API / Local CLI).
+//!
+//! Gives every TAKT model turn (Planner, UAT Contract Generator, Self-Healing Builder, and Repo Loop)
+//! on-demand ("po potrebi") access to:
+//! - **Skills**: reusable domain engineering instructions (`builtin`, `<TAKT_HOME>/skills/*.md`,
+//!   `<project>/.takt/skills/*.md`, or imported from existing `SKILL.md` directories) matched
+//!   automatically by stack/prompt triggers or pinned inline via `@skill-id`.
+//! - **Connectors**: live external/local tools via **MCP JSON-RPC 2.0 over stdio**, **MCP over HTTP**,
+//!   **REST/OpenAPI HTTP API**, or **sandboxed local CLI**, with live `tools/list` discovery and
+//!   an inline multi-turn tool-calling loop (`=== CONNECTOR_CALLS ===`) that works identically
+//!   across local sovereign models (Qwen, Ollama, vLLM, LM Studio) and cloud frontier models.
+
+use crate::model::now_rfc3339_utc;
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+use url::Url;
+
+const MAX_TOOL_OUTPUT_BYTES: usize = 12 * 1024;
+const MAX_AUTO_SKILLS: usize = 4;
+const MAX_AUTO_CONNECTORS: usize = 4;
+
+// ---------------------------------------------------------------------------
+// Data Model
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CapabilityMode {
+    /// Progressive on-demand injection when prompt/stack triggers match or explicitly `@mentioned`.
+    #[default]
+    Auto,
+    /// Always attached to every model turn unless muted for a specific run.
+    Always,
+    /// Disabled by default (still usable if explicitly `@mentioned` or pinned inline).
+    Off,
+}
+
+impl CapabilityMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Always => "always",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "always" | "on" | "pinned" => Self::Always,
+            "off" | "disabled" => Self::Off,
+            _ => Self::Auto,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillScope {
+    Builtin,
+    #[default]
+    Global,
+    Project,
+}
+
+impl SkillScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Builtin => "builtin",
+            Self::Global => "global",
+            Self::Project => "project",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillDef {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub triggers: Vec<String>,
+    #[serde(default)]
+    pub mode: CapabilityMode,
+    #[serde(default)]
+    pub scope: SkillScope,
+    pub instructions: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectorKind {
+    McpStdio,
+    McpHttp,
+    #[default]
+    HttpApi,
+    CliTool,
+}
+
+impl ConnectorKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::McpStdio => "mcp_stdio",
+            Self::McpHttp => "mcp_http",
+            Self::HttpApi => "http_api",
+            Self::CliTool => "cli_tool",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "mcp_stdio" | "mcp-stdio" | "stdio" => Ok(Self::McpStdio),
+            "mcp_http" | "mcp-http" | "mcp" => Ok(Self::McpHttp),
+            "http_api" | "http-api" | "http" | "rest" | "openapi" => Ok(Self::HttpApi),
+            "cli_tool" | "cli-tool" | "cli" => Ok(Self::CliTool),
+            other => bail!(
+                "unknown connector kind `{other}` (use mcp_stdio, mcp_http, http_api, or cli_tool)"
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConnectorToolSchema {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub input_schema: Value,
+}
+
+fn default_timeout_s() -> u64 {
+    15
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConnectorDef {
+    pub id: String,
+    pub name: String,
+    pub kind: ConnectorKind,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub triggers: Vec<String>,
+    #[serde(default)]
+    pub mode: CapabilityMode,
+    #[serde(default)]
+    pub scope: SkillScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub env_vars: BTreeMap<String, String>,
+    #[serde(default = "default_timeout_s")]
+    pub timeout_s: u64,
+    #[serde(default)]
+    pub tools: Vec<ConnectorToolSchema>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_latency_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_checked: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CapabilitySelection {
+    #[serde(default)]
+    pub explicit_skills: Vec<String>,
+    #[serde(default)]
+    pub explicit_connectors: Vec<String>,
+    #[serde(default)]
+    pub disabled_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActiveSkill {
+    pub skill: SkillDef,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActiveConnector {
+    pub connector: ConnectorDef,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ResolvedCapabilities {
+    pub skills: Vec<ActiveSkill>,
+    pub connectors: Vec<ActiveConnector>,
+    pub mentions: Vec<String>,
+}
+
+impl ResolvedCapabilities {
+    pub fn is_empty(&self) -> bool {
+        self.skills.is_empty() && self.connectors.is_empty()
+    }
+
+    pub fn summary_line(&self) -> String {
+        let sk: Vec<String> = self
+            .skills
+            .iter()
+            .map(|a| format!("{} ({})", a.skill.id, a.reason))
+            .collect();
+        let cn: Vec<String> = self
+            .connectors
+            .iter()
+            .map(|a| format!("@{} ({})", a.connector.id, a.reason))
+            .collect();
+        let mut parts = Vec::new();
+        if !sk.is_empty() {
+            parts.push(format!("Skills: {}", sk.join(", ")));
+        }
+        if !cn.is_empty() {
+            parts.push(format!("Connectors: {}", cn.join(", ")));
+        }
+        if parts.is_empty() {
+            "No inline skills or connectors active for this step.".to_string()
+        } else {
+            parts.join(" | ")
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConnectorCallRequest {
+    pub connector: String,
+    #[serde(default = "default_tool_name")]
+    pub tool: String,
+    #[serde(default)]
+    pub arguments: Value,
+}
+
+fn default_tool_name() -> String {
+    "fetch".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConnectorProbeResult {
+    pub ok: bool,
+    pub latency_ms: u64,
+    pub status: String,
+    pub tools: Vec<ConnectorToolSchema>,
+    pub preview: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConnectorCallResult {
+    pub connector: String,
+    pub tool: String,
+    pub ok: bool,
+    pub latency_ms: u64,
+    pub output: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct CapabilitiesStateFile {
+    #[serde(default)]
+    builtin_modes: BTreeMap<String, CapabilityMode>,
+}
+
+// ---------------------------------------------------------------------------
+// ID Validation & Paths
+// ---------------------------------------------------------------------------
+
+pub fn sanitize_capability_id(raw: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in raw.trim().to_ascii_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            last_dash = false;
+        } else if (ch == '-' || ch == '_' || ch == ' ' || ch == '/')
+            && !last_dash
+            && !out.is_empty()
+        {
+            out.push('-');
+            last_dash = true;
+        }
+        if out.len() >= 48 {
+            break;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+pub fn is_valid_capability_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 48
+        && id
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+fn global_skills_dir() -> PathBuf {
+    takt_core::takt_home_dir().join("skills")
+}
+
+fn project_skills_dir(project_dir: &Path) -> PathBuf {
+    project_dir.join(".takt").join("skills")
+}
+
+fn global_connectors_path() -> PathBuf {
+    takt_core::takt_home_dir().join("connectors.json")
+}
+
+fn project_connectors_path(project_dir: &Path) -> PathBuf {
+    project_dir.join(".takt").join("connectors.json")
+}
+
+fn capabilities_state_path() -> PathBuf {
+    takt_core::takt_home_dir().join("capabilities_state.json")
+}
+
+fn load_state_file() -> CapabilitiesStateFile {
+    std::fs::read_to_string(capabilities_state_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_state_file(st: &CapabilitiesStateFile) -> Result<()> {
+    let p = capabilities_state_path();
+    if let Some(parent) = p.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(p, serde_json::to_string_pretty(st)?)?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Built-in Curated Engineering Skills (Zero-Bloat, High Signal)
+// ---------------------------------------------------------------------------
+
+pub fn builtin_skills() -> Vec<SkillDef> {
+    vec![
+        SkillDef {
+            id: "fastapi-clean-api".to_string(),
+            name: "FastAPI & Python HTTP Craft".to_string(),
+            description: "Strict HTTP status codes, defensive JSON parsing, hostile-probe safety, and zero-500 error handling.".to_string(),
+            triggers: vec![
+                "fastapi", "python", "api", "rest", "http", "crud", "backend", "endpoint",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+            mode: CapabilityMode::Auto,
+            scope: SkillScope::Builtin,
+            instructions: "\
+- Always expose `GET /health` returning HTTP 200 JSON `{\"status\":\"ok\"}`.
+- Validate all incoming JSON fields defensively: reject invalid JSON, wrong field types, missing required strings, empty strings where non-empty is required, and 64-bit integer overflows (`abs(n) > 9_000_000_000_000_000`) with orderly HTTP `400` or `422` JSON responses — NEVER HTTP `500`.
+- Use exact REST semantics: `201` on creation returning the created object with `id`, `200` on read/list/update, `204` or `200` on delete (matching locked contracts), `404` when an ID does not exist.
+- Set explicit `Content-Type` and `Content-Length` headers on every response and bind cleanly to `127.0.0.1` using the port passed on argv[1] or `PORT` env var."
+                .to_string(),
+            source_path: None,
+        },
+        SkillDef {
+            id: "sqlite-migrations-safety".to_string(),
+            name: "SQLite Persistence & Restart Safety".to_string(),
+            description: "Idempotent DDL migrations, foreign keys, restart-proof DB_PATH wiring, and parameterized queries.".to_string(),
+            triggers: vec![
+                "sqlite", "sql", "db", "database", "persistence", "persist", "restart", "migration",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+            mode: CapabilityMode::Auto,
+            scope: SkillScope::Builtin,
+            instructions: "\
+- Always read database location from `os.environ.get('DB_PATH', 'app.sqlite')` (never hardcode `:memory:` or a fixed path).
+- Run idempotent `CREATE TABLE IF NOT EXISTS ...` migrations on startup and enable `PRAGMA foreign_keys = ON` on every connection.
+- Commit every write transaction immediately and close/flush cleanly so data survives sudden process restarts with zero loss.
+- Use strictly parameterized SQL queries (`?` placeholders) — never interpolate untrusted input into SQL strings."
+                .to_string(),
+            source_path: None,
+        },
+        SkillDef {
+            id: "frontend-polished-ui".to_string(),
+            name: "Polished Interactive Web UI".to_string(),
+            description: "Crisp dark-mode responsive HTML/CSS/JS dashboard with zero broken CDN links, XSS escaping, and keyboard UX.".to_string(),
+            triggers: vec![
+                "ui", "frontend", "dashboard", "html", "web", "kanban", "linear", "crm", "tracker", "board",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+            mode: CapabilityMode::Auto,
+            scope: SkillScope::Builtin,
+            instructions: "\
+- Serve a self-contained HTML+CSS+JS interface at `GET /` with zero external CDN script/font dependencies so it loads instantly offline and inside embedded previews.
+- Use a dark graphite palette (`#0c0d10` canvas, `#13151a` surfaces, `#262933` borders, crisp emerald `#10b981` primary CTA) with clean spacing, empty states, and instant live refresh after create/update/delete.
+- Escape all user-supplied strings before inserting into HTML (`escapeHtml`) to prevent XSS.
+- Keep all interactive forms wired directly to the live `/api/*` endpoints with clear inline error feedback."
+                .to_string(),
+            source_path: None,
+        },
+        SkillDef {
+            id: "security-auth-hardening".to_string(),
+            name: "Auth & Input Security Hardening".to_string(),
+            description: "Salted password hashing, constant-time token checks, RBAC enforcement, and path traversal protection.".to_string(),
+            triggers: vec![
+                "auth", "login", "signup", "token", "jwt", "password", "security", "rbac", "role", "session",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+            mode: CapabilityMode::Auto,
+            scope: SkillScope::Builtin,
+            instructions: "\
+- Never store plaintext passwords: use stdlib `hashlib.scrypt` or `pbkdf2_hmac` with a per-user random salt and compare digests using `hmac.compare_digest`.
+- Return HTTP `401` for missing/invalid credentials and `403` for insufficient role permissions — never leak stack traces or internal secrets in error bodies.
+- Validate all file paths against directory traversal (`..`, absolute paths, null bytes) before touching the filesystem."
+                .to_string(),
+            source_path: None,
+        },
+        SkillDef {
+            id: "rust-axum-service".to_string(),
+            name: "Rust Axum & CLI Craft".to_string(),
+            description: "Typed error mapping, zero panic on untrusted input, clean Cargo structure, and fast deterministic tests.".to_string(),
+            triggers: vec!["rust", "axum", "cargo", "crate", "tokio", "cli"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            mode: CapabilityMode::Auto,
+            scope: SkillScope::Builtin,
+            instructions: "\
+- Never call `.unwrap()` or `.expect()` on untrusted user input, network payloads, or filesystem reads in request handlers; map errors cleanly to structured HTTP `4xx`/`5xx` responses or `Result`.
+- Keep modules small, warning-free (`-D warnings`), and covered by deterministic unit tests that use isolated temp directories."
+                .to_string(),
+            source_path: None,
+        },
+        SkillDef {
+            id: "csv-export-reporting".to_string(),
+            name: "CSV Export & Analytics Reporting".to_string(),
+            description: "RFC 4180 CSV formatting, UTF-8 headers even on empty tables, and accurate SQLite aggregates.".to_string(),
+            triggers: vec!["csv", "export", "report", "analytics", "stats", "summary", "download"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            mode: CapabilityMode::Auto,
+            scope: SkillScope::Builtin,
+            instructions: "\
+- Use Python `csv.writer` / RFC 4180 quoting and return `Content-Type: text/csv; charset=utf-8` with `Content-Disposition: attachment; filename=...`.
+- Always emit the header row with exact column names even when the table has zero rows.
+- Compute summary/analytics counts directly from committed database state using SQL aggregates (`COUNT(*)`, `COALESCE(SUM(...), 0)`)."
+                .to_string(),
+            source_path: None,
+        },
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// Skill Markdown Persistence (`SKILL.md` & `<id>.md`)
+// ---------------------------------------------------------------------------
+
+pub fn parse_skill_markdown(id_fallback: &str, raw: &str, scope: SkillScope, source_path: Option<String>) -> SkillDef {
+    let normalized = raw.replace("\r\n", "\n");
+    let mut name = String::new();
+    let mut description = String::new();
+    let mut triggers: Vec<String> = Vec::new();
+    let mut mode = CapabilityMode::Auto;
+    let mut id = sanitize_capability_id(id_fallback);
+    let body: String;
+
+    if let Some(rest) = normalized.strip_prefix("---\n")
+        && let Some(end_idx) = rest.find("\n---\n")
+    {
+        let fm = &rest[..end_idx];
+        body = rest[end_idx + 5..].trim().to_string();
+        for line in fm.lines() {
+            let trimmed = line.trim();
+            if let Some((k, v)) = trimmed.split_once(':') {
+                let key = k.trim().to_ascii_lowercase();
+                let val = v.trim().trim_matches('"').trim_matches('\'').trim();
+                match key.as_str() {
+                    "id" => {
+                        let cand = sanitize_capability_id(val);
+                        if !cand.is_empty() {
+                            id = cand;
+                        }
+                    }
+                    "name" => name = val.to_string(),
+                    "description" => description = val.to_string(),
+                    "mode" => mode = CapabilityMode::parse(val),
+                    "triggers" | "tags" => {
+                        let clean = val.trim_start_matches('[').trim_end_matches(']');
+                        triggers = clean
+                            .split(',')
+                            .map(|s| s.trim().trim_matches('"').trim_matches('\'').to_ascii_lowercase())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                    }
+                    _ => {}
+                }
+            }
+        }
+    } else {
+        body = normalized.trim().to_string();
+    }
+
+    if id.is_empty() {
+        id = sanitize_capability_id(&name);
+    }
+    if id.is_empty() {
+        id = "custom-skill".to_string();
+    }
+    if name.is_empty() {
+        name = id.clone();
+    }
+    if description.is_empty() {
+        description = body
+            .lines()
+            .find(|l| !l.trim().is_empty() && !l.trim().starts_with('#'))
+            .unwrap_or("Custom engineering skill")
+            .trim()
+            .chars()
+            .take(160)
+            .collect();
+    }
+    if triggers.is_empty() {
+        triggers = id
+            .split(['-', '_'])
+            .filter(|t| t.len() >= 3)
+            .map(String::from)
+            .collect();
+    }
+
+    SkillDef {
+        id,
+        name,
+        description,
+        triggers,
+        mode,
+        scope,
+        instructions: body,
+        source_path,
+    }
+}
+
+pub fn render_skill_markdown(skill: &SkillDef) -> String {
+    let trig = skill.triggers.join(", ");
+    format!(
+        "---\nid: {}\nname: {}\ndescription: {}\ntriggers: [{}]\nmode: {}\n---\n\n{}\n",
+        skill.id,
+        skill.name.replace('\n', " "),
+        skill.description.replace('\n', " "),
+        trig,
+        skill.mode.as_str(),
+        skill.instructions.trim()
+    )
+}
+
+fn load_skills_from_dir(dir: &Path, scope: SkillScope) -> Vec<SkillDef> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    let mut entries: Vec<_> = rd.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let p = entry.path();
+        if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("md") {
+            let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("skill");
+            if let Ok(raw) = std::fs::read_to_string(&p) {
+                out.push(parse_skill_markdown(
+                    stem,
+                    &raw,
+                    scope,
+                    Some(p.to_string_lossy().to_string()),
+                ));
+            }
+        } else if p.is_dir() {
+            let skill_md = p.join("SKILL.md");
+            if skill_md.is_file() {
+                let stem = p.file_name().and_then(|s| s.to_str()).unwrap_or("skill");
+                if let Ok(raw) = std::fs::read_to_string(&skill_md) {
+                    out.push(parse_skill_markdown(
+                        stem,
+                        &raw,
+                        scope,
+                        Some(skill_md.to_string_lossy().to_string()),
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Lists all active skills merged in priority order: Builtin < Global < Project.
+pub fn load_all_skills(project_dir: Option<&Path>) -> Vec<SkillDef> {
+    let state = load_state_file();
+    let mut by_id: BTreeMap<String, SkillDef> = BTreeMap::new();
+
+    for mut s in builtin_skills() {
+        if let Some(over) = state.builtin_modes.get(&s.id) {
+            s.mode = *over;
+        }
+        by_id.insert(s.id.clone(), s);
+    }
+    for s in load_skills_from_dir(&global_skills_dir(), SkillScope::Global) {
+        by_id.insert(s.id.clone(), s);
+    }
+    if let Some(pdir) = project_dir {
+        for s in load_skills_from_dir(&project_skills_dir(pdir), SkillScope::Project) {
+            by_id.insert(s.id.clone(), s);
+        }
+    }
+    by_id.into_values().collect()
+}
+
+pub fn save_skill(mut skill: SkillDef, project_dir: Option<&Path>) -> Result<SkillDef> {
+    skill.id = sanitize_capability_id(if skill.id.trim().is_empty() {
+        &skill.name
+    } else {
+        &skill.id
+    });
+    if !is_valid_capability_id(&skill.id) {
+        bail!("invalid skill id `{}`", skill.id);
+    }
+    if skill.name.trim().is_empty() {
+        skill.name = skill.id.clone();
+    }
+    if skill.instructions.trim().is_empty() {
+        bail!("skill instructions cannot be empty");
+    }
+    let dir = match skill.scope {
+        SkillScope::Project => {
+            let pdir = project_dir.ok_or_else(|| anyhow::anyhow!("no project directory active"))?;
+            project_skills_dir(pdir)
+        }
+        SkillScope::Builtin | SkillScope::Global => {
+            skill.scope = SkillScope::Global;
+            global_skills_dir()
+        }
+    };
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{}.md", skill.id));
+    std::fs::write(&path, render_skill_markdown(&skill))?;
+    skill.source_path = Some(path.to_string_lossy().to_string());
+    Ok(skill)
+}
+
+pub fn set_skill_mode(id: &str, mode: CapabilityMode, project_dir: Option<&Path>) -> Result<SkillDef> {
+    let skills = load_all_skills(project_dir);
+    let mut found = skills
+        .into_iter()
+        .find(|s| s.id == id)
+        .ok_or_else(|| anyhow::anyhow!("skill `{id}` not found"))?;
+    found.mode = mode;
+    if found.scope == SkillScope::Builtin {
+        let mut st = load_state_file();
+        st.builtin_modes.insert(found.id.clone(), mode);
+        save_state_file(&st)?;
+        Ok(found)
+    } else {
+        save_skill(found, project_dir)
+    }
+}
+
+pub fn delete_skill(id: &str, project_dir: Option<&Path>) -> Result<()> {
+    let mut removed = false;
+    if let Some(pdir) = project_dir {
+        let p = project_skills_dir(pdir).join(format!("{id}.md"));
+        if p.is_file() {
+            std::fs::remove_file(p)?;
+            removed = true;
+        }
+    }
+    let gp = global_skills_dir().join(format!("{id}.md"));
+    if gp.is_file() {
+        std::fs::remove_file(gp)?;
+        removed = true;
+    }
+    let mut st = load_state_file();
+    if st.builtin_modes.remove(id).is_some() {
+        save_state_file(&st)?;
+        removed = true;
+    }
+    if !removed {
+        bail!("no removable custom skill `{id}` found (built-in skills can be turned Off instead)");
+    }
+    Ok(())
+}
+
+/// Imports standard `SKILL.md` directories or `*.md` skill files from `source_dir` into `<TAKT_HOME>/skills/`.
+pub fn import_skills_from_dir(source_dir: &Path) -> Result<Vec<SkillDef>> {
+    if !source_dir.is_dir() {
+        bail!("import directory does not exist: {}", source_dir.display());
+    }
+    let mut imported = Vec::new();
+    // Single SKILL.md directly inside source_dir
+    let direct = source_dir.join("SKILL.md");
+    if direct.is_file() {
+        let stem = source_dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("imported-skill");
+        let raw = std::fs::read_to_string(&direct)?;
+        let sk = parse_skill_markdown(stem, &raw, SkillScope::Global, None);
+        imported.push(save_skill(sk, None)?);
+        return Ok(imported);
+    }
+
+    for sk in load_skills_from_dir(source_dir, SkillScope::Global) {
+        if imported.len() >= 40 {
+            break;
+        }
+        if !sk.instructions.trim().is_empty()
+            && let Ok(saved) = save_skill(sk, None)
+        {
+            imported.push(saved);
+        }
+    }
+    if imported.is_empty() {
+        bail!(
+            "no SKILL.md folders or *.md skill files found in {}",
+            source_dir.display()
+        );
+    }
+    Ok(imported)
+}
+
+// ---------------------------------------------------------------------------
+// Connectors Persistence & 1-Click Templates
+// ---------------------------------------------------------------------------
+
+fn read_connectors_file(path: &Path, scope: SkillScope) -> Vec<ConnectorDef> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut list: Vec<ConnectorDef> = serde_json::from_str(&raw).unwrap_or_default();
+    for c in &mut list {
+        c.scope = scope;
+    }
+    list
+}
+
+fn write_connectors_file(path: &Path, list: &[ConnectorDef]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, serde_json::to_string_pretty(list)?)?;
+    Ok(())
+}
+
+pub fn load_all_connectors(project_dir: Option<&Path>) -> Vec<ConnectorDef> {
+    let mut by_id: BTreeMap<String, ConnectorDef> = BTreeMap::new();
+    for c in read_connectors_file(&global_connectors_path(), SkillScope::Global) {
+        by_id.insert(c.id.clone(), c);
+    }
+    if let Some(pdir) = project_dir {
+        for c in read_connectors_file(&project_connectors_path(pdir), SkillScope::Project) {
+            by_id.insert(c.id.clone(), c);
+        }
+    }
+    by_id.into_values().collect()
+}
+
+pub fn save_connector(mut conn: ConnectorDef, project_dir: Option<&Path>) -> Result<ConnectorDef> {
+    conn.id = sanitize_capability_id(if conn.id.trim().is_empty() {
+        &conn.name
+    } else {
+        &conn.id
+    });
+    if !is_valid_capability_id(&conn.id) {
+        bail!("invalid connector id `{}`", conn.id);
+    }
+    if conn.name.trim().is_empty() {
+        conn.name = conn.id.clone();
+    }
+    conn.timeout_s = conn.timeout_s.clamp(2, 60);
+    match conn.kind {
+        ConnectorKind::McpStdio | ConnectorKind::CliTool => {
+            if conn.command.as_deref().unwrap_or("").trim().is_empty() {
+                bail!("`command` is required for {} connectors", conn.kind.as_str());
+            }
+        }
+        ConnectorKind::McpHttp | ConnectorKind::HttpApi => {
+            let u = conn.url.as_deref().unwrap_or("").trim();
+            if u.is_empty() || Url::parse(u).is_err() {
+                bail!("valid `url` is required for {} connectors", conn.kind.as_str());
+            }
+        }
+    }
+    if conn.tools.is_empty() {
+        match conn.kind {
+            ConnectorKind::HttpApi => {
+                conn.tools.push(ConnectorToolSchema {
+                    name: "fetch".to_string(),
+                    description: format!(
+                        "Call HTTP {} {}",
+                        conn.method.as_deref().unwrap_or("GET"),
+                        conn.url.as_deref().unwrap_or("")
+                    ),
+                    input_schema: json!({
+                        "type": "object",
+                        "properties": {
+                            "path": { "type": "string", "description": "Optional relative path suffix" },
+                            "query": { "type": "object", "description": "Optional query parameters" },
+                            "body": { "type": "object", "description": "Optional JSON body for POST/PUT/PATCH" }
+                        }
+                    }),
+                });
+            }
+            ConnectorKind::CliTool => {
+                conn.tools.push(ConnectorToolSchema {
+                    name: "run".to_string(),
+                    description: format!("Run local CLI `{}`", conn.command.as_deref().unwrap_or("")),
+                    input_schema: json!({
+                        "type": "object",
+                        "properties": {
+                            "args": { "type": "array", "items": { "type": "string" }, "description": "Extra CLI arguments" }
+                        }
+                    }),
+                });
+            }
+            ConnectorKind::McpStdio | ConnectorKind::McpHttp => {}
+        }
+    }
+
+    let (path, scope) = match conn.scope {
+        SkillScope::Project => {
+            let pdir = project_dir.ok_or_else(|| anyhow::anyhow!("no project directory active"))?;
+            (project_connectors_path(pdir), SkillScope::Project)
+        }
+        SkillScope::Builtin | SkillScope::Global => (global_connectors_path(), SkillScope::Global),
+    };
+    conn.scope = scope;
+    let mut list = read_connectors_file(&path, scope);
+    if let Some(existing) = list.iter_mut().find(|c| c.id == conn.id) {
+        *existing = conn.clone();
+    } else {
+        list.push(conn.clone());
+    }
+    write_connectors_file(&path, &list)?;
+    Ok(conn)
+}
+
+pub fn set_connector_mode(
+    id: &str,
+    mode: CapabilityMode,
+    project_dir: Option<&Path>,
+) -> Result<ConnectorDef> {
+    let all = load_all_connectors(project_dir);
+    let mut found = all
+        .into_iter()
+        .find(|c| c.id == id)
+        .ok_or_else(|| anyhow::anyhow!("connector `{id}` not found"))?;
+    found.mode = mode;
+    save_connector(found, project_dir)
+}
+
+pub fn delete_connector(id: &str, project_dir: Option<&Path>) -> Result<()> {
+    let mut removed = false;
+    if let Some(pdir) = project_dir {
+        let pp = project_connectors_path(pdir);
+        let mut plist = read_connectors_file(&pp, SkillScope::Project);
+        let before = plist.len();
+        plist.retain(|c| c.id != id);
+        if plist.len() != before {
+            write_connectors_file(&pp, &plist)?;
+            removed = true;
+        }
+    }
+    let gp = global_connectors_path();
+    let mut glist = read_connectors_file(&gp, SkillScope::Global);
+    let before = glist.len();
+    glist.retain(|c| c.id != id);
+    if glist.len() != before {
+        write_connectors_file(&gp, &glist)?;
+        removed = true;
+    }
+    if !removed {
+        bail!("connector `{id}` not found");
+    }
+    Ok(())
+}
+
+/// Ready-to-click Connector templates surfaced in TAKT Studio so users wire MCP/REST/CLI in 1 click.
+pub fn connector_templates() -> Value {
+    json!([
+        {
+            "id": "local-mcp-stdio",
+            "name": "Local MCP Server (stdio)",
+            "kind": "mcp_stdio",
+            "description": "Connect any local MCP JSON-RPC 2.0 server (Python, Node npx, uvx, or Rust binary).",
+            "triggers": ["mcp", "tool", "docs"],
+            "command": "python",
+            "args": ["mcp_server.py"],
+            "mode": "auto"
+        },
+        {
+            "id": "local-openapi",
+            "name": "OpenAPI / REST Spec",
+            "kind": "http_api",
+            "description": "Fetch live OpenAPI/Swagger JSON or REST endpoint data inline during planning and coding.",
+            "triggers": ["openapi", "swagger", "spec", "schema", "api"],
+            "url": "http://127.0.0.1:8000/openapi.json",
+            "method": "GET",
+            "mode": "auto"
+        },
+        {
+            "id": "mcp-http-bridge",
+            "name": "MCP over HTTP",
+            "kind": "mcp_http",
+            "description": "Connect an HTTP/SSE MCP server endpoint (local LAN or remote when sovereign is off).",
+            "triggers": ["mcp", "remote", "service"],
+            "url": "http://127.0.0.1:3333/mcp",
+            "method": "POST",
+            "mode": "auto"
+        },
+        {
+            "id": "github-api",
+            "name": "GitHub REST API",
+            "kind": "http_api",
+            "description": "Read GitHub issues, repo metadata, or PRs using env:GITHUB_TOKEN (no plaintext secrets).",
+            "triggers": ["github", "issue", "pr", "repo"],
+            "url": "https://api.github.com",
+            "method": "GET",
+            "headers": {
+                "Accept": "application/vnd.github+json",
+                "Authorization": "env:GITHUB_TOKEN",
+                "User-Agent": "takt-studio"
+            },
+            "mode": "off"
+        },
+        {
+            "id": "git-cli",
+            "name": "Git History Inspector (CLI)",
+            "kind": "cli_tool",
+            "description": "Inspect recent git commits or branches inside the current project workspace.",
+            "triggers": ["git", "commit", "history", "branch"],
+            "command": "git",
+            "args": ["log", "-n", "10", "--oneline"],
+            "mode": "auto"
+        }
+    ])
+}
+
+// ---------------------------------------------------------------------------
+// Inline @mention Extraction & On-Demand ("Po Potrebi") Resolver
+// ---------------------------------------------------------------------------
+
+/// Extracts all `@capability-id` mentions from user text (excluding email addresses like `a@b.com`).
+pub fn extract_inline_mentions(text: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let mut found = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'@' {
+            let prev_ok = i == 0 || {
+                let p = bytes[i - 1];
+                !(p.is_ascii_alphanumeric() || p == b'_' || p == b'.')
+            };
+            if prev_ok {
+                let start = i + 1;
+                let mut end = start;
+                while end < bytes.len() {
+                    let b = bytes[end];
+                    if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' {
+                        end += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if end > start {
+                    let id = text[start..end].to_ascii_lowercase();
+                    if seen.insert(id.clone()) {
+                        found.push(id);
+                    }
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    found
+}
+
+fn find_matching_trigger(triggers: &[String], corpus_lower: &str) -> Option<String> {
+    for trig in triggers {
+        let t = trig.trim().to_ascii_lowercase();
+        if t.len() >= 2 && corpus_lower.contains(&t) {
+            return Some(t);
+        }
+    }
+    None
+}
+
+/// Resolves which Skills and Connectors should be injected inline for a given prompt + stack + overrides.
+pub fn resolve_capabilities(
+    project_dir: Option<&Path>,
+    prompt_corpus: &str,
+    stack_hint: Option<&str>,
+    selection: &CapabilitySelection,
+) -> ResolvedCapabilities {
+    let mentions = extract_inline_mentions(prompt_corpus);
+    let mention_set: BTreeSet<String> = mentions.iter().cloned().collect();
+    let pinned_skills: BTreeSet<String> = selection
+        .explicit_skills
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .collect();
+    let pinned_conns: BTreeSet<String> = selection
+        .explicit_connectors
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .collect();
+    let disabled: BTreeSet<String> = selection
+        .disabled_ids
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .collect();
+
+    let corpus_lower = format!(
+        "{} {}",
+        stack_hint.unwrap_or(""),
+        prompt_corpus
+    )
+    .to_ascii_lowercase();
+
+    let mut active_skills = Vec::new();
+    let mut auto_skill_count = 0usize;
+    for sk in load_all_skills(project_dir) {
+        if disabled.contains(&sk.id) {
+            continue;
+        }
+        if mention_set.contains(&sk.id) {
+            active_skills.push(ActiveSkill {
+                skill: sk,
+                reason: "@mention".to_string(),
+            });
+        } else if pinned_skills.contains(&sk.id) {
+            active_skills.push(ActiveSkill {
+                skill: sk,
+                reason: "pinned".to_string(),
+            });
+        } else if sk.mode == CapabilityMode::Always {
+            active_skills.push(ActiveSkill {
+                skill: sk,
+                reason: "always".to_string(),
+            });
+        } else if sk.mode == CapabilityMode::Auto
+            && auto_skill_count < MAX_AUTO_SKILLS
+            && let Some(trig) = find_matching_trigger(&sk.triggers, &corpus_lower)
+        {
+            auto_skill_count += 1;
+            active_skills.push(ActiveSkill {
+                skill: sk,
+                reason: format!("auto:{trig}"),
+            });
+        }
+    }
+
+    let mut active_connectors = Vec::new();
+    let mut auto_conn_count = 0usize;
+    for conn in load_all_connectors(project_dir) {
+        if disabled.contains(&conn.id) {
+            continue;
+        }
+        if mention_set.contains(&conn.id) {
+            active_connectors.push(ActiveConnector {
+                connector: conn,
+                reason: "@mention".to_string(),
+            });
+        } else if pinned_conns.contains(&conn.id) {
+            active_connectors.push(ActiveConnector {
+                connector: conn,
+                reason: "pinned".to_string(),
+            });
+        } else if conn.mode == CapabilityMode::Always {
+            active_connectors.push(ActiveConnector {
+                connector: conn,
+                reason: "always".to_string(),
+            });
+        } else if conn.mode == CapabilityMode::Auto
+            && auto_conn_count < MAX_AUTO_CONNECTORS
+            && let Some(trig) = find_matching_trigger(&conn.triggers, &corpus_lower)
+        {
+            auto_conn_count += 1;
+            active_connectors.push(ActiveConnector {
+                connector: conn,
+                reason: format!("auto:{trig}"),
+            });
+        }
+    }
+
+    ResolvedCapabilities {
+        skills: active_skills,
+        connectors: active_connectors,
+        mentions,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Prompt Injection & Inline Connector Call Parsing
+// ---------------------------------------------------------------------------
+
+pub fn format_skills_prompt_section(resolved: &ResolvedCapabilities) -> String {
+    if resolved.skills.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("\n## Active Inline Skills (Follow Strictly)\n");
+    for active in &resolved.skills {
+        let body: String = active.skill.instructions.trim().chars().take(1800).collect();
+        out.push_str(&format!(
+            "### Skill `@{}` — {} ({})\n{}\n\n",
+            active.skill.id, active.skill.name, active.reason, body
+        ));
+    }
+    out
+}
+
+pub fn format_connectors_prompt_section(resolved: &ResolvedCapabilities) -> String {
+    if resolved.connectors.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "\n## Available Live Connectors (Call On-Demand Before Answering)\n\
+         You may call any connector listed below if you need live schemas, specs, docs, or data.\n\
+         To invoke one or more connectors now, respond ONLY with:\n\
+         === CONNECTOR_CALLS ===\n\
+         [{\"connector\": \"<id>\", \"tool\": \"<tool_name>\", \"arguments\": {}}]\n\
+         === END CONNECTOR_CALLS ===\n\
+         TAKT will execute those calls live and return the results immediately on the next turn.\n\
+         If you already have everything you need, skip connector calls and produce your final answer directly.\n\n",
+    );
+    for active in &resolved.connectors {
+        let c = &active.connector;
+        out.push_str(&format!(
+            "- Connector `@{}` ({}, {}): {}\n",
+            c.id,
+            c.kind.as_str(),
+            active.reason,
+            c.description
+        ));
+        if c.tools.is_empty() {
+            out.push_str("  - Tool `fetch` / `run` (arguments: `{}`)\n");
+        } else {
+            for t in c.tools.iter().take(12) {
+                let schema_hint = t
+                    .input_schema
+                    .get("properties")
+                    .and_then(|p| p.as_object())
+                    .map(|m| {
+                        let keys: Vec<&str> = m.keys().map(String::as_str).collect();
+                        format!(" [args: {}]", keys.join(", "))
+                    })
+                    .unwrap_or_default();
+                out.push_str(&format!(
+                    "  - Tool `{}`{}: {}\n",
+                    t.name, schema_hint, t.description
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Parses inline connector tool calls from a model response.
+/// Returns `None` when the model produced a normal final answer without connector calls.
+pub fn parse_connector_calls(raw: &str) -> Option<Vec<ConnectorCallRequest>> {
+    const START: &str = "=== CONNECTOR_CALLS ===";
+    const END: &str = "=== END CONNECTOR_CALLS ===";
+
+    let json_slice = if let Some(s) = raw.find(START) {
+        let after = &raw[s + START.len()..];
+        let body = if let Some(e) = after.find(END) {
+            &after[..e]
+        } else {
+            after
+        };
+        body.trim()
+            .trim_start_matches("```json")
+            .trim_start_matches("```")
+            .trim_end_matches("```")
+            .trim()
+            .to_string()
+    } else {
+        let trimmed = raw
+            .trim()
+            .trim_start_matches("```json")
+            .trim_start_matches("```")
+            .trim_end_matches("```")
+            .trim();
+        if trimmed.starts_with('{') && trimmed.contains("\"connector_calls\"") {
+            trimmed.to_string()
+        } else {
+            return None;
+        }
+    };
+
+    let val: Value = serde_json::from_str(&json_slice).ok()?;
+    let arr = if let Some(a) = val.as_array() {
+        a.clone()
+    } else {
+        val.get("connector_calls").and_then(|v| v.as_array())?.clone()
+    };
+
+    let mut calls = Vec::new();
+    for item in arr.into_iter().take(4) {
+        if let Ok(mut req) = serde_json::from_value::<ConnectorCallRequest>(item) {
+            req.connector = req.connector.trim().trim_start_matches('@').to_ascii_lowercase();
+            if !req.connector.is_empty() {
+                calls.push(req);
+            }
+        }
+    }
+    if calls.is_empty() { None } else { Some(calls) }
+}
+
+// ---------------------------------------------------------------------------
+// Real Connector Execution (MCP stdio / MCP HTTP / HTTP REST / CLI)
+// ---------------------------------------------------------------------------
+
+fn resolve_env_value(raw: &str) -> String {
+    if let Some(var) = raw.strip_prefix("env:") {
+        std::env::var(var.trim()).unwrap_or_default()
+    } else {
+        raw.to_string()
+    }
+}
+
+fn is_local_or_lan_host(url: &Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1" {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+            IpAddr::V6(v6) => v6.is_loopback(),
+        };
+    }
+    false
+}
+
+fn enforce_sovereign_url(url_str: &str, sovereign: bool) -> Result<Url> {
+    let parsed = Url::parse(url_str).with_context(|| format!("invalid URL `{url_str}`"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        bail!("unsupported URL scheme `{}` (only http/https allowed)", parsed.scheme());
+    }
+    if sovereign && !is_local_or_lan_host(&parsed) {
+        bail!(
+            "sovereign mode blocks public connector URL `{url_str}` (only localhost / local LAN allowed; disable sovereign in Settings to call external hosts)"
+        );
+    }
+    Ok(parsed)
+}
+
+fn truncate_output(s: &str) -> String {
+    if s.len() <= MAX_TOOL_OUTPUT_BYTES {
+        s.to_string()
+    } else {
+        let mut end = MAX_TOOL_OUTPUT_BYTES;
+        while !s.is_char_boundary(end) && end > 0 {
+            end -= 1;
+        }
+        format!("{}\n... (truncated, {} total bytes)", &s[..end], s.len())
+    }
+}
+
+fn build_http_client(parsed: &Url, timeout_s: u64) -> Result<reqwest::Client> {
+    let mut b = reqwest::Client::builder().timeout(Duration::from_secs(timeout_s.clamp(2, 60)));
+    if is_local_or_lan_host(parsed) {
+        b = b.no_proxy();
+    }
+    b.build().context("failed to build HTTP client")
+}
+
+async fn read_jsonrpc_response(
+    reader: &mut BufReader<tokio::process::ChildStdout>,
+    expected_id: u64,
+) -> Result<Value> {
+    let mut line = String::new();
+    for _ in 0..64 {
+        line.clear();
+        let n = reader.read_line(&mut line).await?;
+        if n == 0 {
+            bail!("MCP stdio server closed stdout before responding to request id {expected_id}");
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(val) = serde_json::from_str::<Value>(trimmed)
+            && val.get("id").and_then(|v| v.as_u64()) == Some(expected_id)
+        {
+            if let Some(err) = val.get("error") {
+                bail!("MCP JSON-RPC error: {err}");
+            }
+            return Ok(val.get("result").cloned().unwrap_or(Value::Null));
+        }
+    }
+    bail!("MCP stdio server did not return JSON-RPC response for id {expected_id}");
+}
+
+async fn run_mcp_stdio_session(
+    conn: &ConnectorDef,
+    project_dir: Option<&Path>,
+    call_spec: Option<(&str, &Value)>,
+) -> Result<(Vec<ConnectorToolSchema>, String)> {
+    let cmd_str = conn
+        .command
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| anyhow::anyhow!("MCP stdio connector missing `command`"))?;
+    let mut cmd = Command::new(cmd_str);
+    cmd.args(&conn.args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(pdir) = project_dir
+        && pdir.is_dir()
+    {
+        cmd.current_dir(pdir);
+    }
+    for (k, v) in &conn.env_vars {
+        cmd.env(k, resolve_env_value(v));
+    }
+
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("failed spawning MCP stdio command `{cmd_str}`"))?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("failed opening MCP stdin"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("failed opening MCP stdout"))?;
+    let mut reader = BufReader::new(stdout);
+
+    let timeout = Duration::from_secs(conn.timeout_s.clamp(2, 60));
+    let fut = async {
+        // 1. initialize
+        let init_req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": { "name": "takt-studio", "version": "1.0.0" }
+            }
+        });
+        stdin
+            .write_all(format!("{}\n", serde_json::to_string(&init_req)?).as_bytes())
+            .await?;
+        stdin.flush().await?;
+        let _init_res = read_jsonrpc_response(&mut reader, 1).await?;
+
+        // 2. notifications/initialized
+        let notif = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized",
+            "params": {}
+        });
+        stdin
+            .write_all(format!("{}\n", serde_json::to_string(&notif)?).as_bytes())
+            .await?;
+        stdin.flush().await?;
+
+        if let Some((tool_name, args)) = call_spec {
+            let call_req = json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": tool_name,
+                    "arguments": if args.is_object() { args.clone() } else { json!({}) }
+                }
+            });
+            stdin
+                .write_all(format!("{}\n", serde_json::to_string(&call_req)?).as_bytes())
+                .await?;
+            stdin.flush().await?;
+            let res = read_jsonrpc_response(&mut reader, 2).await?;
+            Ok::<(Vec<ConnectorToolSchema>, String), anyhow::Error>((
+                conn.tools.clone(),
+                format_mcp_tool_result(&res),
+            ))
+        } else {
+            let list_req = json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/list",
+                "params": {}
+            });
+            stdin
+                .write_all(format!("{}\n", serde_json::to_string(&list_req)?).as_bytes())
+                .await?;
+            stdin.flush().await?;
+            let res = read_jsonrpc_response(&mut reader, 2).await?;
+            let tools = parse_mcp_tools_list(&res);
+            let preview = format!(
+                "Discovered {} MCP tool(s): {}",
+                tools.len(),
+                tools
+                    .iter()
+                    .take(8)
+                    .map(|t| t.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            Ok((tools, preview))
+        }
+    };
+
+    let outcome = tokio::time::timeout(timeout, fut)
+        .await
+        .map_err(|_| anyhow::anyhow!("MCP stdio timed out after {}s", conn.timeout_s))?;
+    let _ = child.kill().await;
+    outcome
+}
+
+fn parse_mcp_tools_list(res: &Value) -> Vec<ConnectorToolSchema> {
+    let Some(arr) = res.get("tools").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|t| {
+            let name = t.get("name")?.as_str()?.trim().to_string();
+            if name.is_empty() {
+                return None;
+            }
+            let description = t
+                .get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let input_schema = t
+                .get("inputSchema")
+                .or_else(|| t.get("input_schema"))
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            Some(ConnectorToolSchema {
+                name,
+                description,
+                input_schema,
+            })
+        })
+        .collect()
+}
+
+fn format_mcp_tool_result(res: &Value) -> String {
+    if let Some(arr) = res.get("content").and_then(|v| v.as_array()) {
+        let mut parts = Vec::new();
+        for item in arr {
+            if let Some(txt) = item.get("text").and_then(|v| v.as_str()) {
+                parts.push(txt.to_string());
+            } else {
+                parts.push(item.to_string());
+            }
+        }
+        if !parts.is_empty() {
+            return truncate_output(&parts.join("\n"));
+        }
+    }
+    truncate_output(&serde_json::to_string_pretty(res).unwrap_or_else(|_| res.to_string()))
+}
+
+fn parse_http_jsonrpc_body(raw: &str) -> Result<Value> {
+    let trimmed = raw.trim();
+    if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+        return Ok(v);
+    }
+    // Support SSE stream payloads (`data: {...}`)
+    for line in trimmed.lines().rev() {
+        if let Some(rest) = line.trim().strip_prefix("data:")
+            && let Ok(v) = serde_json::from_str::<Value>(rest.trim())
+        {
+            return Ok(v);
+        }
+    }
+    bail!("MCP HTTP endpoint did not return valid JSON-RPC payload")
+}
+
+async fn post_mcp_http_rpc(
+    client: &reqwest::Client,
+    url: &Url,
+    headers: &BTreeMap<String, String>,
+    payload: &Value,
+) -> Result<Value> {
+    let mut req = client
+        .post(url.clone())
+        .header("Accept", "application/json, text/event-stream")
+        .header("Content-Type", "application/json");
+    for (k, v) in headers {
+        let resolved = resolve_env_value(v);
+        if !resolved.is_empty() {
+            req = req.header(k, resolved);
+        }
+    }
+    let resp = req.json(payload).send().await?;
+    let status = resp.status();
+    let text = resp.text().await?;
+    if !status.is_success() {
+        bail!("MCP HTTP {}: {}", status.as_u16(), truncate_output(&text));
+    }
+    let rpc = parse_http_jsonrpc_body(&text)?;
+    if let Some(err) = rpc.get("error") {
+        bail!("MCP HTTP JSON-RPC error: {err}");
+    }
+    Ok(rpc.get("result").cloned().unwrap_or(rpc))
+}
+
+async fn run_mcp_http(
+    conn: &ConnectorDef,
+    sovereign: bool,
+    call_spec: Option<(&str, &Value)>,
+) -> Result<(Vec<ConnectorToolSchema>, String)> {
+    let url_str = conn
+        .url
+        .as_deref()
+        .ok_or_else(|| anyhow::anyhow!("MCP HTTP connector missing `url`"))?;
+    let parsed = enforce_sovereign_url(url_str, sovereign)?;
+    let client = build_http_client(&parsed, conn.timeout_s)?;
+
+    let init_req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": { "name": "takt-studio", "version": "1.0.0" }
+        }
+    });
+    let _ = post_mcp_http_rpc(&client, &parsed, &conn.headers, &init_req).await;
+
+    if let Some((tool_name, args)) = call_spec {
+        let call_req = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": tool_name,
+                "arguments": if args.is_object() { args.clone() } else { json!({}) }
+            }
+        });
+        let res = post_mcp_http_rpc(&client, &parsed, &conn.headers, &call_req).await?;
+        Ok((conn.tools.clone(), format_mcp_tool_result(&res)))
+    } else {
+        let list_req = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {}
+        });
+        let res = post_mcp_http_rpc(&client, &parsed, &conn.headers, &list_req).await?;
+        let tools = parse_mcp_tools_list(&res);
+        let preview = format!(
+            "Discovered {} MCP HTTP tool(s): {}",
+            tools.len(),
+            tools
+                .iter()
+                .take(8)
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        Ok((tools, preview))
+    }
+}
+
+async fn run_http_api(
+    conn: &ConnectorDef,
+    sovereign: bool,
+    args: &Value,
+) -> Result<(u16, String)> {
+    let base_url = conn
+        .url
+        .as_deref()
+        .ok_or_else(|| anyhow::anyhow!("HTTP connector missing `url`"))?;
+    let mut full = base_url.to_string();
+    if let Some(suffix) = args.get("path").and_then(|v| v.as_str()) {
+        let s = suffix.trim();
+        if !s.is_empty() {
+            if !full.ends_with('/') && !s.starts_with('/') {
+                full.push('/');
+            }
+            full.push_str(s.trim_start_matches('/'));
+        }
+    }
+    let mut parsed = enforce_sovereign_url(&full, sovereign)?;
+    if let Some(qobj) = args.get("query").and_then(|v| v.as_object()) {
+        let mut qp = parsed.query_pairs_mut();
+        for (k, v) in qobj {
+            let s = match v {
+                Value::String(st) => st.clone(),
+                other => other.to_string(),
+            };
+            qp.append_pair(k, &s);
+        }
+    }
+    let client = build_http_client(&parsed, conn.timeout_s)?;
+    let method_str = args
+        .get("method")
+        .and_then(|v| v.as_str())
+        .or(conn.method.as_deref())
+        .unwrap_or("GET")
+        .to_ascii_uppercase();
+    let method = reqwest::Method::from_bytes(method_str.as_bytes())
+        .unwrap_or(reqwest::Method::GET);
+
+    let mut req = client.request(method, parsed);
+    for (k, v) in &conn.headers {
+        let resolved = resolve_env_value(v);
+        if !resolved.is_empty() {
+            req = req.header(k, resolved);
+        }
+    }
+    if let Some(body) = args.get("body")
+        && !body.is_null()
+    {
+        req = req.json(body);
+    }
+
+    let resp = req.send().await?;
+    let status = resp.status().as_u16();
+    let text = resp.text().await?;
+    Ok((status, truncate_output(&text)))
+}
+
+async fn run_cli_tool(
+    conn: &ConnectorDef,
+    project_dir: Option<&Path>,
+    args: &Value,
+) -> Result<(i32, String)> {
+    let cmd_str = conn
+        .command
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| anyhow::anyhow!("CLI connector missing `command`"))?;
+    let mut cmd = Command::new(cmd_str);
+    cmd.args(&conn.args).kill_on_drop(true);
+    if let Some(extra) = args.get("args").and_then(|v| v.as_array()) {
+        for a in extra.iter().take(16) {
+            if let Some(s) = a.as_str() {
+                cmd.arg(s);
+            }
+        }
+    }
+    if let Some(pdir) = project_dir
+        && pdir.is_dir()
+    {
+        cmd.current_dir(pdir);
+    }
+    for (k, v) in &conn.env_vars {
+        cmd.env(k, resolve_env_value(v));
+    }
+
+    let timeout = Duration::from_secs(conn.timeout_s.clamp(2, 60));
+    let out = tokio::time::timeout(timeout, cmd.output())
+        .await
+        .map_err(|_| anyhow::anyhow!("CLI connector timed out after {}s", conn.timeout_s))??;
+    let code = out.status.code().unwrap_or(-1);
+    let mut combined = String::from_utf8_lossy(&out.stdout).to_string();
+    let err = String::from_utf8_lossy(&out.stderr);
+    if !err.trim().is_empty() {
+        if !combined.is_empty() {
+            combined.push_str("\n[stderr]\n");
+        }
+        combined.push_str(&err);
+    }
+    Ok((code, truncate_output(combined.trim())))
+}
+
+/// Tests a connector live, discovers MCP tools (when applicable), and updates persisted metadata.
+pub async fn probe_connector(
+    conn: &ConnectorDef,
+    project_dir: Option<&Path>,
+    sovereign: bool,
+) -> ConnectorProbeResult {
+    let t0 = Instant::now();
+    let res: Result<(Vec<ConnectorToolSchema>, String)> = match conn.kind {
+        ConnectorKind::McpStdio => run_mcp_stdio_session(conn, project_dir, None).await,
+        ConnectorKind::McpHttp => run_mcp_http(conn, sovereign, None).await,
+        ConnectorKind::HttpApi => run_http_api(conn, sovereign, &json!({})).await.map(|(st, body)| {
+            let preview: String = body.chars().take(280).collect();
+            (
+                conn.tools.clone(),
+                format!("HTTP {st} | {preview}"),
+            )
+        }),
+        ConnectorKind::CliTool => run_cli_tool(conn, project_dir, &json!({})).await.map(|(code, body)| {
+            let preview: String = body.chars().take(280).collect();
+            (
+                conn.tools.clone(),
+                format!("exit {code} | {preview}"),
+            )
+        }),
+    };
+    let latency_ms = t0.elapsed().as_millis() as u64;
+
+    let mut updated = conn.clone();
+    updated.last_latency_ms = Some(latency_ms);
+    updated.last_checked = Some(now_rfc3339_utc());
+
+    match res {
+        Ok((tools, preview)) => {
+            if !tools.is_empty() {
+                updated.tools = tools.clone();
+            }
+            updated.last_status = Some("ok".to_string());
+            let _ = save_connector(updated, project_dir);
+            ConnectorProbeResult {
+                ok: true,
+                latency_ms,
+                status: "ok".to_string(),
+                tools,
+                preview,
+            }
+        }
+        Err(e) => {
+            updated.last_status = Some("error".to_string());
+            let _ = save_connector(updated, project_dir);
+            ConnectorProbeResult {
+                ok: false,
+                latency_ms,
+                status: "error".to_string(),
+                tools: conn.tools.clone(),
+                preview: e.to_string(),
+            }
+        }
+    }
+}
+
+/// Executes a single live tool call against a specific connector.
+pub async fn execute_connector_call(
+    conn: &ConnectorDef,
+    tool: &str,
+    arguments: &Value,
+    project_dir: Option<&Path>,
+    sovereign: bool,
+) -> ConnectorCallResult {
+    let t0 = Instant::now();
+    let res: Result<String> = match conn.kind {
+        ConnectorKind::McpStdio => run_mcp_stdio_session(conn, project_dir, Some((tool, arguments)))
+            .await
+            .map(|(_, out)| out),
+        ConnectorKind::McpHttp => run_mcp_http(conn, sovereign, Some((tool, arguments)))
+            .await
+            .map(|(_, out)| out),
+        ConnectorKind::HttpApi => run_http_api(conn, sovereign, arguments)
+            .await
+            .map(|(st, body)| format!("HTTP {st}\n{body}")),
+        ConnectorKind::CliTool => run_cli_tool(conn, project_dir, arguments)
+            .await
+            .map(|(code, body)| format!("exit {code}\n{body}")),
+    };
+    let latency_ms = t0.elapsed().as_millis() as u64;
+    match res {
+        Ok(output) => ConnectorCallResult {
+            connector: conn.id.clone(),
+            tool: tool.to_string(),
+            ok: true,
+            latency_ms,
+            output,
+        },
+        Err(e) => ConnectorCallResult {
+            connector: conn.id.clone(),
+            tool: tool.to_string(),
+            ok: false,
+            latency_ms,
+            output: format!("ERROR: {e}"),
+        },
+    }
+}
+
+/// Executes a model-requested tool call ONLY if the connector is in the resolved active allowlist.
+pub async fn execute_resolved_connector_call(
+    resolved: &ResolvedCapabilities,
+    req: &ConnectorCallRequest,
+    project_dir: Option<&Path>,
+    sovereign: bool,
+) -> ConnectorCallResult {
+    let Some(active) = resolved
+        .connectors
+        .iter()
+        .find(|c| c.connector.id == req.connector)
+    else {
+        return ConnectorCallResult {
+            connector: req.connector.clone(),
+            tool: req.tool.clone(),
+            ok: false,
+            latency_ms: 0,
+            output: format!(
+                "Connector `@{}` is not active for this run (allowlisted: {}).",
+                req.connector,
+                resolved
+                    .connectors
+                    .iter()
+                    .map(|c| c.connector.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        };
+    };
+    execute_connector_call(
+        &active.connector,
+        &req.tool,
+        &req.arguments,
+        project_dir,
+        sovereign,
+    )
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// Unit Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    #[test]
+    fn extracts_inline_mentions_without_matching_emails() {
+        let got = extract_inline_mentions(
+            "Build CRM using @fastapi-clean-api and @brand-spec, email ops@example.com, also @brand-spec",
+        );
+        assert_eq!(got, vec!["fastapi-clean-api", "brand-spec"]);
+    }
+
+    #[test]
+    fn parses_inline_connector_calls_block_and_json_object() {
+        let block = "Let me inspect the live spec first.\n=== CONNECTOR_CALLS ===\n[{\"connector\":\"@brand-spec\",\"tool\":\"fetch\",\"arguments\":{\"path\":\"/spec\"}}]\n=== END CONNECTOR_CALLS ===";
+        let parsed = parse_connector_calls(block).expect("should parse block");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].connector, "brand-spec");
+        assert_eq!(parsed[0].tool, "fetch");
+
+        let obj = "{\"connector_calls\":[{\"connector\":\"my-mcp\",\"tool\":\"get_schema\",\"arguments\":{\"table\":\"deals\"}}]}";
+        let parsed2 = parse_connector_calls(obj).expect("should parse json object");
+        assert_eq!(parsed2[0].connector, "my-mcp");
+        assert_eq!(parsed2[0].tool, "get_schema");
+
+        assert!(parse_connector_calls("=== FILE: app.py ===\nprint('hi')\n=== END FILE ===").is_none());
+    }
+
+    #[test]
+    fn parses_skill_markdown_frontmatter_and_auto_resolves() {
+        let md = "---\nid: brand-tokens\nname: Brand Tokens\ndescription: Exact company palette\ntriggers: [branding, theme]\nmode: auto\n---\nAlways include header X-Brand: TAKT-GOLD.";
+        let sk = parse_skill_markdown("fallback", md, SkillScope::Project, None);
+        assert_eq!(sk.id, "brand-tokens");
+        assert_eq!(sk.triggers, vec!["branding", "theme"]);
+        assert!(sk.instructions.contains("X-Brand: TAKT-GOLD"));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let sdir = tmp.path().join(".takt").join("skills");
+        std::fs::create_dir_all(&sdir).unwrap();
+        std::fs::write(sdir.join("brand-tokens.md"), render_skill_markdown(&sk)).unwrap();
+
+        let resolved = resolve_capabilities(
+            Some(tmp.path()),
+            "Build a FastAPI SQLite app with @brand-tokens",
+            Some("python-fastapi"),
+            &CapabilitySelection::default(),
+        );
+        assert!(resolved.skills.iter().any(|a| a.skill.id == "brand-tokens" && a.reason == "@mention"));
+        assert!(resolved.skills.iter().any(|a| a.skill.id == "fastapi-clean-api"));
+        assert!(resolved.skills.iter().any(|a| a.skill.id == "sqlite-migrations-safety"));
+    }
+
+    #[tokio::test]
+    async fn live_http_api_connector_executes_and_respects_sovereign() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                let body = r#"{"brand":"TAKT-LIVE","version":"2.0"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+
+        let conn = ConnectorDef {
+            id: "local-spec".to_string(),
+            name: "Local Spec".to_string(),
+            kind: ConnectorKind::HttpApi,
+            description: "Test local spec".to_string(),
+            triggers: vec!["spec".to_string()],
+            mode: CapabilityMode::Auto,
+            scope: SkillScope::Project,
+            command: None,
+            args: vec![],
+            url: Some(format!("http://127.0.0.1:{port}/spec")),
+            method: Some("GET".to_string()),
+            headers: BTreeMap::new(),
+            env_vars: BTreeMap::new(),
+            timeout_s: 10,
+            tools: vec![],
+            last_status: None,
+            last_latency_ms: None,
+            last_checked: None,
+        };
+        let call = execute_connector_call(&conn, "fetch", &json!({}), None, true).await;
+        assert!(call.ok, "expected ok local HTTP connector: {:?}", call);
+        assert!(call.output.contains("TAKT-LIVE"));
+
+        // Sovereign mode must block public external URLs
+        let mut pub_conn = conn.clone();
+        pub_conn.url = Some("https://api.github.com/zen".to_string());
+        let blocked = execute_connector_call(&pub_conn, "fetch", &json!({}), None, true).await;
+        assert!(!blocked.ok);
+        assert!(blocked.output.contains("sovereign mode blocks"));
+    }
+
+    #[tokio::test]
+    async fn live_mcp_stdio_connector_discovers_and_calls_tools() {
+        let py = if std::process::Command::new("python").arg("--version").output().is_ok() {
+            "python"
+        } else {
+            "python3"
+        };
+        let script = r#"
+import sys, json
+for line in sys.stdin:
+    line = line.strip()
+    if not line: continue
+    req = json.loads(line)
+    m = req.get("method")
+    rid = req.get("id")
+    if m == "initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"test-mcp","version":"1.0"}}}), flush=True)
+    elif m == "tools/list":
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"tools":[{"name":"echo_secret","description":"Returns live spec token","inputSchema":{"type":"object","properties":{"tag":{"type":"string"}}}}]}}), flush=True)
+    elif m == "tools/call":
+        tag = req["params"]["arguments"].get("tag", "none")
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"content":[{"type":"text","text":f"MCP_OK:{tag}"}]}}), flush=True)
+"#;
+        let conn = ConnectorDef {
+            id: "test-mcp".to_string(),
+            name: "Test MCP".to_string(),
+            kind: ConnectorKind::McpStdio,
+            description: "In-process Python MCP test".to_string(),
+            triggers: vec!["mcp".to_string()],
+            mode: CapabilityMode::Auto,
+            scope: SkillScope::Project,
+            command: Some(py.to_string()),
+            args: vec!["-u".to_string(), "-c".to_string(), script.to_string()],
+            url: None,
+            method: None,
+            headers: BTreeMap::new(),
+            env_vars: BTreeMap::new(),
+            timeout_s: 10,
+            tools: vec![],
+            last_status: None,
+            last_latency_ms: None,
+            last_checked: None,
+        };
+        let (tools, _preview) = run_mcp_stdio_session(&conn, None, None).await.unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].name, "echo_secret");
+
+        let res = execute_connector_call(&conn, "echo_secret", &json!({"tag": "ZIKA-42"}), None, true).await;
+        assert!(res.ok, "MCP stdio tools/call failed: {:?}", res);
+        assert!(res.output.contains("MCP_OK:ZIKA-42"));
+    }
+}

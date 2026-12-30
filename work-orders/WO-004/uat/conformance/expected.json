@@ -1,0 +1,202 @@
+{
+ "echo-equals": {
+  "passed": true,
+  "failed_step": null,
+  "reason": null
+ },
+ "echo-equals-wrong": {
+  "passed": false,
+  "failed_step": 1,
+  "reason": "stdout"
+ },
+ "echo-trimmed": {
+  "passed": true,
+  "failed_step": null,
+  "reason": null
+ },
+ "spaces-trimmed": {
+  "passed": true,
+  "failed_step": null,
+  "reason": null
+ },
+ "spaces-trimmed-wrong": {
+  "passed": false,
+  "failed_step": 1,
+  "reason": "stdout"
+ },
+ "contains-all": {
+  "passed": true,
+  "failed_step": null,
+  "reason": null
+ },
+ "contains-missing": {
+  "passed": false,
+  "failed_step": 1,
+  "reason": "stdout"
+ },
+ "not-contains": {
+  "passed": true,
+  "failed_step": null,
+  "reason": null
+ },
+ "not-contains-hit": {
+  "passed": false,
+  "failed_step": 1,
+  "reason": "stdout"
+ },
+ "matches-line": {
+  "passed": true,
+  "failed_step": null,
+  "reason": null
+ },
+ "matches-second-line": {
+  "passed": true,
+  "failed_step": null,
+  "reason": null
+ },
+ "matches-miss": {
+  "passed": false,
+  "failed_step": 1,
+  "reason": "stdout"
+ },
+ "combined-matchers": {
+  "passed": true,
+  "failed_step": null,
+  "reason": null
+ },
+ "exit-code": {
+  "passed": true,
+  "failed_step": null,
+  "reason": null
+ },
+ "exit-nonzero": {
+  "passed": true,
+  "failed_step": null,
+  "reason": null
+ },
+ "exit-wrong": {
+  "passed": false,
+  "failed_step": 1,
+  "reason": "exit"
+ },
+ "exit-nonzero-wrong": {
+  "passed": false,
+  "failed_step": 1,
+  "reason": "exit"
+ },
+ "stderr-wrong": {
+  "passed": false,
+  "failed_step": 1,
+  "reason": "stderr"
+ },
+ "exit-before-stdout": {
+  "passed": false,
+  "failed_step": 1,
+  "reason": "exit"
+ },
+ "stdout-before-stderr": {
+  "passed": false,
+  "failed_step": 1,
+  "reason": "stdout"
+ },
+ "stdin-cat": {
+  "passed": true,
+  "failed_step": null,
+  "reason": null
+ },
+ "files-given": {
+  "passed": true,
+  "failed_step": null,
+  "reason": null
+ },
+ "file-written": {
+  "passed": true,
+  "failed_step": null,
+  "reason": null
+ },
+ "file-missing": {
+  "passed": false,
+  "failed_step": 1,
+  "reason": "file:out.txt"
+ },
+ "file-must-not-exist": {
+  "passed": true,
+  "failed_step": null,
+  "reason": null
+ },
+ "file-must-not-exist-wrong": {
+  "passed": false,
+  "failed_step": 1,
+  "reason": "file:a.txt"
+ },
+ "files-in-path-order": {
+  "passed": false,
+  "failed_step": 1,
+  "reason": "file:a.txt"
+ },
+ "steps-share-the-folder": {
+  "passed": true,
+  "failed_step": null,
+  "reason": null
+ },
+ "steps-second-fails": {
+  "passed": false,
+  "failed_step": 2,
+  "reason": "exit"
+ },
+ "every-case-a-fresh-folder": {
+  "passed": true,
+  "failed_step": null,
+  "reason": null
+ },
+ "timeout": {
+  "passed": false,
+  "failed_step": 1,
+  "reason": "timeout"
+ },
+ "too-much-output": {
+  "passed": false,
+  "failed_step": 1,
+  "reason": "output"
+ },
+ "output-at-the-limit": {
+  "passed": true,
+  "failed_step": null,
+  "reason": null
+ },
+ "crlf-in-output": {
+  "passed": true,
+  "failed_step": null,
+  "reason": null
+ },
+ "crlf-in-expectation": {
+  "passed": true,
+  "failed_step": null,
+  "reason": null
+ },
+ "takt-variables-removed": {
+  "passed": true,
+  "failed_step": null,
+  "reason": null
+ },
+ "no-color-is-set": {
+  "passed": true,
+  "failed_step": null,
+  "reason": null
+ },
+ "backtrace-is-off": {
+  "passed": true,
+  "failed_step": null,
+  "reason": null
+ },
+ "letters-beyond-ascii": {
+  "passed": true,
+  "failed_step": null,
+  "reason": null
+ },
+ "argument-with-a-space": {
+  "passed": true,
+  "failed_step": null,
+  "reason": null
+ }
+}

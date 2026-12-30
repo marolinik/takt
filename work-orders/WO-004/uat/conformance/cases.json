@@ -1,0 +1,869 @@
+{
+ "format": "takt-uat/1",
+ "program": "uatfix",
+ "criteria": [
+  {
+   "id": "AC-1",
+   "text": "Text on standard output is compared by the five matchers."
+  },
+  {
+   "id": "AC-2",
+   "text": "Exit code and standard error are checked, in a fixed order."
+  },
+  {
+   "id": "AC-3",
+   "text": "Standard input and files are given and checked."
+  },
+  {
+   "id": "AC-4",
+   "text": "The steps of a case share one folder; cases do not."
+  },
+  {
+   "id": "AC-5",
+   "text": "Time and output are limited."
+  },
+  {
+   "id": "AC-6",
+   "text": "Text and environment are normalised."
+  }
+ ],
+ "cases": [
+  {
+   "id": "echo-equals",
+   "criterion": "AC-1",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "echo",
+      "hello",
+      "world"
+     ],
+     "expect": {
+      "exit": 0,
+      "stdout": {
+       "equals": "hello world\n"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "echo-equals-wrong",
+   "criterion": "AC-1",
+   "sealed": true,
+   "steps": [
+    {
+     "args": [
+      "echo",
+      "hello",
+      "world"
+     ],
+     "expect": {
+      "exit": 0,
+      "stdout": {
+       "equals": "hello world"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "echo-trimmed",
+   "criterion": "AC-1",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "echo",
+      "hello",
+      "world"
+     ],
+     "expect": {
+      "exit": 0,
+      "stdout": {
+       "equals_trimmed": "hello world"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "spaces-trimmed",
+   "criterion": "AC-1",
+   "sealed": true,
+   "steps": [
+    {
+     "args": [
+      "spaces"
+     ],
+     "expect": {
+      "exit": 0,
+      "stdout": {
+       "equals_trimmed": "  two   words"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "spaces-trimmed-wrong",
+   "criterion": "AC-1",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "spaces"
+     ],
+     "expect": {
+      "exit": 0,
+      "stdout": {
+       "equals_trimmed": "two   words"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "contains-all",
+   "criterion": "AC-1",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "echo",
+      "alpha beta gamma"
+     ],
+     "expect": {
+      "exit": 0,
+      "stdout": {
+       "contains": [
+        "alpha",
+        "gamma"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "contains-missing",
+   "criterion": "AC-1",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "echo",
+      "alpha beta gamma"
+     ],
+     "expect": {
+      "exit": 0,
+      "stdout": {
+       "contains": [
+        "alpha",
+        "delta"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "not-contains",
+   "criterion": "AC-1",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "echo",
+      "alpha"
+     ],
+     "expect": {
+      "exit": 0,
+      "stdout": {
+       "not_contains": [
+        "beta"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "not-contains-hit",
+   "criterion": "AC-1",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "echo",
+      "alpha"
+     ],
+     "expect": {
+      "exit": 0,
+      "stdout": {
+       "not_contains": [
+        "alp"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "matches-line",
+   "criterion": "AC-1",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "echo",
+      "total: 42"
+     ],
+     "expect": {
+      "exit": 0,
+      "stdout": {
+       "matches": "^total: \\d+$"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "matches-second-line",
+   "criterion": "AC-1",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "cat"
+     ],
+     "expect": {
+      "exit": 0,
+      "stdout": {
+       "matches": "^total: \\d+$"
+      }
+     },
+     "stdin": "first\ntotal: 7\nlast\n"
+    }
+   ]
+  },
+  {
+   "id": "matches-miss",
+   "criterion": "AC-1",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "echo",
+      "total: 42"
+     ],
+     "expect": {
+      "exit": 0,
+      "stdout": {
+       "matches": "^total: \\d+ items$"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "combined-matchers",
+   "criterion": "AC-1",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "echo",
+      "alpha beta"
+     ],
+     "expect": {
+      "exit": 0,
+      "stdout": {
+       "contains": [
+        "alpha"
+       ],
+       "not_contains": [
+        "gamma"
+       ],
+       "matches": "beta$"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "exit-code",
+   "criterion": "AC-2",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "err",
+      "boom",
+      "3"
+     ],
+     "expect": {
+      "exit": 3,
+      "stderr": {
+       "contains": [
+        "boom"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "exit-nonzero",
+   "criterion": "AC-2",
+   "sealed": true,
+   "steps": [
+    {
+     "args": [
+      "err",
+      "boom",
+      "7"
+     ],
+     "expect": {
+      "exit": "nonzero"
+     }
+    }
+   ]
+  },
+  {
+   "id": "exit-wrong",
+   "criterion": "AC-2",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "err",
+      "boom",
+      "3"
+     ],
+     "expect": {
+      "exit": 0
+     }
+    }
+   ]
+  },
+  {
+   "id": "exit-nonzero-wrong",
+   "criterion": "AC-2",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "echo",
+      "x"
+     ],
+     "expect": {
+      "exit": "nonzero"
+     }
+    }
+   ]
+  },
+  {
+   "id": "stderr-wrong",
+   "criterion": "AC-2",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "err",
+      "boom",
+      "3"
+     ],
+     "expect": {
+      "exit": 3,
+      "stderr": {
+       "equals": "bang\n"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "exit-before-stdout",
+   "criterion": "AC-2",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "err",
+      "boom",
+      "3"
+     ],
+     "expect": {
+      "exit": 0,
+      "stdout": {
+       "equals": "x"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "stdout-before-stderr",
+   "criterion": "AC-2",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "err",
+      "boom",
+      "3"
+     ],
+     "expect": {
+      "exit": 3,
+      "stdout": {
+       "equals": "x"
+      },
+      "stderr": {
+       "equals": "y"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "stdin-cat",
+   "criterion": "AC-3",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "cat"
+     ],
+     "expect": {
+      "exit": 0,
+      "stdout": {
+       "equals": "line 1\nline 2\n"
+      }
+     },
+     "stdin": "line 1\nline 2\n"
+    }
+   ]
+  },
+  {
+   "id": "files-given",
+   "criterion": "AC-3",
+   "sealed": false,
+   "files": {
+    "in/data.txt": "abc\n"
+   },
+   "steps": [
+    {
+     "args": [
+      "read",
+      "in/data.txt"
+     ],
+     "expect": {
+      "exit": 0,
+      "stdout": {
+       "equals": "abc\n"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "file-written",
+   "criterion": "AC-3",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "write",
+      "out.txt",
+      "done"
+     ],
+     "expect": {
+      "exit": 0,
+      "files": {
+       "out.txt": {
+        "equals": "done"
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "file-missing",
+   "criterion": "AC-3",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "echo",
+      "x"
+     ],
+     "expect": {
+      "exit": 0,
+      "files": {
+       "out.txt": {
+        "contains": [
+         "x"
+        ]
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "file-must-not-exist",
+   "criterion": "AC-3",
+   "sealed": true,
+   "steps": [
+    {
+     "args": [
+      "write",
+      "a.txt",
+      "x"
+     ],
+     "expect": {
+      "exit": 0
+     }
+    },
+    {
+     "args": [
+      "rm",
+      "a.txt"
+     ],
+     "expect": {
+      "exit": 0,
+      "files": {
+       "a.txt": null
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "file-must-not-exist-wrong",
+   "criterion": "AC-3",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "write",
+      "a.txt",
+      "x"
+     ],
+     "expect": {
+      "exit": 0,
+      "files": {
+       "a.txt": null
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "files-in-path-order",
+   "criterion": "AC-3",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "write",
+      "b.txt",
+      "x"
+     ],
+     "expect": {
+      "exit": 0,
+      "files": {
+       "b.txt": {
+        "equals": "y"
+       },
+       "a.txt": {
+        "equals": "y"
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "steps-share-the-folder",
+   "criterion": "AC-4",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "append",
+      "log.txt",
+      "one"
+     ],
+     "expect": {
+      "exit": 0
+     }
+    },
+    {
+     "args": [
+      "append",
+      "log.txt",
+      "two"
+     ],
+     "expect": {
+      "exit": 0
+     }
+    },
+    {
+     "args": [
+      "read",
+      "log.txt"
+     ],
+     "expect": {
+      "exit": 0,
+      "stdout": {
+       "equals": "one\ntwo\n"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "steps-second-fails",
+   "criterion": "AC-4",
+   "sealed": true,
+   "steps": [
+    {
+     "args": [
+      "echo",
+      "ok"
+     ],
+     "expect": {
+      "exit": 0
+     }
+    },
+    {
+     "args": [
+      "err",
+      "bad",
+      "2"
+     ],
+     "expect": {
+      "exit": 0
+     }
+    },
+    {
+     "args": [
+      "echo",
+      "never"
+     ],
+     "expect": {
+      "exit": 0
+     }
+    }
+   ]
+  },
+  {
+   "id": "every-case-a-fresh-folder",
+   "criterion": "AC-4",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "read",
+      "log.txt"
+     ],
+     "expect": {
+      "exit": 1,
+      "stderr": {
+       "contains": [
+        "no such file"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "timeout",
+   "criterion": "AC-5",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "sleep",
+      "5"
+     ],
+     "expect": {
+      "exit": 0
+     },
+     "timeout_s": 1
+    }
+   ]
+  },
+  {
+   "id": "too-much-output",
+   "criterion": "AC-5",
+   "sealed": true,
+   "steps": [
+    {
+     "args": [
+      "big",
+      "1500000"
+     ],
+     "expect": {
+      "exit": 0
+     }
+    }
+   ]
+  },
+  {
+   "id": "output-at-the-limit",
+   "criterion": "AC-5",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "big",
+      "1000000"
+     ],
+     "expect": {
+      "exit": 0
+     }
+    }
+   ]
+  },
+  {
+   "id": "crlf-in-output",
+   "criterion": "AC-6",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "crlf"
+     ],
+     "expect": {
+      "exit": 0,
+      "stdout": {
+       "equals": "a\nb\n"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "crlf-in-expectation",
+   "criterion": "AC-6",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "echo",
+      "x"
+     ],
+     "expect": {
+      "exit": 0,
+      "stdout": {
+       "equals": "x\r\n"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "takt-variables-removed",
+   "criterion": "AC-6",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "env",
+      "TAKT_SECRET"
+     ],
+     "expect": {
+      "exit": 0,
+      "stdout": {
+       "equals": "(unset)\n"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "no-color-is-set",
+   "criterion": "AC-6",
+   "sealed": true,
+   "steps": [
+    {
+     "args": [
+      "env",
+      "NO_COLOR"
+     ],
+     "expect": {
+      "exit": 0,
+      "stdout": {
+       "equals": "1\n"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "backtrace-is-off",
+   "criterion": "AC-6",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "env",
+      "RUST_BACKTRACE"
+     ],
+     "expect": {
+      "exit": 0,
+      "stdout": {
+       "equals": "0\n"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "letters-beyond-ascii",
+   "criterion": "AC-6",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "echo",
+      "žuta",
+      "ćup"
+     ],
+     "expect": {
+      "exit": 0,
+      "stdout": {
+       "equals": "žuta ćup\n"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "argument-with-a-space",
+   "criterion": "AC-6",
+   "sealed": false,
+   "steps": [
+    {
+     "args": [
+      "echo",
+      "a b",
+      "c"
+     ],
+     "expect": {
+      "exit": 0,
+      "stdout": {
+       "equals": "a b c\n"
+      }
+     }
+    }
+   ]
+  }
+ ]
+}

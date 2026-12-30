@@ -1,0 +1,20 @@
+[package]
+name = "takt-router"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+reqwest.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+similar.workspace = true
+takt-core.workspace = true
+takt-sec.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile = "3.14"
