@@ -1036,6 +1036,43 @@ fn cut_text(s: &str) -> String {
     out
 }
 
+/// Produces a crisp, exact reason why a `TextMatcher` failed (e.g. exact missing `contains` substrings)
+/// so the self-healing builder never guesses blindly on long HTML or text bodies.
+fn explain_text_matcher_failure(m: &TextMatcher, actual_raw: &str) -> String {
+    let actual = norm(actual_raw);
+    let mut reasons = Vec::new();
+    if let Some(ref eq) = m.equals
+        && actual != norm(eq)
+    {
+        reasons.push(format!("expected exact {:?}", cut_text(eq)));
+    }
+    if let Some(ref eqt) = m.equals_trimmed
+        && crate::trimmed(&actual) != crate::trimmed(eqt)
+    {
+        reasons.push(format!("expected trimmed {:?}", cut_text(eqt)));
+    }
+    if let Some(ref subs) = m.contains {
+        let missing: Vec<&String> = subs.iter().filter(|s| !actual.contains(&norm(s))).collect();
+        if !missing.is_empty() {
+            reasons.push(format!("missing expected substring(s): {missing:?}"));
+        }
+    }
+    if let Some(ref subs) = m.not_contains {
+        let present: Vec<&String> = subs.iter().filter(|s| actual.contains(&norm(s))).collect();
+        if !present.is_empty() {
+            reasons.push(format!("found forbidden substring(s): {present:?}"));
+        }
+    }
+    if let Some(ref pat) = m.matches {
+        reasons.push(format!("did not match regex `{pat}`"));
+    }
+    if reasons.is_empty() {
+        "matcher condition not satisfied".into()
+    } else {
+        reasons.join("; ")
+    }
+}
+
 fn check_files_expect(
     workdir: &Path,
     files: &BTreeMap<String, Option<TextMatcher>>,
@@ -1674,20 +1711,22 @@ pub fn run_case_v2(doc: &UatDocV2, case: &UatCaseV2, project_dir: &Path) -> Case
                 if let Some(ref bm) = exp.body
                     && !matcher_holds(bm, &body_str)
                 {
+                    let why = explain_text_matcher_failure(bm, &body_str);
                     return fail(
                         snum,
                         "body",
-                        format!("response body mismatch; got:\n{}", cut_text(&body_str)),
+                        format!("response body mismatch ({why}); got:\n{}", cut_text(&body_str)),
                     );
                 }
                 for (hk, hm) in &exp.headers {
                     let lk = hk.to_ascii_lowercase();
                     let got_h = resp.headers.get(&lk).map(String::as_str).unwrap_or("");
                     if !matcher_holds(hm, got_h) {
+                        let why = explain_text_matcher_failure(hm, got_h);
                         return fail(
                             snum,
                             &format!("header:{hk}"),
-                            format!("header `{hk}` mismatch; got `{got_h}`"),
+                            format!("header `{hk}` mismatch ({why}); got `{got_h}`"),
                         );
                     }
                 }
@@ -1729,19 +1768,21 @@ pub fn run_case_v2(doc: &UatDocV2, case: &UatCaseV2, project_dir: &Path) -> Case
                 if let Some(ref sm) = exp.stdout
                     && !matcher_holds(sm, &stdout)
                 {
+                    let why = explain_text_matcher_failure(sm, &stdout);
                     return fail(
                         snum,
                         "stdout",
-                        format!("stdout mismatch; got:\n{}", cut_text(&stdout)),
+                        format!("stdout mismatch ({why}); got:\n{}", cut_text(&stdout)),
                     );
                 }
                 if let Some(ref em) = exp.stderr
                     && !matcher_holds(em, &stderr)
                 {
+                    let why = explain_text_matcher_failure(em, &stderr);
                     return fail(
                         snum,
                         "stderr",
-                        format!("stderr mismatch; got:\n{}", cut_text(&stderr)),
+                        format!("stderr mismatch ({why}); got:\n{}", cut_text(&stderr)),
                     );
                 }
                 if let Some((rk, msg)) = check_files_expect(workdir, &exp.files, &vars) {
@@ -2255,6 +2296,218 @@ pub fn run_http_probe(
 }
 
 // ---------------------------------------------------------------------------
+// Anti-Hollow-UI Smoke Audit (Structural HTML + Live Headless CDP DOM Check)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiSmokeAuditReport {
+    pub path: String,
+    pub passed: bool,
+    pub browser_checked: bool,
+    pub html_bytes: usize,
+    pub visible_controls: usize,
+    pub rendered_text_len: usize,
+    pub issues: Vec<String>,
+}
+
+/// Fast deterministic structural check on raw HTML served by a UI route.
+/// Rejects empty shells (e.g. a 2-heading stub with `<div id="quiz"></div>` and zero interactive controls).
+pub fn evaluate_html_structure(html: &str) -> Vec<String> {
+    let mut issues = Vec::new();
+    let lower = html.to_ascii_lowercase();
+    let trimmed = html.trim();
+
+    if trimmed.len() < 450 {
+        issues.push(format!(
+            "HTML body is only {} bytes (too small for a complete interactive application UI)",
+            trimmed.len()
+        ));
+    }
+    if !lower.contains("<script") {
+        issues.push("HTML is missing client-side <script> interactivity".into());
+    }
+    let has_control_markup = lower.contains("<button")
+        || lower.contains("<input")
+        || lower.contains("<select")
+        || lower.contains("<textarea")
+        || lower.contains("<form")
+        || lower.contains("<canvas")
+        || lower.contains("createelement('button'")
+        || lower.contains("createelement(\"button\"")
+        || lower.contains("addeventlistener(")
+        || lower.contains("onclick=");
+    if !has_control_markup {
+        issues.push(
+            "HTML contains zero interactive controls (<button>, <input>, <form>, <select>, <canvas>, or click handlers)".into(),
+        );
+    }
+    issues
+}
+
+/// Boots the HTTP target in an isolated fresh workdir and runs the Anti-Hollow-UI Smoke Audit:
+/// 1. Verifies `GET <ui_path>` returns HTTP 200 HTML with non-stub structure.
+/// 2. When Chrome/Edge is present locally, loads the live page in headless CDP, waits for JS hydration,
+///    and verifies 0 JS `pageerror`/`console.error`/HTTP `5xx`, >= 3 visible interactive controls,
+///    meaningful visible rendered content (not just 2 headings), and no dead empty app/quiz root shells.
+pub fn run_ui_smoke_audit(
+    doc: &UatDocV2,
+    project_dir: &Path,
+    ui_path: &str,
+) -> Result<UiSmokeAuditReport, String> {
+    if doc.target.kind != "http" {
+        return Err(format!(
+            "UI smoke audit requires target.kind == \"http\" (got `{}`)",
+            doc.target.kind
+        ));
+    }
+    let abs_dir = if project_dir.is_absolute() {
+        project_dir.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|d| d.join(project_dir))
+            .unwrap_or_else(|_| project_dir.to_path_buf())
+    };
+    let tmp = tempfile::Builder::new()
+        .prefix("uat2-ui-audit-")
+        .tempdir()
+        .map_err(|e| format!("cannot create UI audit workdir: {e}"))?;
+
+    let srv = ManagedServer::start(&doc.target, &abs_dir, tmp.path())?;
+    let empty_hdrs = BTreeMap::new();
+    let resp = http_roundtrip_raw(
+        srv.port,
+        "GET",
+        ui_path,
+        &empty_hdrs,
+        &[],
+        Duration::from_secs(10),
+    )
+    .map_err(|e| format!("GET {ui_path} failed during UI smoke audit: {e:?}"))?;
+
+    let mut issues = Vec::new();
+    if resp.status != 200 {
+        issues.push(format!(
+            "GET {ui_path} returned HTTP {}, expected 200 HTML page",
+            resp.status
+        ));
+    }
+    let ct = resp
+        .headers
+        .get("content-type")
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let html = String::from_utf8_lossy(&resp.body).to_string();
+    let html_lower = html.to_ascii_lowercase();
+    if !ct.contains("html") && !html_lower.contains("<html") && !html_lower.contains("<!doctype html") {
+        issues.push(format!(
+            "GET {ui_path} did not serve HTML (content-type `{ct}`)"
+        ));
+    }
+    issues.extend(evaluate_html_structure(&html));
+
+    let mut browser_checked = false;
+    let mut visible_controls = 0usize;
+    let mut rendered_text_len = 0usize;
+
+    if crate::browser::has_local_browser()
+        && let Ok(mut sess) = CdpSession::launch(12)
+    {
+        browser_checked = true;
+        let url = format!("http://127.0.0.1:{}{ui_path}", srv.port);
+        if let Err(e) = sess.navigate(&url, Duration::from_secs(10)) {
+            issues.push(format!("headless browser failed loading `{url}`: {e}"));
+        } else {
+            // Allow initial async fetch() calls and dynamic DOM rendering to settle.
+            sess.drain_events(Duration::from_millis(450));
+            if sess.audit.has_errors() {
+                issues.push(format!(
+                    "browser runtime/network errors on `{ui_path}`: {}",
+                    sess.audit.summary()
+                ));
+            }
+            let audit_js = r#"(() => {
+              const vis = el => {
+                const s = window.getComputedStyle(el);
+                if (s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity) === 0) return false;
+                const r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+              };
+              const controls = [...document.querySelectorAll('button, input, select, textarea, canvas, [role="button"], a[href]')].filter(vis);
+              const text = (document.body ? document.body.innerText : '').trim();
+              const lines = text.split(/\n+/).map(s => s.trim()).filter(Boolean);
+              const emptyRoots = [...document.querySelectorAll('main, #app, #root, #quiz, #game, #board, .app')]
+                .filter(el => el.children.length === 0 && !(el.textContent || '').trim())
+                .map(el => el.id ? '#' + el.id : el.tagName.toLowerCase());
+              return {
+                controls_count: controls.length,
+                text_len: text.length,
+                line_count: lines.length,
+                sample_lines: lines.slice(0, 5),
+                empty_roots: emptyRoots
+              };
+            })()"#;
+            match sess.eval_value(audit_js, Duration::from_secs(5)) {
+                Ok(val) => {
+                    visible_controls = val["controls_count"].as_u64().unwrap_or(0) as usize;
+                    rendered_text_len = val["text_len"].as_u64().unwrap_or(0) as usize;
+                    let line_count = val["line_count"].as_u64().unwrap_or(0) as usize;
+                    let sample_lines: Vec<String> = val["sample_lines"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let empty_roots: Vec<String> = val["empty_roots"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+
+                    if visible_controls < 3 {
+                        issues.push(format!(
+                            "HOLLOW UI REJECTED: rendered only {visible_controls} visible interactive control(s) (need >= 3 visible buttons/inputs/selects/canvas; saw text: {:?}). Build the complete playable interactive UI, not a static heading shell!",
+                            sample_lines
+                        ));
+                    }
+                    if rendered_text_len < 60 || line_count < 3 {
+                        issues.push(format!(
+                            "HOLLOW UI REJECTED: rendered page has only {rendered_text_len} chars / {line_count} visible line(s) ({:?}). Render the full interactive interface and auto-seed starter data on startup!",
+                            sample_lines
+                        ));
+                    }
+                    if !empty_roots.is_empty() && visible_controls < 5 {
+                        issues.push(format!(
+                            "HOLLOW UI REJECTED: unrendered empty root container(s) detected: {} — populate the interactive view on load!",
+                            empty_roots.join(", ")
+                        ));
+                    }
+                }
+                Err(e) => {
+                    issues.push(format!("failed DOM completeness inspection: {e}"));
+                }
+            }
+        }
+    }
+
+    Ok(UiSmokeAuditReport {
+        path: ui_path.to_string(),
+        passed: issues.is_empty(),
+        browser_checked,
+        html_bytes: html.len(),
+        visible_controls,
+        rendered_text_len,
+        issues,
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Plain-English show & quiet formatters for v2
 // ---------------------------------------------------------------------------
 
@@ -2437,6 +2690,29 @@ mod tests {
         assert_eq!(
             check_json_path_matcher("$.length", got.as_ref(), &matcher, &empty_vars, &empty_json),
             None
+        );
+    }
+
+    #[test]
+    fn html_structure_gate_rejects_hollow_stub_and_accepts_interactive_ui() {
+        let hollow = r#"<!DOCTYPE html><html><body><h1>Slagalica Quiz</h1><div id="quiz"></div><h2>Leaderboard</h2></body></html>"#;
+        let hollow_issues = evaluate_html_structure(hollow);
+        assert!(
+            !hollow_issues.is_empty(),
+            "hollow 2-heading stub must be rejected"
+        );
+
+        let rich = format!(
+            "<!DOCTYPE html><html><head><style>body{{background:#0c0d10;color:#fff;}}</style></head><body>\
+             <h1>Slagalica</h1><div id=\"game\"><input id=\"player\" placeholder=\"Ime\"><button id=\"start\">Nova igra</button>\
+             <button id=\"submit\">Potvrdi</button><button id=\"next\">Sledeca igra</button></div>\
+             <script>document.getElementById('start').addEventListener('click', () => fetch('/api/games')); /* {} */</script></body></html>",
+            "x".repeat(320)
+        );
+        let rich_issues = evaluate_html_structure(&rich);
+        assert!(
+            rich_issues.is_empty(),
+            "complete interactive UI should pass structural check, got: {rich_issues:?}"
         );
     }
 }

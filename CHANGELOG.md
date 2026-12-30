@@ -2,6 +2,11 @@
 
 All notable milestones of **TAKT** are documented here.
 
+## [2.0.2] — Anti-Hollow-UI Browser Smoke Gate & Domain-Fidelity Planner
+- **Automatic Anti-Hollow-UI Browser Smoke Audit (`takt-uat`, `takt-build`):** Frontend/UI HTTP milestones can no longer lock a BLAKE3 guard with a 2-heading stub or empty `<div id="quiz"></div>` shell. TAKT automatically verifies HTML structure AND boots the live page in headless Chrome/Edge CDP to enforce `0` JS `pageerror`/`console.error`/`HTTP 5xx`, `>= 3` visible interactive controls (`button`/`input`/`select`/`canvas`), non-trivial rendered content, and zero unrendered empty app containers — feeding actionable diagnostics straight into the self-healing loop.
+- **Exact `TextMatcher` Failure Diagnostics (`takt-uat`):** Reports the exact missing `contains` substrings, forbidden `not_contains` hits, or regex mismatches on `body`, `header`, `stdout`, and `stderr` assertions instead of generic mismatch messages.
+- **Domain-Fidelity Planner & Mandatory Starter Seed Data (`PROJECT_PLAN_SYSTEM`, `MULTI_FILE_BUILDER_SYSTEM`):** Preserves iconic multi-game / domain workflows (e.g. full *Slagalica* rounds, Kanban, CRM) instead of collapsing them into generic CRUD stubs, enforces auto-seeded starter data on first startup so `Live App` is immediately playable, expands `frontend-polished-ui` triggers to multilingual/game prompts, forbids lazy `"body contains ['html']"` UI checks, and raises builder output budget to `12,288` tokens.
+
 ## [2.0.1] — Cross-OS CI Green, Instant PowerShell PATH & Compiled Rust HTTP Stack
 - **Instant Windows PowerShell Launch (`install.ps1`):** Updates `$env:Path` in the active PowerShell session alongside User PATH so `takt studio` runs immediately right after `irm ... | iex` without reopening the terminal.
 - **Fast-Fail Server Startup Diagnostics (`takt-uat`):** Short-circuits repeated `server-start` failures within a suite (with full `stderr` capture) instead of re-waiting `ready_timeout_s` on every case, speeding up autonomous self-healing on broken builds by up to 6×.

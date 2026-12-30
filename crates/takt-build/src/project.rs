@@ -16,7 +16,9 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use takt_core::{Gear, TaktConfig};
 use takt_router::{ChatMessage, GearboxRouter};
-use takt_uat::{SetFilter, load_and_validate_v2, run_http_probe, run_selected_v2};
+use takt_uat::{
+    SetFilter, UatDocV2, load_and_validate_v2, run_http_probe, run_selected_v2, run_ui_smoke_audit,
+};
 
 pub const PROJECT_FORMAT_ID: &str = "takt-project/1";
 
@@ -472,6 +474,74 @@ pub fn audit_locked_guards(project_dir: &Path, rec: &ProjectRecord) -> Result<()
     Ok(())
 }
 
+/// Detects when an HTTP milestone is responsible for delivering a user-facing HTML UI
+/// (so TAKT can enforce the Anti-Hollow-UI browser/DOM completeness gate automatically).
+fn detect_milestone_ui_route(m: &MilestoneRecord, doc: &UatDocV2) -> Option<String> {
+    if doc.target.kind != "http" {
+        return None;
+    }
+    let meta = format!("{} {}", m.title, m.goal).to_ascii_lowercase();
+    let ui_meta = [
+        "ui",
+        "frontend",
+        "dashboard",
+        "html",
+        "page",
+        "quiz",
+        "kviz",
+        "game",
+        "igra",
+        "board",
+        "interface",
+        "polish",
+        "screen",
+        "slagalica",
+        "play",
+        "kanban",
+        "spa",
+    ]
+    .iter()
+    .any(|kw| meta.contains(kw));
+
+    for case in &doc.cases {
+        for step in &case.steps {
+            let Some(ref req) = step.http else { continue };
+            if !req.method.eq_ignore_ascii_case("GET") {
+                continue;
+            }
+            let path = req.path.trim();
+            if path != "/" && path != "/index.html" && !path.ends_with(".html") {
+                continue;
+            }
+            let expects_json = step.expect.as_ref().is_some_and(|e| {
+                e.json_equals.is_some() || e.json_contains.is_some() || !e.json_paths.is_empty()
+            });
+            if expects_json {
+                continue;
+            }
+            let expects_html = step.expect.as_ref().is_some_and(|e| {
+                e.body
+                    .as_ref()
+                    .and_then(|b| b.contains.as_ref())
+                    .is_some_and(|v| {
+                        v.iter()
+                            .any(|s| s.to_ascii_lowercase().contains("html") || s.contains('<'))
+                    })
+                    || e.headers.iter().any(|(k, v)| {
+                        k.eq_ignore_ascii_case("content-type")
+                            && v.contains
+                                .as_ref()
+                                .is_some_and(|arr| arr.iter().any(|s| s.to_ascii_lowercase().contains("html")))
+                    })
+            });
+            if ui_meta || expects_html {
+                return Some(path.to_string());
+            }
+        }
+    }
+    None
+}
+
 /// Verifies milestone `id` under **Cumulative Locked Guards (Law L8-Multi)**:
 /// 1. All `depends_on` milestones must already be `Accepted`.
 /// 2. All previously accepted milestones' locked guard files must match their BLAKE3 digests (no tampering).
@@ -642,6 +712,46 @@ pub fn verify_milestone(
             (None, None, None, None, Vec::new())
         };
 
+    // 5b. Anti-Hollow-UI Smoke Audit for frontend/UI HTTP milestones (catches blank heading-only stubs!).
+    let mut ui_audit_failure: Option<String> = None;
+    let is_early_bootstrap = {
+        let low = rec.milestones[target_idx].title.to_ascii_lowercase();
+        let has_later_ui = rec.milestones[target_idx + 1..].iter().any(|later| {
+            let lm = format!("{} {}", later.title, later.goal).to_ascii_lowercase();
+            ["ui", "frontend", "dashboard", "polish", "interface", "screen", "board", "play"]
+                .iter()
+                .any(|kw| lm.contains(kw))
+        });
+        has_later_ui
+            && (low.contains("bootstrap") || low.contains("scaffold") || low.contains("health"))
+    };
+    if run_probe
+        && own_visible_failed == 0
+        && !is_early_bootstrap
+        && let Some(ui_route) = detect_milestone_ui_route(&rec.milestones[target_idx], &own_doc)
+    {
+        match run_ui_smoke_audit(&own_doc, project_dir, &ui_route) {
+            Ok(audit) if !audit.passed => {
+                let msg = format!(
+                    "UI Smoke Audit failed on `GET {}` ({} bytes, {} visible interactive controls, browser_checked={}): {}",
+                    audit.path,
+                    audit.html_bytes,
+                    audit.visible_controls,
+                    audit.browser_checked,
+                    audit.issues.join(" | ")
+                );
+                own_failures.push(format!("[visible] UI-AUDIT: {msg}"));
+                ui_audit_failure = Some(msg);
+            }
+            Err(e) => {
+                let msg = format!("UI Smoke Audit error on `GET {ui_route}`: {e}");
+                own_failures.push(format!("[visible] UI-AUDIT: {msg}"));
+                ui_audit_failure = Some(msg);
+            }
+            _ => {}
+        }
+    }
+
     let mut refusal_parts = Vec::new();
     if !guard_regressions.is_empty() {
         refusal_parts.push(format!(
@@ -665,6 +775,9 @@ pub fn verify_milestone(
                 "HTTP hostile probe failed: {d} hostile call(s) crashed, hung, or returned HTTP 5xx"
             ));
         }
+    }
+    if let Some(ui_err) = ui_audit_failure {
+        refusal_parts.push(ui_err);
     }
 
     let accepted = refusal_parts.is_empty();
@@ -785,9 +898,21 @@ You are a senior software architect decomposing a complex software specification
 independently testable milestones (`M1`, `M2`, ...).
 Each milestone MUST deliver a working end-to-end vertical slice (data persistence + API/CLI + tests) \
 whose contract can be permanently locked as a regression guard for all later milestones.
+
+CRITICAL QUALITY RULES:
+1. DOMAIN FIDELITY: Preserve ALL iconic mechanics, game modes, domain workflows, and language of the user's request. \
+   Never reduce a rich interactive app (e.g., TV quiz Slagalica with its iconic rounds: Slagalica letters, Moj broj, \
+   Skocko, Spojnice, Ko zna zna, Asocijacije; or Kanban / CRM / Spreadsheet / Game) into a bare generic CRUD stub.
+2. AUTOMATIC STARTER SEED DATA: Explicitly require in `architecture_md` and the core data milestone that the database \
+   auto-seeds realistic, rich starter content on startup whenever tables are empty (questions, puzzles, game rounds, \
+   sample records — in the user's language) so opening the Live App works immediately with zero empty screens.
+3. COMPLETE PLAYABLE INTERACTIVE UI: When the app is a web application, dedicate a clear frontend milestone (and wire \
+   real screens in `architecture_md`) specifying concrete playable controls (buttons, inputs, game boards, timers, \
+   scoreboards, forms, tabs) connected to the real backend APIs — NEVER a hollow `<div id=\"app\"></div>` placeholder.
+
 Return ONLY a single JSON object (no surrounding markdown prose, and do NOT put triple-backtick code fences inside the `architecture_md` string):
 {
-  \"architecture_md\": \"Markdown document with stack, file layout, database schema, routes, and invariants\",
+  \"architecture_md\": \"Markdown document with stack, file layout, database schema, auto-seeded starter data, exact API routes, interactive UI screens, and invariants\",
   \"milestones\": [
     { \"id\": \"M1\", \"title\": \"...\", \"goal\": \"...\", \"depends_on\": [] },
     { \"id\": \"M2\", \"title\": \"...\", \"goal\": \"...\", \"depends_on\": [\"M1\"] }

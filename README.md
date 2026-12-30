@@ -8,7 +8,7 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-10b981.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Built%20with-Pure%20Rust-10b981.svg)](Cargo.toml)
-[![Version](https://img.shields.io/badge/Release-v2.0.1-10b981.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Release-v2.0.2-10b981.svg)](CHANGELOG.md)
 [![Local-First](https://img.shields.io/badge/Privacy-Sovereign%20Local--First-0f172a.svg)](SECURITY.md)
 
 <br/>
@@ -32,7 +32,7 @@ Every AI coding demo looks magical on prompt #1 — and collapses on prompt #4:
 
 1. **Sealed Hidden Checks (`takt-uat/2`)** — Every milestone generates both visible checks and **sealed hidden checks** (including server restart persistence tests) that the coding model is structurally prevented from ever reading.
 2. **Cumulative BLAKE3 Regression Guards** — Once Milestone `M1` is accepted, its full visible + hidden contract is sealed with BLAKE3. Every future milestone (`M2..MN`) and every compounded feature must pass **all prior locked guards with zero regressions**.
-3. **Built-in HTTP Hostile Probe Fuzzer** — Before any HTTP brick can lock, TAKT attacks it with malformed JSON, wrong field types, empty payloads, path traversal, and `int64` overflows. Zero crashes and zero `HTTP 5xx` required.
+3. **Built-in HTTP Hostile Probe Fuzzer & Anti-Hollow-UI Browser Gate** — Before any HTTP brick can lock, TAKT attacks it with malformed JSON, wrong field types, empty payloads, path traversal, and `int64` overflows (`0` crashes, `0` HTTP `5xx` required). On UI/frontend milestones, TAKT also boots the live page in headless Chrome/Edge CDP to reject blank heading-only stubs, JS `SyntaxError`/`pageerror`/`console.error`, and unrendered empty containers before locking the guard.
 4. **Autonomous Self-Healing + Scar Memory** — Captures real server `stderr` tracebacks, enforces a monotonic best-attempt snapshot ratchet (bad edits can never erase earlier progress), runs a clean-context Root-Cause Analyst on thrashing, audits unlocked contracts without weakening coverage, and saves cured lessons in `.takt/project/scars.json`.
 5. **Inline `@` Skills & Live MCP Connectors** — Attach domain skills (`SKILL.md` compatible) and live **MCP JSON-RPC 2.0 (stdio / HTTP)**, **REST / OpenAPI**, or **local CLI** tools on-demand (`Auto` / `Always` / `Off` or inline `@mention`). The model calls tools live mid-plan or mid-build with zero latency overhead when not needed.
 6. **Verifiable Proof Receipts & 1-Click Docker Export** — Every shipped app produces a shareable cryptographic SVG certificate (`TAKT_PROOF.svg`), Markdown verification table, and standalone `Dockerfile` + start scripts.

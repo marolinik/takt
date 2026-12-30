@@ -397,9 +397,11 @@ pub fn builtin_skills() -> Vec<SkillDef> {
         SkillDef {
             id: "frontend-polished-ui".to_string(),
             name: "Polished Interactive Web UI".to_string(),
-            description: "Crisp dark-mode responsive HTML/CSS/JS dashboard with zero broken CDN links, XSS escaping, and keyboard UX.".to_string(),
+            description: "Complete playable dark-mode interactive HTML/CSS/JS UI with auto-seeded starter data, zero hollow stubs, XSS escaping, and live API wiring.".to_string(),
             triggers: vec![
-                "ui", "frontend", "dashboard", "html", "web", "kanban", "linear", "crm", "tracker", "board",
+                "ui", "frontend", "dashboard", "html", "web", "kanban", "linear", "crm", "tracker",
+                "board", "quiz", "kviz", "slagalica", "game", "igra", "app", "aplikacija",
+                "interactive", "interaktivna", "spa", "page",
             ]
             .into_iter()
             .map(String::from)
@@ -407,10 +409,10 @@ pub fn builtin_skills() -> Vec<SkillDef> {
             mode: CapabilityMode::Auto,
             scope: SkillScope::Builtin,
             instructions: "\
-- Serve a self-contained HTML+CSS+JS interface at `GET /` with zero external CDN script/font dependencies so it loads instantly offline and inside embedded previews.
-- Use a dark graphite palette (`#0c0d10` canvas, `#13151a` surfaces, `#262933` borders, crisp emerald `#10b981` primary CTA) with clean spacing, empty states, and instant live refresh after create/update/delete.
-- Escape all user-supplied strings before inserting into HTML (`escapeHtml`) to prevent XSS.
-- Keep all interactive forms wired directly to the live `/api/*` endpoints with clear inline error feedback."
+- NEVER ship a hollow placeholder shell (e.g., empty `<div id=\"quiz\"></div>` or heading-only page). Every single game mode, view, form, and workflow described in the spec MUST be rendered, visible, and playable on `GET /`.
+- Serve a self-contained HTML+CSS+JS interface at `GET /` with inline `<style>` and inline `<script>` (zero external CDN dependencies and zero broken `/static/*` links) so it loads instantly offline and inside embedded previews.
+- Auto-seed rich, realistic starter content on server startup whenever the DB is empty (questions, puzzles, boards, sample records in the user's language) so opening the Live App is immediately alive and playable with zero manual setup.
+- Use a polished dark graphite palette (`#0c0d10` canvas, `#13151a` surfaces, `#262933` borders, crisp emerald `#10b981` primary CTA), clean responsive grid/cards, clear interactive buttons/inputs/scoreboards/timers, XSS escaping (`escapeHtml`), and live `fetch(...)` updates with zero JS console errors."
                 .to_string(),
             source_path: None,
         },

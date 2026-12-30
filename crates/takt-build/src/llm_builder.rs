@@ -461,6 +461,7 @@ RULES:
 - For array length checks on a top-level array response, use `\"$\": { \"min_len\": 1 }` (or `\"$.length\": { \"min_len\": 1 }`).
 - `http.path` MUST start with `/`.
 - Align routes, HTTP methods, status codes, and field names strictly with ARCHITECTURE.md.
+- NEVER write trivial UI checks like `body: {\"contains\": [\"html\"]}` alone! For any UI/frontend milestone, verify `<script` and `fetch(` plus the main app/domain name on `GET /` (avoid brittle literal HTML tag checks like `<button` when JS renders controls dynamically — TAKT's built-in Headless Browser UI Smoke Audit automatically verifies >= 3 visible interactive DOM controls and zero JS errors in Chrome!) AND verify auto-seeded starter data works on a fresh boot.
 - Do NOT include comments or extra wrapper text.";
 
 fn extract_json_lenient(raw: &str) -> Result<serde_json::Value> {
@@ -1093,7 +1094,11 @@ HARD RULES:
    - Enable SQLite foreign keys (`PRAGMA foreign_keys = ON`) on every connection when using relational tables.
    - Validate EVERY JSON body, missing field, wrong type, empty string, huge integer, and unknown route — return orderly `400`/`401`/`403`/`404`/`422` JSON, NEVER crash or return HTTP `500`!
 4. Keep code self-contained with zero un-installed third-party packages unless already present in the project.
-5. Output ONLY `=== FILE: ... ===` blocks (no extra chatter outside blocks).";
+5. ZERO HOLLOW UI STUBS & AUTO-SEEDED STARTER DATA:
+   - Whenever building or updating a web UI (`GET /`, `index.html`, templates), you MUST deliver a COMPLETE, rich, immediately playable interactive UI covering EVERY feature/game mode in `ARCHITECTURE.md` — NEVER an empty `<div id=\"quiz\"></div>` or 2-heading placeholder!
+   - Include visible, working interactive controls (buttons, inputs, game boards, timers, score trackers, forms, modals/tabs) with inline CSS and inline `<script>` wired to all live `/api/*` endpoints (or ensure every referenced `/static/*` asset actually exists and returns HTTP 200).
+   - Auto-seed rich, realistic starter content into the database on first startup when tables are empty (e.g., real trivia questions, word/number/association puzzles, sample boards/items matching the user's language) so opening the app in Live App is immediately alive and playable.
+6. Output ONLY `=== FILE: ... ===` blocks (no extra chatter outside blocks).";
 
 /// Parses `=== FILE: path === ... === END FILE ===` blocks from an LLM builder response.
 /// Rejects path traversal, absolute paths, and any `.takt/` or `.git/` targets.
@@ -1458,7 +1463,7 @@ pub async fn build_milestone_self_healing(
             &router,
             active_gear,
             &messages,
-            8192,
+            12288,
             temp,
             &resolved_caps,
             project_dir,

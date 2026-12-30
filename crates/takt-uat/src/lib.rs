@@ -17,9 +17,10 @@ pub use probe::{
 };
 pub use v2::{
     FORMAT_V2_ID, HttpRequestV2, HttpResponseRaw, JsonPathMatcher, StatusSpec, StepExpectV2,
-    TargetV2, UatCaseV2, UatDocV2, UatStepV2, detect_format, format_quiet_v2, format_show_v2,
-    json_contains, load_and_validate_v2, resolve_json_path, run_case_v2, run_http_probe,
-    run_selected_v2, validate_v2_value,
+    TargetV2, UatCaseV2, UatDocV2, UatStepV2, UiSmokeAuditReport, detect_format,
+    evaluate_html_structure, format_quiet_v2, format_show_v2, json_contains, load_and_validate_v2,
+    resolve_json_path, run_case_v2, run_http_probe, run_selected_v2, run_ui_smoke_audit,
+    validate_v2_value,
 };
 
 use regex::RegexBuilder;
