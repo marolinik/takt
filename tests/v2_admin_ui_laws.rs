@@ -118,7 +118,7 @@ fn u1_and_u2_studio_fs_git_live_jobs_and_headless_chrome_workbench() {
     assert_eq!(http_req(adm.port, "GET", "/api/projects", None, None).0, 401);
     let (st, html) = http_req(adm.port, "GET", "/", Some(&adm.token), None);
     assert_eq!(st, 200);
-    assert!(html.contains("TAKT Studio v2.2"));
+    assert!(html.contains("TAKT Studio v2.3"));
     assert!(html.contains("/__takt/studio.css"));
     assert!(html.contains("/__takt/studio.js"));
     assert!(html.contains("Workspaces &amp; Apps"));
@@ -184,6 +184,10 @@ fn u1_and_u2_studio_fs_git_live_jobs_and_headless_chrome_workbench() {
     let (st_ver, ver_body) = http_req(adm.port, "GET", "/api/proof/verify", Some(&adm.token), None);
     assert_eq!(st_ver, 200, "{ver_body}");
     assert_eq!(serde_json::from_str::<serde_json::Value>(&ver_body).unwrap()["valid"], true);
+
+    let (st_gr, gr_body) = http_req(adm.port, "GET", "/api/graph/stats", Some(&adm.token), None);
+    assert_eq!(st_gr, 200, "{gr_body}");
+    assert!(gr_body.contains("total_files"));
 
     // 2. Real Folder Browser + File Explorer + Safe File Reader
     let (st, ws_body) = http_req(adm.port, "GET", "/api/workspace", Some(&adm.token), None);

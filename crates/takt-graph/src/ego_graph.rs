@@ -8,13 +8,14 @@ use std::path::Path;
 use std::sync::OnceLock;
 use takt_core::PolicyConfig;
 use takt_sec::SecretAirlock;
-use walkdir::WalkDir;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileNode {
     pub rel_path: String,
     pub language: String,
     pub byte_len: usize,
+    #[serde(default)]
+    pub content_hash: String,
     pub symbols: Vec<SymbolInfo>,
     pub imports: Vec<String>,
 }
@@ -38,28 +39,55 @@ pub struct LoopTrigger {
 #[derive(Debug, Clone)]
 pub struct RepoGraph {
     pub files: HashMap<String, FileNode>,
+    pub forward_deps: HashMap<String, Vec<String>>,
+    pub reverse_deps: HashMap<String, Vec<String>>,
     pub total_raw_bytes: usize,
     pub index_ms: u128,
 }
 
 impl RepoGraph {
-    /// Parses the repository with native tree-sitter in milliseconds, skipping ignored
-    /// build directories and policy-blocked secret paths (`.env`, `*.pem`, `*.key`).
+    /// Constructs a `RepoGraph` from pre-parsed nodes (used by `sync_incremental_graph`)
+    /// and precomputes forward & reverse dependency adjacency lists.
+    pub fn from_nodes(
+        files: HashMap<String, FileNode>,
+        total_raw_bytes: usize,
+        index_ms: u128,
+    ) -> Self {
+        let (forward_deps, reverse_deps) = build_dependency_adjacency(&files);
+        Self {
+            files,
+            forward_deps,
+            reverse_deps,
+            total_raw_bytes,
+            index_ms,
+        }
+    }
+
+    /// Parses the repository with native tree-sitter + SQL schema extractor in milliseconds,
+    /// respecting `.gitignore`, with NO 2,000-file cap, skipping policy-blocked secret paths.
     pub fn build(repo_root: &Path, policy: &PolicyConfig) -> Result<Self> {
         let t0 = std::time::Instant::now();
         let mut files = HashMap::new();
         let mut total_raw_bytes = 0usize;
 
-        for entry in WalkDir::new(repo_root)
-            .max_depth(8)
-            .into_iter()
-            .filter_entry(|e| !should_skip_dir(e.file_name().to_str().unwrap_or(""), e.depth() == 0))
-            .filter_map(|e| e.ok())
-        {
-            if files.len() >= 2000 {
-                break;
-            }
-            if !entry.file_type().is_file() {
+        let walker = ignore::WalkBuilder::new(repo_root)
+            .hidden(false)
+            .git_ignore(true)
+            .git_global(false)
+            .git_exclude(true)
+            .filter_entry(|e| {
+                if e.depth() == 0 {
+                    return true;
+                }
+                if e.file_type().is_some_and(|ft| ft.is_dir()) {
+                    return !should_skip_dir(e.file_name().to_str().unwrap_or(""), false);
+                }
+                true
+            })
+            .build();
+
+        for entry in walker.flatten() {
+            if !entry.file_type().is_some_and(|ft| ft.is_file()) {
                 continue;
             }
             let path = entry.path();
@@ -67,36 +95,81 @@ impl RepoGraph {
             if SecretAirlock::is_blocked_path(rel_path_obj, policy) {
                 continue;
             }
-            let Some(lang) = SupportedLang::from_path(path) else {
+            let lang_opt = SupportedLang::from_path(path);
+            let is_sql = lang_opt.is_none() && is_sql_path(path);
+            if lang_opt.is_none() && !is_sql {
                 continue;
-            };
+            }
             let Ok(content) = std::fs::read_to_string(path) else {
                 continue;
             };
-            if content.len() > 512 * 1024 {
+            if content.len() > 2 * 1024 * 1024 {
                 continue;
             }
             total_raw_bytes += content.len();
             let rel = rel_path_obj.to_string_lossy().replace('\\', "/");
-            let symbols = extract_symbols(path, &content);
-            let imports = extract_import_tokens(&content);
+            let content_hash = blake3::hash(content.as_bytes()).to_hex().to_string();
+            let (language, symbols, imports) = if let Some(lang) = lang_opt {
+                (
+                    lang.label().to_string(),
+                    extract_symbols(path, &content),
+                    extract_import_tokens(&content),
+                )
+            } else {
+                let (syms, refs) = extract_sql_symbols_and_refs(&content);
+                ("sql".to_string(), syms, refs)
+            };
             files.insert(
                 rel.clone(),
                 FileNode {
                     rel_path: rel,
-                    language: lang.label().to_string(),
+                    language,
                     byte_len: content.len(),
+                    content_hash,
                     symbols,
                     imports,
                 },
             );
         }
 
-        Ok(Self {
-            files,
-            total_raw_bytes,
-            index_ms: t0.elapsed().as_millis(),
-        })
+        Ok(Self::from_nodes(files, total_raw_bytes, t0.elapsed().as_millis()))
+    }
+
+    /// Computes the transitive impact cone (forward + reverse dependents up to `max_hops`)
+    /// starting from `seed_files`. Used for fail-fast guard ordering & sound Merkle closures.
+    pub fn impact_cone(&self, seed_files: &[String], max_hops: usize) -> HashSet<String> {
+        let mut visited: HashSet<String> = HashSet::new();
+        let mut frontier: Vec<String> = Vec::new();
+        for s in seed_files {
+            let norm = s.replace('\\', "/");
+            if visited.insert(norm.clone()) {
+                frontier.push(norm);
+            }
+        }
+        for _ in 0..max_hops {
+            if frontier.is_empty() {
+                break;
+            }
+            let mut next = Vec::new();
+            for cur in frontier {
+                if let Some(revs) = self.reverse_deps.get(&cur) {
+                    for r in revs {
+                        if visited.insert(r.clone()) {
+                            next.push(r.clone());
+                        }
+                    }
+                }
+                if let Some(fwds) = self.forward_deps.get(&cur) {
+                    for f in fwds {
+                        if visited.insert(f.clone()) {
+                            next.push(f.clone());
+                        }
+                    }
+                }
+            }
+            frontier = next;
+        }
+        visited
     }
 
     /// Computes Hop-1 / Hop-2 neighbor files ranked by semantic dependency proximity
@@ -170,19 +243,24 @@ impl RepoGraph {
             .get_or_init(|| Regex::new(r"(?i)^(?://|#)\s*@loop\s*:\s*(.+)$").unwrap());
 
         let mut triggers = Vec::new();
-        let mut scanned_files = 0usize;
-        for entry in WalkDir::new(repo_root)
-            .max_depth(8)
-            .into_iter()
-            .filter_entry(|e| !should_skip_dir(e.file_name().to_str().unwrap_or(""), e.depth() == 0))
-            .filter_map(|e| e.ok())
-        {
-            if !entry.file_type().is_file() {
+        let walker = ignore::WalkBuilder::new(repo_root)
+            .hidden(false)
+            .git_ignore(true)
+            .git_global(false)
+            .git_exclude(true)
+            .filter_entry(|e| {
+                if e.depth() == 0 {
+                    return true;
+                }
+                if e.file_type().is_some_and(|ft| ft.is_dir()) {
+                    return !should_skip_dir(e.file_name().to_str().unwrap_or(""), false);
+                }
+                true
+            })
+            .build();
+        for entry in walker.flatten() {
+            if !entry.file_type().is_some_and(|ft| ft.is_file()) {
                 continue;
-            }
-            scanned_files += 1;
-            if scanned_files > 2000 {
-                break;
             }
             let path = entry.path();
             let rel_obj = path.strip_prefix(repo_root).unwrap_or(path);
@@ -195,7 +273,7 @@ impl RepoGraph {
             let Ok(content) = std::fs::read_to_string(path) else {
                 continue;
             };
-            if content.len() > 512 * 1024 {
+            if content.len() > 2 * 1024 * 1024 {
                 continue;
             }
             let rel = rel_obj.to_string_lossy().replace('\\', "/");
@@ -309,30 +387,193 @@ fn find_enclosing_symbol(syms: &[SymbolInfo], line_no: usize) -> Option<String> 
         .map(|s| s.name.clone())
 }
 
-fn should_skip_dir(name: &str, is_root: bool) -> bool {
+pub(crate) fn should_skip_dir(name: &str, is_root: bool) -> bool {
     if is_root {
         return false;
     }
     matches!(
         name,
-        ".git" | ".takt" | "target" | "node_modules" | ".venv" | "venv" | "__pycache__" | "dist" | "build" | ".next"
+        ".git" | ".takt" | "target" | "node_modules" | ".venv" | "venv" | "__pycache__" | "dist" | "build" | ".next" | ".wt"
     )
 }
 
-fn extract_import_tokens(content: &str) -> Vec<String> {
+pub(crate) fn is_sql_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("sql"))
+}
+
+/// Extracts SQL tables, views, indexes, and foreign-key table references for schema-aware impact cones.
+pub(crate) fn extract_sql_symbols_and_refs(content: &str) -> (Vec<SymbolInfo>, Vec<String>) {
+    static DDL_RE: OnceLock<Regex> = OnceLock::new();
+    static REF_RE: OnceLock<Regex> = OnceLock::new();
+    let ddl_re = DDL_RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)\b(?:CREATE|ALTER)\s+(?:TEMP(?:ORARY)?\s+)?(?:VIRTUAL\s+)?(TABLE|VIEW|INDEX|TRIGGER)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:["`]?[a-zA-Z0-9_]+["`]?\.)?["`]?([a-zA-Z_][a-zA-Z0-9_]*)["`]?"#,
+        )
+        .unwrap()
+    });
+    let ref_re = REF_RE.get_or_init(|| {
+        Regex::new(r#"(?i)\bREFERENCES\s+["`]?([a-zA-Z_][a-zA-Z0-9_]*)["`]?"#).unwrap()
+    });
+
+    let mut symbols = Vec::new();
+    let mut refs = Vec::new();
+    for (idx, line) in content.lines().enumerate() {
+        let ln = idx + 1;
+        if let Some(c) = ddl_re.captures(line) {
+            let kind = c[1].to_ascii_lowercase();
+            let name = c[2].to_string();
+            symbols.push(SymbolInfo {
+                name,
+                kind: format!("sql_{kind}"),
+                signature: line.trim().chars().take(120).collect(),
+                start_line: ln,
+                end_line: ln,
+            });
+        }
+        for c in ref_re.captures_iter(line) {
+            refs.push(format!("REFERENCES {}", &c[1]));
+        }
+    }
+    (symbols, refs)
+}
+
+pub(crate) fn extract_import_tokens(content: &str) -> Vec<String> {
     content
         .lines()
-        .take(80)
+        .take(120)
         .filter(|l| {
             let t = l.trim();
             t.starts_with("use ")
                 || t.starts_with("import ")
                 || t.starts_with("from ")
                 || t.starts_with("mod ")
+                || t.starts_with("export ") && t.contains(" from ")
                 || t.contains("require(")
         })
         .map(|l| l.trim().to_string())
         .collect()
+}
+
+/// Builds fast O(V + E) forward & reverse file-level dependency adjacency lists using stem
+/// lookup tables (handles 5,000+ files in a few milliseconds without quadratic blowup).
+fn build_dependency_adjacency(
+    files: &HashMap<String, FileNode>,
+) -> (HashMap<String, Vec<String>>, HashMap<String, Vec<String>>) {
+    let mut stem_to_files: HashMap<String, Vec<String>> = HashMap::new();
+    for rel in files.keys() {
+        let p = Path::new(rel);
+        let stem = if p.file_name().and_then(|s| s.to_str()) == Some("mod.rs")
+            || p.file_name().and_then(|s| s.to_str()) == Some("__init__.py")
+            || p.file_name().and_then(|s| s.to_str()) == Some("index.ts")
+            || p.file_name().and_then(|s| s.to_str()) == Some("index.js")
+        {
+            p.parent()
+                .and_then(|pp| pp.file_name())
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+        } else {
+            p.file_stem().and_then(|s| s.to_str()).unwrap_or("")
+        };
+        if stem.len() >= 2 {
+            stem_to_files
+                .entry(stem.to_ascii_lowercase())
+                .or_default()
+                .push(rel.clone());
+        }
+    }
+
+    let mut forward: HashMap<String, Vec<String>> = HashMap::new();
+    let mut reverse: HashMap<String, Vec<String>> = HashMap::new();
+
+    for (rel, node) in files {
+        let mut targets: HashSet<String> = HashSet::new();
+        let node_dir = Path::new(rel).parent().unwrap_or_else(|| Path::new(""));
+
+        for imp in &node.imports {
+            // 1. Resolve explicit relative imports (`./foo`, `../core/auth`) first with exact path precision!
+            if let Some(quoted) = extract_quoted_module(imp)
+                && (quoted.starts_with("./") || quoted.starts_with("../"))
+            {
+                let norm = normalize_rel_import(node_dir, quoted);
+                for ext in ["", ".ts", ".tsx", ".js", ".mjs", ".py", ".rs", "/index.ts", "/index.js", "/mod.rs"] {
+                    let cand = format!("{norm}{ext}");
+                    if files.contains_key(&cand) && &cand != rel {
+                        targets.insert(cand);
+                    }
+                }
+                continue;
+            }
+            // 2. Fallback token matching against unique/small stem buckets (avoid generic names like `utils` exploding)
+            for tok in imp
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .filter(|t| t.len() >= 3)
+            {
+                let low = tok.to_ascii_lowercase();
+                if matches!(
+                    low.as_str(),
+                    "use" | "std" | "crate" | "super" | "self" | "import" | "from" | "export" | "require" | "pub" | "mod" | "default" | "async" | "const" | "let" | "type"
+                ) {
+                    continue;
+                }
+                if let Some(cands) = stem_to_files.get(&low)
+                    && cands.len() <= 8
+                {
+                    for c in cands {
+                        if c != rel {
+                            targets.insert(c.clone());
+                        }
+                    }
+                }
+            }
+        }
+
+        if !targets.is_empty() {
+            let mut list: Vec<String> = targets.into_iter().collect();
+            list.sort();
+            for tgt in &list {
+                reverse.entry(tgt.clone()).or_default().push(rel.clone());
+            }
+            forward.insert(rel.clone(), list);
+        }
+    }
+    for v in reverse.values_mut() {
+        v.sort();
+        v.dedup();
+    }
+    (forward, reverse)
+}
+
+fn extract_quoted_module(imp: &str) -> Option<&str> {
+    for quote in ['\'', '"'] {
+        if let Some(start) = imp.find(quote)
+            && let Some(end) = imp[start + 1..].find(quote)
+        {
+            return Some(&imp[start + 1..start + 1 + end]);
+        }
+    }
+    None
+}
+
+fn normalize_rel_import(base_dir: &Path, spec: &str) -> String {
+    let mut parts: Vec<String> = base_dir
+        .to_string_lossy()
+        .replace('\\', "/")
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .map(str::to_string)
+        .collect();
+    for seg in spec.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other.to_string()),
+        }
+    }
+    parts.join("/")
 }
 
 #[cfg(test)]

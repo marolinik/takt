@@ -926,6 +926,7 @@ impl ManagedServer {
         cmd.env("PORT", self.port.to_string());
         cmd.env("TAKT_WORKDIR", &self.workdir);
         cmd.env("NO_COLOR", "1");
+        cmd.env("PYTHONDONTWRITEBYTECODE", "1");
         cmd.env("RUST_BACKTRACE", "0");
         for (k, v) in &self.target.env {
             cmd.env(k, self.subst(v));
@@ -1217,6 +1218,7 @@ fn run_command_step(
     command.env("TAKT_WORKDIR", workdir);
     command.env("TAKT_PROJECT_DIR", project_dir);
     command.env("NO_COLOR", "1");
+    command.env("PYTHONDONTWRITEBYTECODE", "1");
     for (k, v) in extra_env {
         command.env(k, subst(v));
     }

@@ -4,7 +4,9 @@ pub mod agent_chat;
 pub mod asked;
 pub mod backend;
 pub mod capabilities;
+pub mod checkpoint;
 pub mod design_kits;
+pub mod guard_engine;
 pub mod llm_builder;
 pub mod model;
 pub mod project;
@@ -18,7 +20,13 @@ pub use agent_chat::{
     AgentChatReply, AgentChatRequest, ChatIntent, InspectedElementContext, classify_chat_intent,
     run_agent_chat_turn,
 };
+pub use checkpoint::{BlobCheckpoint, capture_blob_checkpoint, restore_blob_checkpoint};
 pub use design_kits::DesignKit;
+pub use guard_engine::{
+    CachedGuardEntry, GuardCacheFile, GuardRunOptions, ParallelGuardRunReport,
+    compute_global_invalidation_digest, compute_guard_dependency_closure, compute_guard_merkle_key,
+    is_global_invalidation_file, run_locked_guards_smart,
+};
 pub use proof::{
     PROOF_RECEIPT_FILENAME, PROOF_RECEIPT_FORMAT, PROOF_SIGNING_KEY_SLOT, ProofPayload,
     ProofVerificationResult, SignedGuardEntry, SignedProofReceipt, compute_source_tree_hash,

@@ -8,6 +8,7 @@ license.workspace = true
 anyhow.workspace = true
 blake3.workspace = true
 chrono.workspace = true
+ignore.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 rusqlite.workspace = true
@@ -21,6 +22,7 @@ walkdir.workspace = true
 
 takt-core.workspace = true
 takt-engine.workspace = true
+takt-graph.workspace = true
 takt-memory.workspace = true
 takt-router.workspace = true
 takt-sandbox.workspace = true

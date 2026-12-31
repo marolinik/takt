@@ -288,13 +288,37 @@ where
         memory_context = takt_memory::SovereignMemoryHub::format_recall_prompt(&hits);
     }
 
-    // Build focused prompt with recent chat history + workspace files + active Design Kit + .mind recall
+    // Build focused prompt with recent chat history + AST symbol capsule (for large repos) + Design Kit + .mind recall
     let recent_turns = db.list_turns(project_id, 10).unwrap_or_default();
-    let originals = collect_project_source_files(project_dir, 36_000);
-    let mut files_summary = String::new();
-    for (rel, body) in &originals {
-        files_summary.push_str(&format!("\n--- FILE: {rel} ---\n{body}\n"));
-    }
+    let policy = takt_core::PolicyConfig::load_or_default(project_dir).unwrap_or_default();
+    let (originals, files_summary) = if let Ok(sync) =
+        takt_graph::sync_incremental_graph(project_dir, &policy)
+        && (sync.stats.total_files > 12 || sync.stats.total_raw_bytes > 32_000)
+    {
+        let mut focus = msg_text.to_string();
+        if let Some(ref el) = req.inspected_element {
+            focus.push(' ');
+            focus.push_str(&el.selector);
+            focus.push(' ');
+            focus.push_str(&el.text);
+        }
+        let (capsule, focused_paths) =
+            takt_graph::build_repo_symbol_capsule(&sync.graph, project_dir, &focus, &[], 36_000);
+        let mut orig_map = HashMap::new();
+        for rel in focused_paths {
+            if let Ok(text) = std::fs::read_to_string(project_dir.join(&rel)) {
+                orig_map.insert(rel, text);
+            }
+        }
+        (orig_map, capsule)
+    } else {
+        let orig_map = collect_project_source_files(project_dir, 36_000);
+        let mut summary = String::new();
+        for (rel, body) in &orig_map {
+            summary.push_str(&format!("\n--- FILE: {rel} ---\n{body}\n"));
+        }
+        (orig_map, summary)
+    };
 
     let mut sys = match intent {
         ChatIntent::SurgicalEdit => format!(

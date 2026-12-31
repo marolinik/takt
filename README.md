@@ -8,7 +8,7 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-10b981.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Built%20with-Pure%20Rust-10b981.svg)](Cargo.toml)
-[![Version](https://img.shields.io/badge/Release-v2.2.0-10b981.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Release-v2.3.0-10b981.svg)](CHANGELOG.md)
 [![Local-First](https://img.shields.io/badge/Privacy-Sovereign%20Local--First-0f172a.svg)](SECURITY.md)
 
 <br/>
@@ -53,6 +53,7 @@ Every AI coding demo looks magical on prompt #1 — and collapses on prompt #4:
 7. **Cryptographically Signed Proof Receipts (`takt verify` / `takt prove`) & 1-Click Docker Export** — Every shipped app seals a `TAKT_PROOF.json` (`takt-proof/2`) receipt binding source tree hash, `project.json`, and every locked guard BLAKE3 digest with `blake3::keyed_hash` using a signing key stored strictly outside the repo in your **OS Credential Store** — immediately rejecting dual-mutation forgery — alongside `TAKT_PROOF.svg`, Markdown proof tables, and standalone `Dockerfile` + start scripts.
 8. **Native Pure-Rust Sovereign `.mind` Memory (`takt-memory`, `takt memory`)** — 100% self-contained GluoMem-architecture engine embedded directly inside `takt` (`.takt/memory.mind` + `~/.takt/personal.mind`, single-writer SQLite WAL actor, I/P/B frames + GOP compaction lineage, bitemporal Knowledge Graph with `as_of()` gap precision, hybrid FTS5 BM25 + exact pure-Rust vector KNN RRF at `< 150 ms` p95 on 100k frames). Enforces `SecretAirlock` redaction before commit, prompt-injection quarantine on untrusted content, strict `Private` / `LocalOnly` egress ceilings, and opt-in cross-workspace **Trust Groups** — manageable live from Studio's **Memory Drawer**.
 9. **Hardware Advisor, Managed Kvark Cocoon Sidecar (`takt-cocoon-mgr`, `takt cocoon`) & Full Git/Worktrees** — Probes your GPU VRAM/RAM/OS via `takt doctor --json` to rank fitting quantized models (`Kvark-Sparkle-2.1`, `Qwen4-35B-A3B`, `Gemma-4-31B`, `DeepSeek-V4.1-Flash`, `Qwen2.5-Coder-7B`, CPU-resident `Laya System-1`), offers 1-click **SHA-256 verified** install & supervised launch of Apache-2.0 **`kvark-cocoon v0.9.0`** auto-bound to `gear1_local` (with automatic `Ollama`/`llama.cpp` fallback), and adds full branch switching, isolated `.wt/` worktrees, commits, confirmed non-force pushes, and Verified PR creation right inside Studio's `Ctrl+O` popover.
+10. **Enterprise 100k-LOC Incremental AST+SQL Graph & Sound Parallel Guard Engine (`takt-graph`, `takt-build`, `takt graph`)** — Zero 2,000-file cap; `.takt/graph_index.db` incrementally re-parses only changed Rust/TS/JS/Python/Go/SQL files, builds surgical reverse-dependency symbol capsules for `repo` monorepos, prioritizes impacted guards first for fail-fast feedback, runs bounded parallel guard workers under `SupervisedProcess`, caches unchanged isolated guards under a sound coarse-grain Merkle digest with automatic global invalidation on SQL/config/middleware/lockfile edits, enforces a mandatory full sweep before sealing `Accepted`, and protects edits with `.gitignore`-aware content-addressed blob + SQLite `VACUUM INTO` checkpoints (zero NTFS hard links).
 
 ---
 
@@ -170,11 +171,22 @@ Everything in TAKT Studio is also scriptable from the terminal:
 # Launch TAKT Studio desktop workbench (alias: `takt admin`)
 takt studio
 
-# Multi-milestone verified project workflow
+# Roast & heal any existing vibe-coded repo (zero config)
+takt roast . --heal --card TAKT_ROAST.svg
+
+# Multi-milestone verified project workflow (or attach to existing monorepo with --stack repo)
 takt project init my-app --stack python-fastapi --goal "B2B CRM with SQLite and dashboard"
 takt project plan
 takt project build --all
 takt project status
+
+# Signed proof receipts, native .mind memory, Cocoon local GPU advisor & 100k-LOC AST+SQL graph
+takt prove
+takt verify
+takt memory status
+takt cocoon doctor
+takt graph stats
+takt graph impact shared/tax_rate.py
 
 # Closed-loop verified editing on any existing repository (shadow workspace + double-pass)
 takt loop --file src/lib.rs --goal "Fix edge cases" --oracle "cargo test" --guard "cargo test" --apply
@@ -207,13 +219,15 @@ See [SECURITY.md](SECURITY.md) for the complete zero-trust threat model.
 
 ## Workspace Architecture
 
-TAKT is organized as a modular 16-crate pure-Rust workspace:
+TAKT is organized as a modular 18-crate pure-Rust workspace (`19` Cargo members including root CLI):
 
-- `takt-admin` — Embedded zero-CDN Studio UI (`page.html`), desktop launcher, live job streamer, Proof Card SVG generator, local Flow Telemetry, and standalone Docker exporter
-- `takt-build` — Multi-milestone orchestrator, self-healing builder loop, snapshot ratchet, Root-Cause Analyst, QA Contract Audit, Scar Memory, and Inline Skills + MCP/HTTP/CLI Capabilities engine
+- `takt-admin` — Embedded zero-CDN Stitch Studio UI (`/__takt/*`), desktop launcher, multiplexed `/api/events` SSE streamer, isolated Click-to-Edit preview proxy, Memory Drawer, Cocoon Advisor modal, Git/Worktree popover, Proof Card SVG generator, and standalone Docker exporter
+- `takt-build` — Multi-milestone orchestrator, conversational surgical-edit agent, Roast & Heal engine, sound coarse-grain Merkle parallel guard runner, safe content-addressed blob + SQLite `VACUUM INTO` checkpoints, signed `takt-proof/2` receipts, and Inline Skills + hash-pinned MCP/HTTP/CLI Capabilities
+- `takt-memory` — Self-contained pure-Rust GluoMem `.mind` engine over SQLite WAL (I/P/B frames, bitemporal Knowledge Graph, hybrid FTS5 + exact vector KNN RRF, SecretAirlock redaction, taint quarantine, Trust Groups, and SQL-enforced egress ceilings)
+- `takt-cocoon-mgr` — Local GPU/RAM hardware advisor and SHA-256 verified Apache-2.0 `kvark-cocoon` sidecar lifecycle manager
 - `takt-uat` — `takt-uat/2` visible + sealed acceptance contract runner, managed HTTP server lifecycle with `stderr` capture, HTTP Hostile Probe fuzzer, and pure-Rust CDP headless browser verifier
-- `takt-engine` / `takt-oracle` / `takt-sandbox` — Shadow-workspace closed-loop repair engine with Win32 Job Objects / Linux `bwrap` / macOS Seatbelt
-- `takt-router` / `takt-sec` / `takt-scars` / `takt-graph` — Cognitive Gearbox model router, Egress Secret Airlock & BLAKE3 audit chain, SQLite FTS5 scar memory, and native 6-language `tree-sitter` AST indexer
+- `takt-engine` / `takt-oracle` / `takt-sandbox` — Shadow-workspace closed-loop repair engine with shared cross-OS `ProcessSupervisor` (Win32 Job Objects / Unix `killpg` / env-secret scrubbing)
+- `takt-router` / `takt-sec` / `takt-scars` / `takt-graph` — Cognitive Gearbox SSE router (OpenAI-compat, Anthropic, Gemini), Pre-DNS Sovereign + SSRF Airlock & OS Keystore, SQLite FTS5 scar memory, and unlimited incremental 6-language + SQL `tree-sitter` AST graph indexer
 
 ---
 

@@ -404,6 +404,13 @@ fn default_target_hint(stack: StackProfile) -> String {
             "Use target.kind = \"command\" with cmd = [\"cargo\", \"test\"] or direct binary invocation."
                 .to_string()
         }
+        StackProfile::Repo => {
+            "This is an existing multi-service or monorepo codebase. Preserve the repository's existing layout, \
+             build scripts, migrations, and package manifests. Use target.kind = \"http\" (against the service's \
+             real start command) or target.kind = \"command\" (against existing test/verification commands) and \
+             make strictly surgical edits guided by the Repo AST Graph Capsule."
+                .to_string()
+        }
         StackProfile::Custom => format!(
             "Prefer target.kind = \"http\" with start_cmd = [\"{py}\", \"app.py\", \"${{PORT}}\"], \
              health_path = \"/health\", env = {{ \"DB_PATH\": \"${{WORKDIR}}/app.sqlite\" }} using zero external packages."
@@ -1352,8 +1359,9 @@ pub async fn build_milestone_self_healing(
     let mut all_written: Vec<String> = Vec::new();
     let mut last_ver: Option<MilestoneVerificationReport> = None;
 
-    // Ratchet & anti-thrash state
-    let mut best_snapshot = capture_source_snapshot(project_dir);
+    // Safe content-addressed blob checkpoint ratchet (ZERO NTFS hard links, >512KB files & SQLite VACUUM INTO!)
+    let mut best_checkpoint =
+        crate::checkpoint::capture_blob_checkpoint(project_dir, &format!("{milestone_id}-init"))?;
     let mut best_fitness: Option<(usize, usize, usize, usize, usize, isize)> = None;
     let mut last_err_sig: Option<String> = None;
     let mut same_err_streak: usize = 0;
@@ -1406,7 +1414,24 @@ pub async fn build_milestone_self_healing(
             _ => 0.5,
         };
 
-        let snapshot_text = collect_workspace_snapshot(project_dir, 48_000);
+        let snapshot_text = {
+            let policy = takt_core::PolicyConfig::load_or_default(project_dir).unwrap_or_default();
+            if let Ok(sync) = takt_graph::sync_incremental_graph(project_dir, &policy)
+                && (sync.stats.total_files > 12 || sync.stats.total_raw_bytes > 32_000)
+            {
+                let focus = format!("{} {} {}", milestone.title, milestone.goal, rec.goal);
+                let (capsule, _) = takt_graph::build_repo_symbol_capsule(
+                    &sync.graph,
+                    project_dir,
+                    &focus,
+                    &[],
+                    48_000,
+                );
+                capsule
+            } else {
+                collect_workspace_snapshot(project_dir, 48_000)
+            }
+        };
         let scars_text = format_project_scars_section(project_dir);
         let prior_locked_vis = format_prior_locked_visible_contracts(project_dir, &rec, milestone_id);
         on_log(LiveLogEvent::new(
@@ -1609,14 +1634,24 @@ pub async fn build_milestone_self_healing(
         match best_fitness {
             None => {
                 best_fitness = Some(fit);
-                best_snapshot = capture_source_snapshot(project_dir);
+                if let Ok(chk) = crate::checkpoint::capture_blob_checkpoint(
+                    project_dir,
+                    &format!("{milestone_id}-a{attempt}"),
+                ) {
+                    best_checkpoint = chk;
+                }
             }
             Some(prev_best) if fit >= prev_best => {
                 best_fitness = Some(fit);
-                best_snapshot = capture_source_snapshot(project_dir);
+                if let Ok(chk) = crate::checkpoint::capture_blob_checkpoint(
+                    project_dir,
+                    &format!("{milestone_id}-a{attempt}"),
+                ) {
+                    best_checkpoint = chk;
+                }
             }
             Some(_) => {
-                let _ = restore_source_snapshot(project_dir, &best_snapshot);
+                let _ = crate::checkpoint::restore_blob_checkpoint(project_dir, &best_checkpoint);
                 on_log(LiveLogEvent::new(
                     "ratchet",
                     format!(
@@ -1838,7 +1873,7 @@ pub async fn build_milestone_self_healing(
             .as_ref()
             .is_some_and(|v| verification_fitness(v) < best)
     {
-        let _ = restore_source_snapshot(project_dir, &best_snapshot);
+        let _ = crate::checkpoint::restore_blob_checkpoint(project_dir, &best_checkpoint);
     }
 
     on_log(LiveLogEvent::new(

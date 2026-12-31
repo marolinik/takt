@@ -639,6 +639,42 @@ pub(crate) async fn handle_post_git_pr(
     }
 }
 
+// ---------------------------------------------------------------------------
+// 5. Incremental Enterprise 100k-LOC AST + SQL Graph Stats (`/api/graph/stats`)
+// ---------------------------------------------------------------------------
+
+pub(crate) async fn handle_get_graph_stats(
+    stream: &mut TcpStream,
+    state: &Arc<AdminState>,
+    query: &str,
+) -> Result<()> {
+    let pid_opt = parse_query_param(query, "project");
+    let (dir, pid, pname) = resolve_target_dir_and_id(state, pid_opt.as_deref());
+    let res = tokio::task::spawn_blocking(move || -> Result<Value> {
+        let pol = takt_core::PolicyConfig::load_or_default(&dir).unwrap_or_default();
+        let sync = takt_graph::sync_incremental_graph(&dir, &pol)?;
+        let sql_files = sync
+            .graph
+            .files
+            .values()
+            .filter(|f| f.language == "sql")
+            .count();
+        let reverse_edges: usize = sync.graph.reverse_deps.values().map(Vec::len).sum();
+        Ok(json!({
+            "project_id": pid,
+            "project_name": pname,
+            "stats": sync.stats,
+            "sql_files": sql_files,
+            "reverse_dep_edges": reverse_edges,
+        }))
+    })
+    .await?;
+    match res {
+        Ok(v) => write_json(stream, 200, "OK", &v).await,
+        Err(e) => write_json(stream, 500, "Internal Server Error", &json!({"error": e.to_string()})).await,
+    }
+}
+
 // Keep unused imports clean if needed
 #[allow(dead_code)]
 fn _seal_and_verify_linked() {

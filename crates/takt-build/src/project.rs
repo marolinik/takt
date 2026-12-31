@@ -29,6 +29,7 @@ pub enum StackProfile {
     NodeTsSqlite,
     PythonFastapi,
     RustCli,
+    Repo,
     Custom,
 }
 
@@ -39,6 +40,7 @@ impl StackProfile {
             Self::NodeTsSqlite => "node-ts-sqlite",
             Self::PythonFastapi => "python-fastapi",
             Self::RustCli => "rust-cli",
+            Self::Repo => "repo",
             Self::Custom => "custom",
         }
     }
@@ -49,9 +51,10 @@ impl StackProfile {
             "node-ts-sqlite" | "node" | "ts" | "typescript" => Ok(Self::NodeTsSqlite),
             "python-fastapi" | "python" | "fastapi" => Ok(Self::PythonFastapi),
             "rust-cli" | "rust" | "cli" => Ok(Self::RustCli),
+            "repo" | "monorepo" | "enterprise" | "existing" => Ok(Self::Repo),
             "custom" => Ok(Self::Custom),
             other => bail!(
-                "unknown stack profile `{other}` (use rust-axum-sqlite, node-ts-sqlite, python-fastapi, rust-cli, or custom)"
+                "unknown stack profile `{other}` (use rust-axum-sqlite, node-ts-sqlite, python-fastapi, rust-cli, repo, or custom)"
             ),
         }
     }
@@ -62,6 +65,7 @@ impl StackProfile {
             Self::NodeTsSqlite => "Node.js + TypeScript + SQLite + web frontend",
             Self::PythonFastapi => "Python + FastAPI/stdlib HTTP + SQLite + web frontend",
             Self::RustCli => "Pure Rust CLI workspace",
+            Self::Repo => "Existing multi-service or monorepo codebase (React+TS+Postgres, Rust, Python, Go)",
             Self::Custom => "Custom polyglot stack",
         }
     }
@@ -591,64 +595,27 @@ pub fn verify_milestone(
         )
     })?;
 
-    // 3. Run every previously accepted milestone's locked guard (visible + sealed).
-    let mut prior_guards = Vec::new();
+    // 3. Run every previously accepted milestone's locked guard via bounded parallel workers.
+    //    Law 1: `mandatory_full_sweep = true` guarantees ZERO cached skips before sealing `Accepted`!
+    let guard_opts = crate::guard_engine::GuardRunOptions {
+        allow_merkle_cache: false,
+        mandatory_full_sweep: true,
+        max_workers: 4,
+        fail_fast: false,
+        cancel: None,
+    };
+    let guard_run = crate::guard_engine::run_locked_guards_smart(
+        project_dir,
+        &rec.milestones,
+        Some(id),
+        &guard_opts,
+    )?;
+    let prior_guards = guard_run.results;
     let mut guard_regressions = Vec::new();
-    for (idx, prev) in rec.milestones.iter().enumerate() {
-        if idx == target_idx || prev.status != MilestoneStatus::Accepted {
-            continue;
+    for g in &prior_guards {
+        if !g.ok {
+            guard_regressions.push(format!("{}: {}", g.milestone_id, g.summary));
         }
-        let guard_rel = milestone_guard_rel_path(&prev.id);
-        let guard_path = project_dir.join(&guard_rel);
-        let guard_doc = load_and_validate_v2(&guard_path, true).map_err(|probs| {
-            anyhow::anyhow!(
-                "locked guard `{}` failed validation:\n{}",
-                prev.id,
-                probs.join("\n")
-            )
-        })?;
-        let rep = run_selected_v2(&guard_doc, project_dir, SetFilter::All, None)
-            .map_err(|e| anyhow::anyhow!("failed running locked guard `{}`: {e}", prev.id))?;
-        let ok = rep.summary.failed == 0;
-        let mut visible_failures = Vec::new();
-        let summary = if ok {
-            format!("{} passed, 0 failed", rep.summary.passed)
-        } else {
-            let failed_ids: Vec<String> = rep
-                .cases
-                .iter()
-                .filter(|c| !c.passed)
-                .map(|c| {
-                    let why = c.reason.as_deref().unwrap_or("failed");
-                    if !c.sealed {
-                        visible_failures.push(format!(
-                            "[{} visible] {}: {}",
-                            prev.id,
-                            c.id,
-                            c.explanation.as_deref().unwrap_or(why)
-                        ));
-                    }
-                    format!("{} ({why})", c.id)
-                })
-                .collect();
-            let msg = format!(
-                "{} passed, {} failed [{}]",
-                rep.summary.passed,
-                rep.summary.failed,
-                failed_ids.join(", ")
-            );
-            guard_regressions.push(format!("{}: {msg}", prev.id));
-            msg
-        };
-        prior_guards.push(GuardCheckResult {
-            milestone_id: prev.id.clone(),
-            guard_path: guard_rel,
-            passed: rep.summary.passed,
-            failed: rep.summary.failed,
-            ok,
-            summary,
-            visible_failures,
-        });
     }
 
     // 4. Run this milestone's own visible + sealed contract.

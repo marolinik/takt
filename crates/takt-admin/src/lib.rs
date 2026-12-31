@@ -801,6 +801,9 @@ async fn handle_conn(mut stream: TcpStream, state: Arc<AdminState>) -> Result<()
         ("POST", "/api/git/pr") => {
             v22_api::handle_post_git_pr(&mut stream, &state, &req.body).await
         }
+        ("GET", "/api/graph/stats") => {
+            v22_api::handle_get_graph_stats(&mut stream, &state, &req.query).await
+        }
         ("GET", "/api/capabilities") => {
             handle_get_capabilities(&mut stream, &state, &req.query).await
         }

@@ -2,6 +2,21 @@
 
 All notable milestones of **TAKT** are documented here.
 
+## [2.3.0] — Enterprise 100k-LOC Incremental Graph, Sound Merkle Cache, Parallel Guard Workers & Safe Blob Checkpoints
+- **Incremental Content-Hash AST + SQL Graph Index (`crates/takt-graph/src/incremental.rs`, `ego_graph.rs`, `takt graph`):**
+  - Completely removed the legacy 2,000-file cap (`RepoGraph::build` and `RepoGraph::scan_triggers` now walk `.gitignore`-aware repositories of arbitrary size).
+  - Added `.takt/graph_index.db` (SQLite WAL, `PRAGMA user_version=1`, `busy_timeout=5000`) caching parsed `tree-sitter` AST symbols (Rust/TS/TSX/JS/Python/Go) + **SQL DDL/migration schemas** (`CREATE TABLE`, `ALTER TABLE`, `CREATE INDEX`, `REFERENCES`) keyed by mtime/size + BLAKE3 hash so editing 1 file re-parses strictly 1 file.
+  - Precomputes $O(V + E)$ forward & reverse file dependency adjacency lists (`impact_cone(changed_files, hops)`) and replaces naive 48 KB linear file dumps in `llm_builder.rs` & `agent_chat.rs` with surgical **Reverse-Dependency AST Symbol Capsules** (`build_repo_symbol_capsule`).
+- **Fail-Fast AST Ordering, Sound Coarse-Grain Merkle Guard Cache & Bounded Parallel Workers (`crates/takt-build/src/guard_engine.rs`, `project.rs`):**
+  - Orders predicted-impacted locked guards FIRST via the AST reverse-dependency cone for sub-5s fail-fast UX.
+  - Sound coarse-grain Merkle cache binds `(guard_blake3, global_invalidation_digest, closure_files_blake3)` with **automatic conservative full invalidation** whenever any manifest, lockfile, `.sql`/migration/schema, middleware, router/routes, `.env`, config, build script, or Dockerfile changes (`0` false skips).
+  - Enforces **Law 1 Mandatory Full Sweep** (`mandatory_full_sweep = true`) bypassing all cache entries before sealing any milestone `Accepted`.
+  - Runs independent locked guards in parallel across a bounded worker pool (`1..=4` workers) with isolated ephemeral ports and `SupervisedProcess` cleanup.
+- **Safe Content-Addressed Blob Checkpoints & `StackProfile::Repo` (`crates/takt-build/src/checkpoint.rs`, `llm_builder.rs`, `project.rs`):**
+  - Replaced the 512 KB RAM `BTreeMap` ratchet snapshot with `.gitignore`-aware content-addressed blob checkpoints (`.takt/blobs/<blake3>`, handles >512 KB files cleanly, **ZERO NTFS hard links**, torn-free SQLite `VACUUM INTO` backups).
+  - Added `StackProfile::Repo` (`repo`) for attaching TAKT milestones & locked guards onto existing multi-service monorepos (React+TS+Postgres, Rust, Python, Go) and exposed `GET /api/graph/stats` + `takt graph stats | impact`.
+- **Windows CI Cold-Browser Resilience (`tests/v2_ux_addiction_bench.rs`):** Raised cold Headless Chrome hydration timeout from `6s` to `15s` so slow CI runners never flake.
+
 ## [2.2.0] — Native Pure-Rust `.mind` Memory, Kvark Cocoon Hardware Advisor, Signed `takt verify`, Native Anthropic/Gemini SSE & Full Git/Worktrees
 - **Native Pure-Rust Sovereign Memory Engine (`crates/takt-memory`, `.takt/memory.mind` + `~/.takt/personal.mind`, `takt memory`):**
   - 100% self-contained pure-Rust GluoMem-architecture engine inside the single `takt` binary (zero Python, zero external server, zero C++/ONNX dependencies).

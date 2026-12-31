@@ -356,6 +356,28 @@ enum Commands {
         #[command(subcommand)]
         action: CocoonCommands,
     },
+    /// Incremental 100k-LOC AST + SQL dependency graph & impact-cone diagnostics
+    Graph {
+        #[command(subcommand)]
+        action: GraphCommands,
+    },
+}
+
+#[derive(Subcommand)]
+enum GraphCommands {
+    /// Incrementally index the repository (no 2,000-file cap) and print AST/SQL graph stats
+    Stats {
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Compute the transitive reverse-dependency impact cone for one or more modified files
+    Impact {
+        files: Vec<String>,
+        #[arg(long, default_value_t = 3)]
+        hops: usize,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -729,6 +751,9 @@ async fn run_cli(cli: Cli) -> Result<i32> {
     if let Some(Commands::Cocoon { action }) = cli.cmd {
         return cmd_cocoon(action).await;
     }
+    if let Some(Commands::Graph { action }) = cli.cmd {
+        return cmd_graph(action);
+    }
 
     let repo_root = std::env::current_dir()?;
     let mut cfg = TaktConfig::load_or_default(&repo_root)?;
@@ -1063,7 +1088,8 @@ async fn run_cli(cli: Cli) -> Result<i32> {
         | Some(Commands::Prove { .. })
         | Some(Commands::Verify { .. })
         | Some(Commands::Memory { .. })
-        | Some(Commands::Cocoon { .. }) => unreachable!(),
+        | Some(Commands::Cocoon { .. })
+        | Some(Commands::Graph { .. }) => unreachable!(),
         Some(Commands::Uat { action }) => Ok(cmd_uat(action)),
         Some(Commands::Build {
             spec,
@@ -2318,6 +2344,52 @@ async fn cmd_cocoon(action: CocoonCommands) -> Result<i32> {
                 "Kvark Cocoon v{} ready at {} (verified SHA-256: {})",
                 res.version, res.binary_path, res.sha256
             );
+            Ok(0)
+        }
+    }
+}
+
+fn cmd_graph(action: GraphCommands) -> Result<i32> {
+    let cwd = std::env::current_dir()?;
+    let pol = PolicyConfig::load_or_default(&cwd).unwrap_or_default();
+    let sync = takt_graph::sync_incremental_graph(&cwd, &pol)?;
+    match action {
+        GraphCommands::Stats { json } => {
+            if json {
+                println!("{}", serde_json::to_string_pretty(&sync.stats)?);
+            } else {
+                println!(
+                    "TAKT Incremental AST+SQL Graph: {} files ({} symbols, {} KB) | reparsed={} cached={} removed={} in {}ms",
+                    sync.stats.total_files,
+                    sync.stats.total_symbols,
+                    sync.stats.total_raw_bytes / 1024,
+                    sync.stats.files_reparsed,
+                    sync.stats.files_cached,
+                    sync.stats.files_removed,
+                    sync.stats.elapsed_ms
+                );
+            }
+            Ok(0)
+        }
+        GraphCommands::Impact { files, hops, json } => {
+            let mut cone: Vec<String> = sync.graph.impact_cone(&files, hops).into_iter().collect();
+            cone.sort();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "seeds": files,
+                        "hops": hops,
+                        "impacted_count": cone.len(),
+                        "impacted_files": cone,
+                    }))?
+                );
+            } else {
+                println!("Impact cone ({} files, {} hop(s)):", cone.len(), hops);
+                for f in &cone {
+                    println!("  - {f}");
+                }
+            }
             Ok(0)
         }
     }
