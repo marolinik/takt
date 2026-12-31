@@ -1,5 +1,5 @@
 PackageIdentifier: marolinik.Takt
-PackageVersion: 2.5.0
+PackageVersion: 3.0.0
 PackageLocale: en-US
 Publisher: TAKT Contributors
 PackageName: TAKT
@@ -20,6 +20,6 @@ Installers:
     NestedInstallerFiles:
       - RelativeFilePath: takt.exe
         PortableCommandAlias: takt
-    InstallerUrl: https://github.com/marolinik/takt/releases/download/v2.5.0/takt-x86_64-pc-windows-msvc.zip
+    InstallerUrl: https://github.com/marolinik/takt/releases/download/v3.0.0/takt-x86_64-pc-windows-msvc.zip
 ManifestType: singleton
 ManifestVersion: 1.6.0

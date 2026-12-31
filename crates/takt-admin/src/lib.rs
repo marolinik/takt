@@ -819,6 +819,20 @@ async fn handle_conn(mut stream: TcpStream, state: Arc<AdminState>) -> Result<()
             v24_api::handle_post_create_goal(&mut stream, &state, &req.body).await
         }
         ("GET", "/api/cua/status") => v24_api::handle_get_cua_status(&mut stream).await,
+        ("POST", "/api/demo/run") => v24_api::handle_post_run_demo(&mut stream).await,
+        ("GET", "/api/escape-board") => {
+            v24_api::handle_get_escape_board(&mut stream, &state).await
+        }
+        ("GET", "/api/packs") => v24_api::handle_get_packs(&mut stream).await,
+        ("POST", "/api/packs/install") => {
+            v24_api::handle_post_install_pack(&mut stream, &state, &req.body).await
+        }
+        ("POST", "/api/memory/export") => {
+            v24_api::handle_post_memory_export(&mut stream, &state, &req.body).await
+        }
+        ("POST", "/api/memory/import") => {
+            v24_api::handle_post_memory_import(&mut stream, &state, &req.body).await
+        }
         ("GET", "/api/capabilities") => {
             handle_get_capabilities(&mut stream, &state, &req.query).await
         }

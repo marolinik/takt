@@ -11,11 +11,16 @@
 //! - `LocalOnly` frames NEVER enter prompts targeting cloud gears (`EgressCeiling::CloudAllowed`).
 
 pub mod embed;
+pub mod portable;
 pub mod safety;
 pub mod store;
 pub mod types;
 
 pub use embed::{DEFAULT_EMBEDDER_FINGERPRINT, EMBED_DIM, embed_text};
+pub use portable::{
+    MIND_ARCHIVE_FORMAT, PortableExportOptions, PortableExportReport, PortableImportReport,
+    export_encrypted_mind_archive, import_encrypted_mind_archive,
+};
 pub use safety::{admit_frame, detect_prompt_injection};
 pub use store::MemoryStore;
 pub use types::{

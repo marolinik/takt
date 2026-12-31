@@ -1,0 +1,54 @@
+name: "TAKT PR Proof Verifier"
+description: "Verify cryptographically signed TAKT_PROOF.json receipts and post a zero-escape BLAKE3 proof badge to pull requests."
+branding:
+  icon: "shield"
+  color: "green"
+
+inputs:
+  takt-version:
+    description: "TAKT release tag to install (defaults to v3.0.0)"
+    required: false
+    default: "v3.0.0"
+  target:
+    description: "Path to project directory or TAKT_PROOF.json"
+    required: false
+    default: "."
+  post-pr-comment:
+    description: "Post the verified Markdown proof receipt as a PR comment (requires pull-requests: write)"
+    required: false
+    default: "true"
+
+outputs:
+  proof-markdown:
+    description: "Rendered Markdown PR proof receipt"
+    value: ${{ steps.verify.outputs.markdown }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install TAKT binary
+      shell: bash
+      run: |
+        curl -fsSL https://raw.githubusercontent.com/marolinik/takt/main/install.sh | sh
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+    - name: Verify TAKT signed proof receipt
+      id: verify
+      shell: bash
+      run: |
+        MD=$(takt verify "${{ inputs.target }}" --pr-comment)
+        echo "$MD"
+        echo "$MD" >> "$GITHUB_STEP_SUMMARY"
+        {
+          echo "markdown<<TAKT_EOF"
+          echo "$MD"
+          echo "TAKT_EOF"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Post PR Proof Comment
+      if: inputs.post-pr-comment == 'true' && github.event_name == 'pull_request'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        gh pr comment "${{ github.event.pull_request.number }}" --body "${{ steps.verify.outputs.markdown }}"

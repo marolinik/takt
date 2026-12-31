@@ -2,6 +2,18 @@
 
 All notable milestones of **TAKT** are documented here.
 
+## [3.0.0] — Sovereign Team Ecosystem, Portable Encrypted `.mind` Archives, Opt-In Guard Packs, GitHub PR Proof Action & 30s Zero-Key Interactive Demo
+- **100% Self-Contained Encrypted Portable `.mind` Archive Export/Import (`crates/takt-memory/src/portable.rs`, `takt memory export|import`, `/api/memory/export|import`):**
+  - Pure-Rust Encrypt-then-MAC (`takt-mind-archive/1`: 64,000-round BLAKE3 KDF + keyed BLAKE3 XOF stream cipher + constant-time BLAKE3 MAC verified fail-closed before decryption) — zero external server, zero external crypto crates, 100% air-gap compatible between your own machines.
+  - Excludes `MemoryScope::Private` by default (`--include-private` opt-in), never exports quarantined/forgotten frames, preserves `EgressCeiling::LocalOnly`, and rejects wrong passphrases or 1-bit ciphertext tampering with zero writes.
+- **Opt-In Universal Scar Exchange Guard Packs (`crates/takt-build/src/scar_packs.rs`, `takt packs list|install|export`, `/api/packs`):**
+  - Zero-source-code, BLAKE3-verified guard & scar packs (`auth-rbac`, `sql-persistence`, `http-rest-hardening`, `frontend-anti-hollow`) installable into `.takt/packs/` and `.takt/memory.mind`, plus anonymized `SecretAirlock`-scrubbed scar export (stripping all host paths & raw source).
+- **Official Reusable GitHub PR Proof Action (`.github/actions/takt-proof/action.yml`, `takt verify --pr-comment`):**
+  - Drop-in GitHub Action running `takt verify --pr-comment` to verify cryptographically signed `TAKT_PROOF.json` receipts and post verifiable PR Proof Markdown tables (`TAKT VERIFIED · 0 ESCAPES · replay with takt verify`).
+- **30-Second Zero-Key First-Launch Interactive Demo & Public Escape Board (`crates/takt-build/src/demo.rs`, `takt demo`, `takt escape-board`, `/api/demo/run`, `/api/escape-board`, Studio Hero `▶ 30s Zero-Key Demo`):**
+  - Live zero-API-key demonstration (*"AI built it. TAKT broke it, healed it, and sealed it."*) that boots a real buggy vibe-coded app, unleashes `⚡ Break It` hostile probes to catch Crimson escapes, heals to `0` escapes, and seals a verified `takt-proof/2` receipt in seconds, alongside a 100% local zero-telemetry **Public Escape Board**.
+- **Final `v3.0.0` Security & Performance Launch Audit:** Verified `0` external CDN URLs in Studio UI, strict DAG isolation (`takt-uat` never imports `takt-decide` or `takt-cua`), interactive Studio API TTFT `< 300 ms`, base release binary `< 16 MiB`, and `0` leaks across all staged public files.
+
 ## [2.5.0] — Feature-Gated Pure-Rust External Desktop Computer Use (`takt-cua`), 500-Prompt Adversarial Suite & Release Signing Prerequisites
 - **Optional Feature-Gated Desktop CUA Plugin (`crates/takt-cua`, `--features cua`, `takt cua doctor|observe|eval`, `GET /api/cua/status`):**
   - Keeps default base `takt` binary lean (`< 16 MiB`) while enabling ultra-fast pure-Rust external desktop automation on opt-in builds (`--features cua`). Strictly separated from TAKT Studio's isolated Click-to-Edit iframe proxy (`preview_proxy.rs`).

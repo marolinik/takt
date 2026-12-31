@@ -8,7 +8,7 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-10b981.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Built%20with-Pure%20Rust-10b981.svg)](Cargo.toml)
-[![Version](https://img.shields.io/badge/Release-v2.5.0-10b981.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Release-v3.0.0-10b981.svg)](CHANGELOG.md)
 [![Local-First](https://img.shields.io/badge/Privacy-Sovereign%20Local--First-0f172a.svg)](SECURITY.md)
 
 <br/>
@@ -56,6 +56,7 @@ Every AI coding demo looks magical on prompt #1 — and collapses on prompt #4:
 10. **Enterprise 100k-LOC Incremental AST+SQL Graph & Sound Parallel Guard Engine (`takt-graph`, `takt-build`, `takt graph`)** — Zero 2,000-file cap; `.takt/graph_index.db` incrementally re-parses only changed Rust/TS/JS/Python/Go/SQL files, builds surgical reverse-dependency symbol capsules for `repo` monorepos, prioritizes impacted guards first for fail-fast feedback, runs bounded parallel guard workers under `SupervisedProcess`, caches unchanged isolated guards under a sound coarse-grain Merkle digest with automatic global invalidation on SQL/config/middleware/lockfile edits, enforces a mandatory full sweep before sealing `Accepted`, and protects edits with `.gitignore`-aware content-addressed blob + SQLite `VACUUM INTO` checkpoints (zero NTFS hard links).
 11. **Integral CPU-Pinned System-1 (`takt-decide` / Laya-Jev) & Transactional 72-Hour `/goal` Engine (`takt-goal`, `takt resume --goal-id`)** — Speaks wire-compatible `/v1/systemone` (CPU-pinned Apache-2.0 Laya with 0 MB GPU VRAM contention or optional hosted Jev under `CloudAllowed`) with upward uncertainty bias, risk floors, prompt-injection passage screening, and a locked offline eval gate (`100%` vs `25%` naive baseline, `0` dangerous down-routes). Pairs with an authoritative SQLite WAL `.takt/goals.db` + BLAKE3 hash-chained journal for crash-recoverable multi-day `/goal` runs with hard token/USD/72h circuit breakers, `Retry-After` outage parking, and **Morning Progress Replay** in Studio & CLI.
 12. **Optional Feature-Gated External Desktop CUA (`takt-cua`, `--features cua`)** — Native OS Accessibility Tree observer (`Windows UIA/Win32`, `macOS AXUIElement`, `Linux AT-SPI2`) on dedicated OS threads with hard `500 ms` watchdogs (`< 15 ms` p99), OS pre-flight (`UIPI`/`TCC`/`Wayland`), bounded Safe Candidate Table (`<= 32` rows), fail-closed out-of-band BLAKE3 human approval for Send/Delete/Pay/Auth/Credentials, **500/500 adversarial safety suite (`0` unauthorized clicks)**, and conditional Windows Authenticode / macOS Developer ID release signing ([docs/SIGNING.md](docs/SIGNING.md)).
+13. **Sovereign Team Ecosystem & Viral Launch (`v3.0.0`)** — Pure-Rust encrypted portable `.mind` archive export/import (`takt memory export|import`, Encrypt-then-MAC BLAKE3, 100% air-gap friendly), **Opt-In Universal Guard Packs** (`auth-rbac`, `sql-persistence`, `http-rest-hardening`, `frontend-anti-hollow` — zero raw source code), official reusable **GitHub PR Proof Action** (`.github/actions/takt-proof/action.yml` + `takt verify --pr-comment`), **Public Escape Board**, and a **30-second zero-API-key first-launch demo** (`takt demo` / Studio `▶ 30s Zero-Key Demo`).
 
 ---
 
@@ -173,6 +174,9 @@ Everything in TAKT Studio is also scriptable from the terminal:
 # Launch TAKT Studio desktop workbench (alias: `takt admin`)
 takt studio
 
+# 30-second zero-API-key live demo ("AI built it. TAKT broke it, healed it, and sealed it.")
+takt demo
+
 # Roast & heal any existing vibe-coded repo (zero config)
 takt roast . --heal --card TAKT_ROAST.svg
 
@@ -182,13 +186,14 @@ takt project plan
 takt project build --all
 takt project status
 
-# Signed proof receipts, native .mind memory, Cocoon local GPU advisor, 100k-LOC graph, System-1 & 72h /goal
+# Signed proofs, GitHub PR comment, portable encrypted .mind memory, Guard Packs, System-1 & 72h /goal
 takt prove
-takt verify
-takt memory status
+takt verify --pr-comment
+takt memory export backup.mind.enc --passphrase "your-passphrase"
+takt packs install auth-rbac
+takt escape-board
 takt cocoon doctor
 takt graph stats
-takt graph impact shared/tax_rate.py
 takt decide eval
 takt goal start "Migrate billing service with zero guard regressions" --max-hours 72 --max-cost 25
 takt resume --goal-id <goal-id>

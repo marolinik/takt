@@ -358,3 +358,161 @@ pub(crate) async fn handle_get_cua_status(stream: &mut TcpStream) -> Result<()> 
         .await
     }
 }
+
+// ---------------------------------------------------------------------------
+// 4. Phase 6 (`v3.0.0`): Zero-Key Demo, Escape Board, Scar Packs & Portable .mind
+// ---------------------------------------------------------------------------
+
+pub(crate) async fn handle_post_run_demo(stream: &mut TcpStream) -> Result<()> {
+    let res = tokio::task::spawn_blocking(takt_build::run_zero_key_interactive_demo).await?;
+    match res {
+        Ok(rep) => write_json(stream, 200, "OK", &json!(rep)).await,
+        Err(e) => {
+            write_json(
+                stream,
+                500,
+                "Internal Server Error",
+                &json!({"error": e.to_string()}),
+            )
+            .await
+        }
+    }
+}
+
+pub(crate) async fn handle_get_escape_board(
+    stream: &mut TcpStream,
+    state: &Arc<AdminState>,
+) -> Result<()> {
+    let dir = state.current_workspace();
+    let board = tokio::task::spawn_blocking(move || takt_build::build_escape_board(&dir)).await?;
+    write_json(stream, 200, "OK", &json!(board)).await
+}
+
+pub(crate) async fn handle_get_packs(stream: &mut TcpStream) -> Result<()> {
+    let packs = takt_build::list_builtin_scar_packs();
+    write_json(stream, 200, "OK", &json!({ "packs": packs })).await
+}
+
+#[derive(Deserialize)]
+struct InstallPackBody {
+    #[serde(default)]
+    project_id: Option<String>,
+    pack_id: String,
+    #[serde(default)]
+    trust_group: Option<String>,
+}
+
+pub(crate) async fn handle_post_install_pack(
+    stream: &mut TcpStream,
+    state: &Arc<AdminState>,
+    body: &str,
+) -> Result<()> {
+    let parsed: InstallPackBody = match serde_json::from_str(body) {
+        Ok(b) => b,
+        Err(e) => {
+            return write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await;
+        }
+    };
+    let (dir, _, _) = resolve_target_dir_and_id(state, parsed.project_id.as_deref());
+    let res = tokio::task::spawn_blocking(move || {
+        takt_build::install_scar_pack(&dir, &parsed.pack_id, parsed.trust_group.as_deref())
+    })
+    .await?;
+    match res {
+        Ok(rep) => write_json(stream, 200, "OK", &json!(rep)).await,
+        Err(e) => write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await,
+    }
+}
+
+#[derive(Deserialize)]
+struct MindExportBody {
+    #[serde(default)]
+    project_id: Option<String>,
+    passphrase: String,
+    #[serde(default)]
+    include_private: bool,
+    #[serde(default)]
+    trust_group: Option<String>,
+    #[serde(default)]
+    filename: Option<String>,
+}
+
+pub(crate) async fn handle_post_memory_export(
+    stream: &mut TcpStream,
+    state: &Arc<AdminState>,
+    body: &str,
+) -> Result<()> {
+    let parsed: MindExportBody = match serde_json::from_str(body) {
+        Ok(b) => b,
+        Err(e) => {
+            return write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await;
+        }
+    };
+    let (dir, _, _) = resolve_target_dir_and_id(state, parsed.project_id.as_deref());
+    let fname = parsed
+        .filename
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains("..") && !s.contains('/') && !s.contains('\\'))
+        .unwrap_or("memory-export.mind.enc")
+        .to_string();
+    let res = tokio::task::spawn_blocking(move || -> Result<Value> {
+        let hub = takt_memory::SovereignMemoryHub::open(&dir)?;
+        let out_path = dir.join(".takt").join("exports").join(fname);
+        let rep = takt_memory::export_encrypted_mind_archive(
+            &hub,
+            &out_path,
+            &parsed.passphrase,
+            &takt_memory::PortableExportOptions {
+                include_private: parsed.include_private,
+                trust_group: parsed.trust_group,
+                limit_per_store: 500,
+            },
+        )?;
+        Ok(json!(rep))
+    })
+    .await?;
+    match res {
+        Ok(v) => write_json(stream, 200, "OK", &v).await,
+        Err(e) => write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await,
+    }
+}
+
+#[derive(Deserialize)]
+struct MindImportBody {
+    #[serde(default)]
+    project_id: Option<String>,
+    archive_path: String,
+    passphrase: String,
+    #[serde(default)]
+    allow_private: bool,
+}
+
+pub(crate) async fn handle_post_memory_import(
+    stream: &mut TcpStream,
+    state: &Arc<AdminState>,
+    body: &str,
+) -> Result<()> {
+    let parsed: MindImportBody = match serde_json::from_str(body) {
+        Ok(b) => b,
+        Err(e) => {
+            return write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await;
+        }
+    };
+    let (dir, _, _) = resolve_target_dir_and_id(state, parsed.project_id.as_deref());
+    let res = tokio::task::spawn_blocking(move || -> Result<Value> {
+        let hub = takt_memory::SovereignMemoryHub::open(&dir)?;
+        let rep = takt_memory::import_encrypted_mind_archive(
+            &hub,
+            std::path::Path::new(&parsed.archive_path),
+            &parsed.passphrase,
+            parsed.allow_private,
+        )?;
+        Ok(json!(rep))
+    })
+    .await?;
+    match res {
+        Ok(v) => write_json(stream, 200, "OK", &v).await,
+        Err(e) => write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await,
+    }
+}

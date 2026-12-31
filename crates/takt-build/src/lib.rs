@@ -5,6 +5,7 @@ pub mod asked;
 pub mod backend;
 pub mod capabilities;
 pub mod checkpoint;
+pub mod demo;
 pub mod design_kits;
 pub mod goal_runner;
 pub mod guard_engine;
@@ -15,6 +16,7 @@ pub mod prompts;
 pub mod proof;
 pub mod roast;
 pub mod runner;
+pub mod scar_packs;
 pub mod studio_db;
 
 pub use agent_chat::{
@@ -22,7 +24,15 @@ pub use agent_chat::{
     run_agent_chat_turn,
 };
 pub use checkpoint::{BlobCheckpoint, capture_blob_checkpoint, restore_blob_checkpoint};
+pub use demo::{
+    DemoBeat, EscapeBoardEntry, EscapeBoardReport, InteractiveDemoReport, build_escape_board,
+    format_pr_proof_comment, run_zero_key_interactive_demo,
+};
 pub use design_kits::DesignKit;
+pub use scar_packs::{
+    SCAR_PACK_FORMAT, ScarPack, ScarPackInstallReport, ScarPackRule, compute_pack_blake3,
+    export_anonymized_scar_pack, install_scar_pack, list_builtin_scar_packs, verify_scar_pack,
+};
 pub use goal_runner::{
     GoalDriveOptions, GoalDriveReport, GoalPhaseExecutor, PhaseExecContext, PhaseExecOutcome,
     drive_goal_autonomous,

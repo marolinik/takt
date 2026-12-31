@@ -325,6 +325,9 @@ enum Commands {
     Verify {
         /// Target directory or TAKT_PROOF.json file (defaults to current folder)
         target: Option<PathBuf>,
+        /// Emit a ready-to-post GitHub PR Proof Markdown badge & table
+        #[arg(long, default_value_t = false)]
+        pr_comment: bool,
         /// Output machine-readable JSON
         #[arg(long, default_value_t = false)]
         json: bool,
@@ -384,6 +387,48 @@ enum Commands {
     Cua {
         #[command(subcommand)]
         action: CuaCommands,
+    },
+    /// Opt-in zero-source-code Scar Exchange Guard Packs (Auth, SQL, HTTP, Anti-Hollow UI)
+    Packs {
+        #[command(subcommand)]
+        action: PackCommands,
+    },
+    /// Run the 30-second zero-API-key Break-It -> Auto-Heal -> BLAKE3 Seal interactive demo
+    Demo {
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Display the local verifiable Escape Board & weekly sealed challenge scorecards
+    EscapeBoard {
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum PackCommands {
+    /// List all built-in zero-source-code Scar Exchange Guard Packs
+    List {
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Install a guard pack into .takt/packs/ and commit verified scars into .takt/memory.mind
+    Install {
+        id: String,
+        #[arg(long)]
+        trust_group: Option<String>,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Export anonymized, SecretAirlock-scrubbed scars (0 raw source code) as a shareable pack
+    Export {
+        out: PathBuf,
+        #[arg(long, default_value = "custom-scars")]
+        id: String,
+        #[arg(long, default_value = "Custom Anonymized Scar Pack")]
+        name: String,
+        #[arg(long, default_value_t = false)]
+        json: bool,
     },
 }
 
@@ -522,6 +567,28 @@ enum MemoryCommands {
     },
     /// Forget a memory frame by ID
     Forget { id: String },
+    /// Export active .mind frames to a local encrypted portable archive (BLAKE3 KDF + Encrypt-then-MAC)
+    Export {
+        out: PathBuf,
+        #[arg(long)]
+        passphrase: String,
+        #[arg(long, default_value_t = false)]
+        include_private: bool,
+        #[arg(long)]
+        trust_group: Option<String>,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Verify MAC and import an encrypted portable .mind archive into this machine's sovereign stores
+    Import {
+        archive: PathBuf,
+        #[arg(long)]
+        passphrase: String,
+        #[arg(long, default_value_t = false)]
+        allow_private: bool,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -853,8 +920,13 @@ async fn run_cli(cli: Cli) -> Result<i32> {
         }
         return Box::pin(cmd_roast(dir, heal, json, card, cli.sovereign)).await;
     }
-    if let Some(Commands::Verify { target, json }) = cli.cmd {
-        return cmd_verify_proof(target, json);
+    if let Some(Commands::Verify {
+        target,
+        pr_comment,
+        json,
+    }) = cli.cmd
+    {
+        return cmd_verify_proof(target, pr_comment, json);
     }
     if let Some(Commands::Memory { action }) = cli.cmd {
         return cmd_memory(action);
@@ -876,6 +948,15 @@ async fn run_cli(cli: Cli) -> Result<i32> {
     }
     if let Some(Commands::Cua { action }) = cli.cmd {
         return cmd_cua(action).await;
+    }
+    if let Some(Commands::Packs { action }) = cli.cmd {
+        return cmd_packs(action);
+    }
+    if let Some(Commands::Demo { json }) = cli.cmd {
+        return cmd_demo(json);
+    }
+    if let Some(Commands::EscapeBoard { json }) = cli.cmd {
+        return cmd_escape_board(json);
     }
 
     let repo_root = std::env::current_dir()?;
@@ -1216,7 +1297,10 @@ async fn run_cli(cli: Cli) -> Result<i32> {
         | Some(Commands::Decide { .. })
         | Some(Commands::Goal { .. })
         | Some(Commands::Resume { .. })
-        | Some(Commands::Cua { .. }) => unreachable!(),
+        | Some(Commands::Cua { .. })
+        | Some(Commands::Packs { .. })
+        | Some(Commands::Demo { .. })
+        | Some(Commands::EscapeBoard { .. }) => unreachable!(),
         Some(Commands::Uat { action }) => Ok(cmd_uat(action)),
         Some(Commands::Build {
             spec,
@@ -2294,7 +2378,7 @@ async fn cmd_roast(
     Ok(if rep.escapes_found == 0 { 0 } else { 2 })
 }
 
-fn cmd_verify_proof(target: Option<PathBuf>, as_json: bool) -> Result<i32> {
+fn cmd_verify_proof(target: Option<PathBuf>, pr_comment: bool, as_json: bool) -> Result<i32> {
     let path = match target {
         Some(p) => p,
         None => std::env::current_dir()?,
@@ -2302,6 +2386,8 @@ fn cmd_verify_proof(target: Option<PathBuf>, as_json: bool) -> Result<i32> {
     let res = takt_build::verify_project_proof(&path)?;
     if as_json {
         println!("{}", serde_json::to_string_pretty(&res)?);
+    } else if pr_comment {
+        println!("{}", takt_build::format_pr_proof_comment(&res));
     } else if res.valid {
         println!(
             "VERIFIED ({}) | key_id={} | guards_verified={} | source_tree=OK | project_json=OK",
@@ -2427,7 +2513,164 @@ fn cmd_memory(action: MemoryCommands) -> Result<i32> {
             println!("Forgotten {n} frame(s) matching `{id}`.");
             Ok(if n > 0 { 0 } else { 1 })
         }
+        MemoryCommands::Export {
+            out,
+            passphrase,
+            include_private,
+            trust_group,
+            json,
+        } => {
+            let rep = takt_memory::export_encrypted_mind_archive(
+                &hub,
+                &out,
+                &passphrase,
+                &takt_memory::PortableExportOptions {
+                    include_private,
+                    trust_group,
+                    limit_per_store: 500,
+                },
+            )?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+            } else {
+                println!(
+                    "Exported {} frame(s) (private_skipped={}) -> {} ({} bytes, BLAKE3={})",
+                    rep.frames_exported,
+                    rep.private_frames_skipped,
+                    rep.archive_path,
+                    rep.bytes_written,
+                    &rep.archive_blake3[..16]
+                );
+            }
+            Ok(0)
+        }
+        MemoryCommands::Import {
+            archive,
+            passphrase,
+            allow_private,
+            json,
+        } => {
+            let rep = takt_memory::import_encrypted_mind_archive(
+                &hub,
+                &archive,
+                &passphrase,
+                allow_private,
+            )?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+            } else {
+                println!(
+                    "Imported {} frame(s) (local_only_preserved={}, private_skipped={}, mac_verified={})",
+                    rep.frames_imported,
+                    rep.local_only_preserved,
+                    rep.private_frames_skipped,
+                    rep.mac_verified
+                );
+            }
+            Ok(0)
+        }
     }
+}
+
+fn cmd_packs(action: PackCommands) -> Result<i32> {
+    let cwd = std::env::current_dir()?;
+    match action {
+        PackCommands::List { json } => {
+            let packs = takt_build::list_builtin_scar_packs();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&packs)?);
+            } else {
+                for p in packs {
+                    println!(
+                        "{:<22}  {} rules  [{}]  {}",
+                        p.id,
+                        p.rules.len(),
+                        p.stack_tags.join(", "),
+                        p.name
+                    );
+                }
+            }
+            Ok(0)
+        }
+        PackCommands::Install {
+            id,
+            trust_group,
+            json,
+        } => {
+            let rep = takt_build::install_scar_pack(&cwd, &id, trust_group.as_deref())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+            } else {
+                println!(
+                    "Installed Guard Pack `{}` ({} rules, {} .mind scar frames, BLAKE3={})",
+                    rep.pack_id,
+                    rep.rules_installed,
+                    rep.memory_frames_committed,
+                    &rep.pack_blake3[..16]
+                );
+            }
+            Ok(0)
+        }
+        PackCommands::Export {
+            out,
+            id,
+            name,
+            json,
+        } => {
+            let pack = takt_build::export_anonymized_scar_pack(&cwd, &id, &name, &out)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&pack)?);
+            } else {
+                println!(
+                    "Exported anonymized Scar Pack `{}` ({} rules, 0 raw source code, BLAKE3={}) -> {}",
+                    pack.id,
+                    pack.rules.len(),
+                    &pack.pack_blake3[..16],
+                    out.display()
+                );
+            }
+            Ok(0)
+        }
+    }
+}
+
+fn cmd_demo(as_json: bool) -> Result<i32> {
+    let rep = takt_build::run_zero_key_interactive_demo()?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&rep)?);
+    } else {
+        println!("=== TAKT 30-Second Zero-Key Interactive Demo ===");
+        println!("{}", rep.tagline);
+        for b in &rep.timeline {
+            println!("  [{}] {}: {}", b.status.to_uppercase(), b.step, b.detail);
+        }
+        println!(
+            "Result: {} -> {} escapes in {} ms | Signed TAKT_PROOF.json verified={}",
+            rep.before_escapes, rep.after_escapes, rep.elapsed_ms, rep.proof_verified
+        );
+    }
+    Ok(if rep.after_escapes == 0 && rep.proof_verified {
+        0
+    } else {
+        1
+    })
+}
+
+fn cmd_escape_board(as_json: bool) -> Result<i32> {
+    let cwd = std::env::current_dir()?;
+    let board = takt_build::build_escape_board(&cwd);
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&board)?);
+    } else {
+        println!("=== TAKT Public Escape Board (100% Local-First, 0 Telemetry) ===");
+        for e in &board.entries {
+            println!(
+                "- [{}] {} | TAKT escapes={} | {} | replay: {}",
+                e.proof_status, e.challenge, e.takt_escapes, e.checks_passed, e.replay_cmd
+            );
+        }
+    }
+    Ok(0)
 }
 
 async fn cmd_cocoon(action: CocoonCommands) -> Result<i32> {

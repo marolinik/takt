@@ -118,7 +118,7 @@ fn u1_and_u2_studio_fs_git_live_jobs_and_headless_chrome_workbench() {
     assert_eq!(http_req(adm.port, "GET", "/api/projects", None, None).0, 401);
     let (st, html) = http_req(adm.port, "GET", "/", Some(&adm.token), None);
     assert_eq!(st, 200);
-    assert!(html.contains("TAKT Studio v2.5"));
+    assert!(html.contains("TAKT Studio v3.0"));
     assert!(html.contains("/__takt/studio.css"));
     assert!(html.contains("/__takt/studio.js"));
     assert!(html.contains("Workspaces &amp; Apps"));

@@ -986,6 +986,7 @@
     $('skills-drawer').hidden = true;
     $('memory-drawer').hidden = true;
     $('goals-drawer').hidden = true;
+    $('demo-drawer').hidden = true;
     $('settings-modal').hidden = true;
     $('feature-modal').hidden = true;
   }
@@ -1105,6 +1106,91 @@
         wts.appendChild(row);
       }
     } catch (_) {}
+  }
+
+  // ---------------------------------------------------------------------------
+  // 30-Second Zero-Key Demo, Opt-In Guard Packs & Escape Board (v3.0)
+  // ---------------------------------------------------------------------------
+  async function openDemoDrawer(autoRun) {
+    closeAllOverlays();
+    $('overlay-backdrop').hidden = false;
+    $('demo-drawer').hidden = false;
+    await loadDemoBoardAndPacks();
+    if (autoRun) await runZeroKeyDemoLive();
+  }
+
+  async function loadDemoBoardAndPacks() {
+    try {
+      const [packsRes, boardRes] = await Promise.all([
+        api('/api/packs'),
+        api('/api/escape-board'),
+      ]);
+      const pWrap = $('scar-packs-list');
+      pWrap.innerHTML = '';
+      for (const p of (packsRes.packs || [])) {
+        const row = document.createElement('div');
+        row.className = 'card-row';
+        row.style.padding = '6px 8px';
+        row.style.borderRadius = '8px';
+        row.style.background = 'var(--surface-container)';
+        row.innerHTML =
+          '<div><strong style="font-size:12px">' + esc(p.name) + '</strong>' +
+          '<div class="mono" style="font-size:10.5px;color:var(--on-surface-var)">' + esc(p.id) + ' · ' + (p.rules || []).length + ' rules · 0 raw source</div></div>' +
+          '<button type="button" class="pill pill-primary" style="height:24px;font-size:11px" data-install-pack="' + esc(p.id) + '">Install</button>';
+        pWrap.appendChild(row);
+      }
+      pWrap.querySelectorAll('[data-install-pack]').forEach((btn) => {
+        btn.onclick = async () => {
+          const pid = btn.getAttribute('data-install-pack');
+          try {
+            const r = await api('/api/packs/install', {
+              method: 'POST',
+              body: { project_id: state.activeProjectId, pack_id: pid },
+            });
+            toast('Installed ' + r.pack_id + ' (' + r.rules_installed + ' rules, ' + r.memory_frames_committed + ' .mind scars)');
+          } catch (e) { toast(e.message); }
+        };
+      });
+
+      const bWrap = $('escape-board-list');
+      bWrap.innerHTML = '';
+      for (const e of (boardRes.entries || [])) {
+        const row = document.createElement('div');
+        row.style.padding = '6px 8px';
+        row.style.borderRadius = '8px';
+        row.style.background = 'var(--surface-container)';
+        row.innerHTML =
+          '<div class="card-row"><strong style="font-size:11.5px">' + esc(e.challenge) + '</strong>' +
+          '<span class="mono" style="font-size:10.5px;color:var(--primary)">' + esc(e.proof_status) + '</span></div>' +
+          '<div class="mono" style="font-size:10.5px;color:var(--on-surface-var)">TAKT: ' + esc(String(e.takt_escapes)) + ' escapes · ' + esc(e.checks_passed) + '</div>';
+        bWrap.appendChild(row);
+      }
+    } catch (e) {
+      $('demo-sub').textContent = 'Escape board error: ' + e.message;
+    }
+  }
+
+  async function runZeroKeyDemoLive() {
+    const box = $('demo-result-box');
+    box.textContent = 'Running live Break-It hostile attack -> Auto-Heal -> Signed BLAKE3 Proof (zero API key)...';
+    try {
+      const rep = await api('/api/demo/run', { method: 'POST', body: {} });
+      const lines = [
+        'CRIMSON BEFORE: ' + rep.before_escapes + ' escape(s) across ' + rep.before_probes_total + ' hostile probe(s)',
+        'EMERALD AFTER:  ' + rep.after_escapes + ' escape(s) across ' + rep.after_probes_total + ' hostile probe(s)',
+        'SIGNED PROOF:   takt-proof/2 VERIFIED=' + String(rep.proof_verified) + ' (' + String(rep.proof_digest || '').slice(0, 16) + ')',
+        'ELAPSED:        ' + rep.elapsed_ms + ' ms (0 API keys used)',
+      ];
+      for (const b of (rep.timeline || [])) {
+        lines.push('  [' + String(b.status || '').toUpperCase() + '] ' + b.step + ': ' + b.detail);
+      }
+      box.style.whiteSpace = 'pre-wrap';
+      box.style.color = rep.after_escapes === 0 && rep.proof_verified ? 'var(--primary)' : 'var(--danger)';
+      box.textContent = lines.join('\n');
+      toast('Zero-Key Demo: ' + rep.before_escapes + ' -> ' + rep.after_escapes + ' escapes · BLAKE3 SEALED');
+    } catch (e) {
+      box.textContent = 'Demo error: ' + e.message;
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1461,6 +1547,9 @@
   $('btn-new-home').onclick = showFirstLaunchView;
   $('btn-rail-new').onclick = showFirstLaunchView;
   $('btn-folder-popover').onclick = openFolderPopover;
+  $('hero-btn-demo').onclick = () => openDemoDrawer(true);
+  $('btn-demo-close').onclick = closeAllOverlays;
+  $('btn-demo-rerun').onclick = runZeroKeyDemoLive;
   $('btn-goals-drawer').onclick = openGoalsDrawer;
   $('btn-goals-close').onclick = closeAllOverlays;
   $('btn-goal-create').onclick = async () => {
