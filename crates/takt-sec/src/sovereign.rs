@@ -119,6 +119,11 @@ impl SovereignGuard {
     ///   multicast, and IPv4-mapped metadata addresses.
     /// - When `sovereign == true`, requires EVERY resolved IP to be strictly loopback or RFC1918 LAN.
     pub fn validate_connector_url_post_dns(raw_url: &str, sovereign: bool) -> Result<Url> {
+        // In sovereign mode, enforce hostname/IP local-only policy BEFORE issuing any DNS query
+        // (prevents DNS exfiltration and blocks public domains proxied onto internal DNS subnets).
+        if sovereign {
+            Self::check_endpoint(raw_url, true)?;
+        }
         let parsed = Url::parse(raw_url)
             .map_err(|e| anyhow::anyhow!("Invalid connector URL '{}': {}", raw_url, e))?;
         match parsed.scheme() {

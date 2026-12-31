@@ -93,6 +93,8 @@ struct ChatSendBody {
     connectors: Vec<String>,
     #[serde(default)]
     disabled_capabilities: Vec<String>,
+    #[serde(default)]
+    trust_group: Option<String>,
 }
 
 pub(crate) async fn handle_post_chat_send(
@@ -136,6 +138,7 @@ pub(crate) async fn handle_post_chat_send(
         skills: parsed.skills,
         connectors: parsed.connectors,
         disabled_capabilities: parsed.disabled_capabilities,
+        trust_group: parsed.trust_group,
     };
 
     tokio::spawn(async move {

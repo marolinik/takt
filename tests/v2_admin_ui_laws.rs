@@ -118,7 +118,7 @@ fn u1_and_u2_studio_fs_git_live_jobs_and_headless_chrome_workbench() {
     assert_eq!(http_req(adm.port, "GET", "/api/projects", None, None).0, 401);
     let (st, html) = http_req(adm.port, "GET", "/", Some(&adm.token), None);
     assert_eq!(st, 200);
-    assert!(html.contains("TAKT Studio v2.1"));
+    assert!(html.contains("TAKT Studio v2.2"));
     assert!(html.contains("/__takt/studio.css"));
     assert!(html.contains("/__takt/studio.js"));
     assert!(html.contains("Workspaces &amp; Apps"));
@@ -142,6 +142,48 @@ fn u1_and_u2_studio_fs_git_live_jobs_and_headless_chrome_workbench() {
     let (st_kits, kits_body) = http_req(adm.port, "GET", "/api/design-kits", Some(&adm.token), None);
     assert_eq!(st_kits, 200, "{kits_body}");
     assert!(kits_body.contains("broadcast-bold"));
+
+    // 1c. Phase 2 APIs: Sovereign .mind Memory, Cocoon Hardware Advisor, Signed Proofs, and Git branches/worktrees
+    let mem_add = serde_json::json!({
+        "scope": "project",
+        "kind": "decision",
+        "content": "Prefer SQLite WAL mode with busy_timeout 5000 across all Studio stores",
+        "egress_ceiling": "local_only"
+    })
+    .to_string();
+    let (st_m1, m1_body) = http_req(adm.port, "POST", "/api/memory/frames", Some(&adm.token), Some(&mem_add));
+    assert_eq!(st_m1, 201, "{m1_body}");
+    let m1_id = serde_json::from_str::<serde_json::Value>(&m1_body).unwrap()["frame"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (st_m2, m2_body) = http_req(
+        adm.port,
+        "GET",
+        "/api/memory/frames?q=SQLite+WAL+busy_timeout",
+        Some(&adm.token),
+        None,
+    );
+    assert_eq!(st_m2, 200, "{m2_body}");
+    assert!(m2_body.contains("busy_timeout 5000"), "hybrid .mind search failed: {m2_body}");
+
+    let lock_body = serde_json::json!({ "frame_id": m1_id }).to_string();
+    assert_eq!(
+        http_req(adm.port, "POST", "/api/memory/lock-private", Some(&adm.token), Some(&lock_body)).0,
+        200
+    );
+
+    let (st_adv, adv_body) = http_req(adm.port, "GET", "/api/cocoon/advisor", Some(&adm.token), None);
+    assert_eq!(st_adv, 200, "{adv_body}");
+    assert!(adv_body.contains("kvark-sparkle-2.1"));
+    assert!(adv_body.contains("laya-system1-int8"));
+
+    let (st_seal, seal_body) = http_req(adm.port, "POST", "/api/proof/seal", Some(&adm.token), Some("{}"));
+    assert_eq!(st_seal, 200, "{seal_body}");
+    let (st_ver, ver_body) = http_req(adm.port, "GET", "/api/proof/verify", Some(&adm.token), None);
+    assert_eq!(st_ver, 200, "{ver_body}");
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&ver_body).unwrap()["valid"], true);
 
     // 2. Real Folder Browser + File Explorer + Safe File Reader
     let (st, ws_body) = http_req(adm.port, "GET", "/api/workspace", Some(&adm.token), None);
@@ -190,6 +232,16 @@ fn u1_and_u2_studio_fs_git_live_jobs_and_headless_chrome_workbench() {
     let (st, gd_body) = http_req(adm.port, "GET", "/api/git/diff?file=hello.py", Some(&adm.token), None);
     assert_eq!(st, 200, "{gd_body}");
     assert!(gd_body.contains("+print('hello from takt studio')"));
+
+    // 3b. Phase 2 mutating Git API: branch listing + branch creation + push confirmation guard
+    let (st_gb, gb_body) = http_req(adm.port, "GET", "/api/git/branches", Some(&adm.token), None);
+    assert_eq!(st_gb, 200, "{gb_body}");
+    let push_unconfirmed = serde_json::json!({"remote": "origin", "confirmed": false}).to_string();
+    assert_eq!(
+        http_req(adm.port, "POST", "/api/git/push", Some(&adm.token), Some(&push_unconfirmed)).0,
+        400,
+        "git push without confirmed:true must be refused"
+    );
 
     // 4. Create project via /api/projects + live test job stream via /api/workspace/test
     let create_body = serde_json::json!({
@@ -263,12 +315,21 @@ fn u1_and_u2_studio_fs_git_live_jobs_and_headless_chrome_workbench() {
             "diff tab must render hello.py diff: {diff_txt}"
         );
 
+        // Open Sovereign Memory Drawer (.mind) and verify frame renders
+        sess.click("#btn-memory-drawer", Duration::from_secs(5))
+            .unwrap();
+        sess.wait_for_selector("#memory-drawer:not([hidden]) #mem-frames-list", Duration::from_secs(5))
+            .unwrap();
+        sess.click("#btn-memory-close", Duration::from_secs(5)).unwrap();
+
         // Open Local Folder & Git Popover (Ctrl+O button)
         sess.click("#btn-folder-popover", Duration::from_secs(5))
             .unwrap();
         sess.wait_for_selector("#folder-drives button", Duration::from_secs(5))
             .unwrap();
         sess.wait_for_selector("#git-changed-list", Duration::from_secs(5))
+            .unwrap();
+        sess.wait_for_selector("#btn-git-worktree", Duration::from_secs(5))
             .unwrap();
         sess.drain_events(Duration::from_millis(200));
         assert!(

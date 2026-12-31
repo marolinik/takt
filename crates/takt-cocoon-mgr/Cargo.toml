@@ -1,0 +1,21 @@
+[package]
+name = "takt-cocoon-mgr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Hardware Advisor and verified Apache-2.0 Kvark Cocoon deterministic local GPU inference sidecar manager for TAKT"
+
+[dependencies]
+anyhow.workspace = true
+blake3.workspace = true
+chrono.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+takt-core.workspace = true
+takt-sandbox.workspace = true
+takt-sec.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

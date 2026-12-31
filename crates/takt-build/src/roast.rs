@@ -532,7 +532,9 @@ where
 
     let escapes_found = escapes.len();
     let proof_hash = if escapes_found == 0 {
-        Some(compute_roast_proof_hash(dir, probe_rep.ran, &browser_verdict))
+        let h = compute_roast_proof_hash(dir, probe_rep.ran, &browser_verdict);
+        let _ = crate::proof::seal_project_proof(dir, &browser_verdict, Some((probe_rep.ran, 0)));
+        Some(h)
     } else {
         None
     };

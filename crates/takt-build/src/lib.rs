@@ -9,6 +9,7 @@ pub mod llm_builder;
 pub mod model;
 pub mod project;
 pub mod prompts;
+pub mod proof;
 pub mod roast;
 pub mod runner;
 pub mod studio_db;
@@ -18,6 +19,12 @@ pub use agent_chat::{
     run_agent_chat_turn,
 };
 pub use design_kits::DesignKit;
+pub use proof::{
+    PROOF_RECEIPT_FILENAME, PROOF_RECEIPT_FORMAT, PROOF_SIGNING_KEY_SLOT, ProofPayload,
+    ProofVerificationResult, SignedGuardEntry, SignedProofReceipt, compute_source_tree_hash,
+    seal_project_proof, seal_project_proof_with_store, verify_project_proof,
+    verify_project_proof_with_store,
+};
 pub use roast::{
     DiscoveredRoastTarget, RoastEscape, RoastReport, compute_roast_proof_hash,
     discover_roast_target, heal_roast_escapes, roast_directory,

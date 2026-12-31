@@ -8,6 +8,7 @@ pub mod events;
 pub mod preview_proxy;
 pub mod studio;
 pub mod v21_api;
+pub mod v22_api;
 
 use crate::events::EventBus;
 use crate::preview_proxy::PreviewInspectorProxy;
@@ -130,6 +131,7 @@ pub(crate) struct AdminState {
     pub(crate) jobs: Arc<JobRegistry>,
     pub(crate) preview: Arc<AppPreviewManager>,
     pub(crate) preview_proxy: Arc<PreviewInspectorProxy>,
+    pub(crate) cocoon: Arc<takt_cocoon_mgr::CocoonSupervisor>,
 }
 
 impl AdminState {
@@ -183,6 +185,7 @@ pub async fn run_studio_server(
         jobs,
         preview: AppPreviewManager::new(),
         preview_proxy,
+        cocoon: takt_cocoon_mgr::CocoonSupervisor::new(),
     });
 
     loop {
@@ -743,6 +746,60 @@ async fn handle_conn(mut stream: TcpStream, state: Arc<AdminState>) -> Result<()
         }
         ("POST", "/api/capabilities/paste-install") => {
             v21_api::handle_post_paste_install(&mut stream, &state, &req.body).await
+        }
+        ("GET", "/api/memory/stats") => {
+            v22_api::handle_get_memory_stats(&mut stream, &state, &req.query).await
+        }
+        ("GET", "/api/memory/frames") => {
+            v22_api::handle_get_memory_frames(&mut stream, &state, &req.query).await
+        }
+        ("POST", "/api/memory/frames") => {
+            v22_api::handle_post_memory_commit(&mut stream, &state, &req.body).await
+        }
+        ("POST", "/api/memory/forget") => {
+            v22_api::handle_post_memory_action(&mut stream, &state, &req.body, "forget").await
+        }
+        ("POST", "/api/memory/lock-private") => {
+            v22_api::handle_post_memory_action(&mut stream, &state, &req.body, "lock_private").await
+        }
+        ("POST", "/api/memory/correct") => {
+            v22_api::handle_post_memory_action(&mut stream, &state, &req.body, "correct").await
+        }
+        ("POST", "/api/memory/sync-scars") => {
+            v22_api::handle_post_memory_sync_scars(&mut stream, &state, &req.body).await
+        }
+        ("GET", "/api/cocoon/advisor") => {
+            v22_api::handle_get_cocoon_advisor(&mut stream, &state).await
+        }
+        ("POST", "/api/cocoon/install") => {
+            v22_api::handle_post_cocoon_install(&mut stream, &state, &req.body).await
+        }
+        ("POST", "/api/cocoon/start") => {
+            v22_api::handle_post_cocoon_start(&mut stream, &state, &req.body).await
+        }
+        ("POST", "/api/cocoon/stop") => {
+            v22_api::handle_post_cocoon_stop(&mut stream, &state).await
+        }
+        ("POST", "/api/proof/seal") => {
+            v22_api::handle_post_proof_seal(&mut stream, &state, &req.body).await
+        }
+        ("GET", "/api/proof/verify") => {
+            v22_api::handle_get_proof_verify(&mut stream, &state, &req.query).await
+        }
+        ("GET", "/api/git/branches") => {
+            v22_api::handle_get_git_branches(&mut stream, &state, &req.query).await
+        }
+        ("POST", "/api/git/checkout") => {
+            v22_api::handle_post_git_checkout(&mut stream, &state, &req.body).await
+        }
+        ("POST", "/api/git/worktree") => {
+            v22_api::handle_post_git_worktree(&mut stream, &state, &req.body).await
+        }
+        ("POST", "/api/git/push") => {
+            v22_api::handle_post_git_push(&mut stream, &state, &req.body).await
+        }
+        ("POST", "/api/git/pr") => {
+            v22_api::handle_post_git_pr(&mut stream, &state, &req.body).await
         }
         ("GET", "/api/capabilities") => {
             handle_get_capabilities(&mut stream, &state, &req.query).await

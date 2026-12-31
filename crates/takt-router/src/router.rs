@@ -394,9 +394,11 @@ impl GearboxRouter {
         Ok(resp)
     }
 
-    /// Streams tokens live via `on_delta` (true SSE `"stream": true` for OpenAI-compatible endpoints
-    /// covering Cocoon, Ollama, vLLM, LM Studio, OpenAI, DeepSeek, OpenRouter; clean single-turn
-    /// emission fallback for Anthropic/Gemini). Returns the full assembled `ModelResponse`.
+    /// Streams tokens live via `on_delta` across ALL 3 supported provider families:
+    /// - `ProviderKind::OpenAiCompat`: `POST /chat/completions` (`stream: true`, SSE `choices[0].delta.content`)
+    /// - `ProviderKind::Anthropic`: `POST /messages` (`stream: true`, SSE `content_block_delta` / `message_start` / `message_delta`)
+    /// - `ProviderKind::Gemini`: `POST /models/{model}:streamGenerateContent?alt=sse` (SSE `candidates[0].content.parts[*].text`)
+    /// Returns the full assembled `ModelResponse`.
     pub async fn send_messages_streaming<F>(
         &self,
         gear: Gear,
@@ -411,15 +413,6 @@ impl GearboxRouter {
     {
         let ep = self.endpoint_for(gear)?.clone();
         SovereignGuard::check_endpoint(&ep.endpoint, self.cfg.general.is_llm_local_only())?;
-        if ep.provider != ProviderKind::OpenAiCompat {
-            let resp = self
-                .send_messages(gear, messages, max_tokens, temperature, reasoning_override)
-                .await?;
-            if !resp.content.is_empty() {
-                on_delta(&resp.content);
-            }
-            return Ok(resp);
-        }
 
         let gear_key_name = match gear {
             Gear::G0Deterministic | Gear::G1Local => self
@@ -450,113 +443,347 @@ impl GearboxRouter {
                     .filter(|s| !s.is_empty())
             });
         let reasoning = reasoning_override.unwrap_or_else(|| ep.effective_reasoning(is_local));
-        let url = format!("{}/chat/completions", ep.endpoint.trim_end_matches('/'));
-        let mut body = json!({
-            "model": ep.model,
-            "stream": true,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-            "messages": messages,
-        });
-        if reasoning == ReasoningMode::Off {
-            body["reasoning_effort"] = json!("none");
-        }
-        let mut req = http_client.post(&url).json(&body);
-        if let Some(key) = api_key {
-            req = req.bearer_auth(key);
-        }
-        let mut resp = req
-            .send()
-            .await
-            .with_context(|| format!("Failed connecting to streaming model endpoint {}", url))?;
-        if !resp.status().is_success() {
-            let st = resp.status();
-            let txt = resp.text().await.unwrap_or_default();
-            bail!(
-                "Streaming endpoint {} returned HTTP {}: {}",
-                url,
-                st,
-                txt.chars().take(240).collect::<String>()
-            );
-        }
 
-        let mut content = String::new();
-        let mut reasoning_content = String::new();
-        let mut finish_reason = "stop".to_string();
-        let mut model = ep.model.clone();
-        let mut prompt_tokens = 0usize;
-        let mut cached_tokens = 0usize;
-        let mut completion_tokens = 0usize;
-        let mut pending = String::new();
+        let resp = match ep.provider {
+            ProviderKind::OpenAiCompat => {
+                let url = format!("{}/chat/completions", ep.endpoint.trim_end_matches('/'));
+                let mut body = json!({
+                    "model": ep.model,
+                    "stream": true,
+                    "temperature": temperature,
+                    "max_tokens": max_tokens,
+                    "messages": messages,
+                });
+                if reasoning == ReasoningMode::Off {
+                    body["reasoning_effort"] = json!("none");
+                }
+                let mut req = http_client.post(&url).json(&body);
+                if let Some(key) = api_key {
+                    req = req.bearer_auth(key);
+                }
+                let mut resp = req
+                    .send()
+                    .await
+                    .with_context(|| format!("Failed connecting to streaming model endpoint {}", url))?;
+                if !resp.status().is_success() {
+                    let st = resp.status();
+                    let txt = resp.text().await.unwrap_or_default();
+                    bail!(
+                        "Streaming endpoint {} returned HTTP {}: {}",
+                        url,
+                        st,
+                        txt.chars().take(240).collect::<String>()
+                    );
+                }
 
-        while let Some(chunk) = resp.chunk().await? {
-            pending.push_str(&String::from_utf8_lossy(&chunk));
-            while let Some(nl) = pending.find('\n') {
-                let line = pending[..nl].trim().to_string();
-                pending.drain(..=nl);
-                let Some(data) = line.strip_prefix("data:") else {
-                    continue;
-                };
-                let data = data.trim();
-                if data.is_empty() || data == "[DONE]" {
-                    continue;
+                let mut content = String::new();
+                let mut reasoning_content = String::new();
+                let mut finish_reason = "stop".to_string();
+                let mut model = ep.model.clone();
+                let mut prompt_tokens = 0usize;
+                let mut cached_tokens = 0usize;
+                let mut completion_tokens = 0usize;
+                let mut pending = String::new();
+
+                while let Some(chunk) = resp.chunk().await? {
+                    pending.push_str(&String::from_utf8_lossy(&chunk));
+                    while let Some(nl) = pending.find('\n') {
+                        let line = pending[..nl].trim().to_string();
+                        pending.drain(..=nl);
+                        let Some(data) = line.strip_prefix("data:") else {
+                            continue;
+                        };
+                        let data = data.trim();
+                        if data.is_empty() || data == "[DONE]" {
+                            continue;
+                        }
+                        let Ok(val) = serde_json::from_str::<serde_json::Value>(data) else {
+                            continue;
+                        };
+                        if let Some(m) = val["model"].as_str() {
+                            model = m.to_string();
+                        }
+                        if let Some(delta) = val["choices"][0]["delta"]["content"].as_str()
+                            && !delta.is_empty()
+                        {
+                            content.push_str(delta);
+                            on_delta(delta);
+                        }
+                        if let Some(rdelta) = val["choices"][0]["delta"]["reasoning_content"].as_str()
+                            && !rdelta.is_empty()
+                        {
+                            reasoning_content.push_str(rdelta);
+                        }
+                        if let Some(fr) = val["choices"][0]["finish_reason"].as_str()
+                            && !fr.is_empty()
+                        {
+                            finish_reason = fr.to_string();
+                        }
+                        if let Some(pt) = val["usage"]["prompt_tokens"].as_u64() {
+                            prompt_tokens = pt as usize;
+                        }
+                        if let Some(ct) = val["usage"]["completion_tokens"].as_u64() {
+                            completion_tokens = ct as usize;
+                        }
+                        if let Some(c) = val["usage"]["prompt_tokens_details"]["cached_tokens"]
+                            .as_u64()
+                            .or_else(|| val["timings"]["cache_n"].as_u64())
+                        {
+                            cached_tokens = c as usize;
+                        }
+                    }
                 }
-                let Ok(val) = serde_json::from_str::<serde_json::Value>(data) else {
-                    continue;
-                };
-                if let Some(m) = val["model"].as_str() {
-                    model = m.to_string();
-                }
-                if let Some(delta) = val["choices"][0]["delta"]["content"].as_str()
-                    && !delta.is_empty()
-                {
-                    content.push_str(delta);
-                    on_delta(delta);
-                }
-                if let Some(rdelta) = val["choices"][0]["delta"]["reasoning_content"].as_str()
-                    && !rdelta.is_empty()
-                {
-                    reasoning_content.push_str(rdelta);
-                }
-                if let Some(fr) = val["choices"][0]["finish_reason"].as_str()
-                    && !fr.is_empty()
-                {
-                    finish_reason = fr.to_string();
-                }
-                if let Some(pt) = val["usage"]["prompt_tokens"].as_u64() {
-                    prompt_tokens = pt as usize;
-                }
-                if let Some(ct) = val["usage"]["completion_tokens"].as_u64() {
-                    completion_tokens = ct as usize;
-                }
-                if let Some(c) = val["usage"]["prompt_tokens_details"]["cached_tokens"]
-                    .as_u64()
-                    .or_else(|| val["timings"]["cache_n"].as_u64())
-                {
-                    cached_tokens = c as usize;
+                ModelResponse {
+                    content,
+                    reasoning_content: if reasoning_content.is_empty() {
+                        None
+                    } else {
+                        Some(reasoning_content)
+                    },
+                    finish_reason,
+                    model,
+                    prompt_tokens,
+                    cached_tokens,
+                    completion_tokens,
+                    duration_ms: t0.elapsed().as_millis(),
                 }
             }
-        }
+            ProviderKind::Anthropic => {
+                let url = format!("{}/messages", ep.endpoint.trim_end_matches('/'));
+                let key = api_key.ok_or_else(|| {
+                    anyhow::anyhow!("Missing API key env {:?} for Anthropic Gear", ep.api_key_env)
+                })?;
+                let system_text: String = messages
+                    .iter()
+                    .filter(|m| m.role == "system")
+                    .map(|m| m.content.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                let non_sys: Vec<serde_json::Value> = messages
+                    .iter()
+                    .filter(|m| m.role != "system")
+                    .map(|m| json!({"role": m.role, "content": m.content}))
+                    .collect();
+                let body = json!({
+                    "model": ep.model,
+                    "stream": true,
+                    "max_tokens": max_tokens.min(8192),
+                    "temperature": temperature,
+                    "system": system_text,
+                    "messages": non_sys
+                });
+                let mut resp = http_client
+                    .post(&url)
+                    .header("x-api-key", key)
+                    .header("anthropic-version", "2023-06-01")
+                    .json(&body)
+                    .send()
+                    .await
+                    .with_context(|| format!("Failed connecting to Anthropic SSE endpoint {}", url))?;
+                if !resp.status().is_success() {
+                    let st = resp.status();
+                    let txt = resp.text().await.unwrap_or_default();
+                    bail!(
+                        "Anthropic streaming endpoint {} returned HTTP {}: {}",
+                        url,
+                        st,
+                        txt.chars().take(240).collect::<String>()
+                    );
+                }
+
+                let mut content = String::new();
+                let mut reasoning_content = String::new();
+                let mut finish_reason = "stop".to_string();
+                let mut model = ep.model.clone();
+                let mut prompt_tokens = 0usize;
+                let mut cached_tokens = 0usize;
+                let mut completion_tokens = 0usize;
+                let mut pending = String::new();
+
+                while let Some(chunk) = resp.chunk().await? {
+                    pending.push_str(&String::from_utf8_lossy(&chunk));
+                    while let Some(nl) = pending.find('\n') {
+                        let line = pending[..nl].trim().to_string();
+                        pending.drain(..=nl);
+                        let Some(data) = line.strip_prefix("data:") else {
+                            continue;
+                        };
+                        let data = data.trim();
+                        if data.is_empty() || data == "[DONE]" {
+                            continue;
+                        }
+                        let Ok(val) = serde_json::from_str::<serde_json::Value>(data) else {
+                            continue;
+                        };
+                        match val["type"].as_str().unwrap_or("") {
+                            "message_start" => {
+                                if let Some(m) = val["message"]["model"].as_str() {
+                                    model = m.to_string();
+                                }
+                                if let Some(pt) = val["message"]["usage"]["input_tokens"].as_u64() {
+                                    prompt_tokens = pt as usize;
+                                }
+                                if let Some(ct) = val["message"]["usage"]["cache_read_input_tokens"].as_u64() {
+                                    cached_tokens = ct as usize;
+                                }
+                            }
+                            "content_block_delta" => {
+                                if let Some(delta) = val["delta"]["text"].as_str()
+                                    && !delta.is_empty()
+                                {
+                                    content.push_str(delta);
+                                    on_delta(delta);
+                                }
+                                if let Some(thinking) = val["delta"]["thinking"].as_str()
+                                    && !thinking.is_empty()
+                                {
+                                    reasoning_content.push_str(thinking);
+                                }
+                            }
+                            "message_delta" => {
+                                if let Some(sr) = val["delta"]["stop_reason"].as_str() {
+                                    finish_reason = if sr == "max_tokens" {
+                                        "length".into()
+                                    } else {
+                                        "stop".into()
+                                    };
+                                }
+                                if let Some(ot) = val["usage"]["output_tokens"].as_u64() {
+                                    completion_tokens = ot as usize;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                ModelResponse {
+                    content,
+                    reasoning_content: if reasoning_content.is_empty() {
+                        None
+                    } else {
+                        Some(reasoning_content)
+                    },
+                    finish_reason,
+                    model,
+                    prompt_tokens,
+                    cached_tokens,
+                    completion_tokens,
+                    duration_ms: t0.elapsed().as_millis(),
+                }
+            }
+            ProviderKind::Gemini => {
+                let key = api_key.ok_or_else(|| {
+                    anyhow::anyhow!("Missing API key for Gemini Gear (set in key store or api_key_env)")
+                })?;
+                let url = format!(
+                    "{}/models/{}:streamGenerateContent?alt=sse",
+                    ep.endpoint.trim_end_matches('/'),
+                    ep.model
+                );
+                let system_text: String = messages
+                    .iter()
+                    .filter(|m| m.role == "system")
+                    .map(|m| m.content.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                let contents: Vec<serde_json::Value> = messages
+                    .iter()
+                    .filter(|m| m.role != "system")
+                    .map(|m| {
+                        let role = if m.role == "assistant" { "model" } else { "user" };
+                        json!({"role": role, "parts": [{"text": m.content}]})
+                    })
+                    .collect();
+                let body = json!({
+                    "systemInstruction": {"parts": [{"text": system_text}]},
+                    "contents": contents,
+                    "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens}
+                });
+                let mut resp = http_client
+                    .post(&url)
+                    .header("x-goog-api-key", key)
+                    .json(&body)
+                    .send()
+                    .await
+                    .with_context(|| format!("Failed connecting to Gemini SSE endpoint {}", url))?;
+                if !resp.status().is_success() {
+                    let st = resp.status();
+                    let txt = resp.text().await.unwrap_or_default();
+                    bail!(
+                        "Gemini streaming endpoint returned HTTP {}: {}",
+                        st,
+                        txt.chars().take(240).collect::<String>()
+                    );
+                }
+
+                let mut content = String::new();
+                let mut finish_reason = "stop".to_string();
+                let mut prompt_tokens = 0usize;
+                let mut cached_tokens = 0usize;
+                let mut completion_tokens = 0usize;
+                let mut pending = String::new();
+
+                while let Some(chunk) = resp.chunk().await? {
+                    pending.push_str(&String::from_utf8_lossy(&chunk));
+                    while let Some(nl) = pending.find('\n') {
+                        let line = pending[..nl].trim().to_string();
+                        pending.drain(..=nl);
+                        let Some(data) = line.strip_prefix("data:") else {
+                            continue;
+                        };
+                        let data = data.trim();
+                        if data.is_empty() || data == "[DONE]" {
+                            continue;
+                        }
+                        let Ok(val) = serde_json::from_str::<serde_json::Value>(data) else {
+                            continue;
+                        };
+                        if let Some(parts) = val["candidates"][0]["content"]["parts"].as_array() {
+                            for p in parts {
+                                if let Some(text) = p["text"].as_str()
+                                    && !text.is_empty()
+                                {
+                                    content.push_str(text);
+                                    on_delta(text);
+                                }
+                            }
+                        }
+                        if let Some(fr) = val["candidates"][0]["finishReason"].as_str() {
+                            finish_reason = if fr == "MAX_TOKENS" {
+                                "length".into()
+                            } else {
+                                "stop".into()
+                            };
+                        }
+                        if let Some(pt) = val["usageMetadata"]["promptTokenCount"].as_u64() {
+                            prompt_tokens = pt as usize;
+                        }
+                        if let Some(ct) = val["usageMetadata"]["candidatesTokenCount"].as_u64() {
+                            completion_tokens = ct as usize;
+                        }
+                        if let Some(cc) = val["usageMetadata"]["cachedContentTokenCount"].as_u64() {
+                            cached_tokens = cc as usize;
+                        }
+                    }
+                }
+                ModelResponse {
+                    content,
+                    reasoning_content: None,
+                    finish_reason,
+                    model: ep.model.clone(),
+                    prompt_tokens,
+                    cached_tokens,
+                    completion_tokens,
+                    duration_ms: t0.elapsed().as_millis(),
+                }
+            }
+        };
 
         if gear == Gear::G3Frontier {
-            let used = prompt_tokens + completion_tokens;
+            let used = resp.prompt_tokens + resp.completion_tokens;
             self.pacer.record_usage(used.max(1));
         }
-
-        Ok(ModelResponse {
-            content,
-            reasoning_content: if reasoning_content.is_empty() {
-                None
-            } else {
-                Some(reasoning_content)
-            },
-            finish_reason,
-            model,
-            prompt_tokens,
-            cached_tokens,
-            completion_tokens,
-            duration_ms: t0.elapsed().as_millis(),
-        })
+        Ok(resp)
     }
 
     /// Sends a prompt-cache primer (`max_tokens: 16`, WO-001 §6.7).
@@ -1058,5 +1285,124 @@ mod tests {
     fn gearbox_router_is_send_and_sync_for_shared_concurrent_use() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<GearboxRouter>();
+    }
+
+    #[tokio::test]
+    async fn native_sse_streaming_works_for_openai_anthropic_and_gemini() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        async fn spawn_mock_sse(sse_body: &'static str) -> String {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                if let Ok((mut s, _)) = listener.accept().await {
+                    let mut buf = [0u8; 4096];
+                    let _ = s.read(&mut buf).await;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{sse_body}"
+                    );
+                    let _ = s.write_all(resp.as_bytes()).await;
+                    let _ = s.shutdown().await;
+                }
+            });
+            format!("http://127.0.0.1:{port}")
+        }
+
+        // 1. OpenAI-compatible SSE
+        let oai_url = spawn_mock_sse(
+            "data: {\"model\":\"mock-oai\",\"choices\":[{\"delta\":{\"content\":\"Hello \"}}]}\n\n\
+             data: {\"model\":\"mock-oai\",\"choices\":[{\"delta\":{\"content\":\"TAKT!\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2}}\n\n\
+             data: [DONE]\n\n",
+        )
+        .await;
+        let mut cfg = TaktConfig::default();
+        cfg.gearbox.gear1_local = EndpointConfig {
+            provider: ProviderKind::OpenAiCompat,
+            endpoint: oai_url,
+            model: "mock-oai".into(),
+            api_key_env: None,
+            window_budget_tokens: None,
+            window_hours: None,
+            reasoning: None,
+            max_tokens: None,
+            context_length: None,
+            temperature: None,
+        };
+        let router = GearboxRouter::new(cfg);
+        let mut deltas = Vec::new();
+        let res = router
+            .send_messages_streaming(
+                Gear::G1Local,
+                &[ChatMessage::user("hi")],
+                64,
+                0.0,
+                None,
+                |d| deltas.push(d.to_string()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.content, "Hello TAKT!");
+        assert_eq!(deltas, vec!["Hello ", "TAKT!"]);
+
+        // 2. Native Anthropic SSE
+        let ant_url = spawn_mock_sse(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-mock\",\"usage\":{\"input_tokens\":14}}}\n\n\
+             event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Claude \"}}\n\n\
+             event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"streamed\"}}\n\n\
+             event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n",
+        )
+        .await;
+        let store = Arc::new(takt_sec::MemoryKeyStore::new());
+        store.set_key("gear1_local", "test-ant-key").unwrap();
+        let mut cfg2 = TaktConfig::default();
+        cfg2.gearbox.gear1_local.provider = ProviderKind::Anthropic;
+        cfg2.gearbox.gear1_local.endpoint = ant_url;
+        cfg2.gearbox.gear1_local.model = "claude-mock".into();
+        let router2 = GearboxRouter::new(cfg2).with_key_store(store.clone());
+        let mut ant_deltas = Vec::new();
+        let res2 = router2
+            .send_messages_streaming(
+                Gear::G1Local,
+                &[ChatMessage::user("hi")],
+                64,
+                0.0,
+                None,
+                |d| ant_deltas.push(d.to_string()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res2.content, "Claude streamed");
+        assert_eq!(ant_deltas, vec!["Claude ", "streamed"]);
+        assert_eq!(res2.prompt_tokens, 14);
+        assert_eq!(res2.completion_tokens, 5);
+
+        // 3. Native Gemini SSE
+        let gem_url = spawn_mock_sse(
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Gemini \"}]}}]}\n\n\
+             data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"live!\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":9,\"candidatesTokenCount\":4}}\n\n",
+        )
+        .await;
+        let mut cfg3 = TaktConfig::default();
+        cfg3.gearbox.gear1_local.provider = ProviderKind::Gemini;
+        cfg3.gearbox.gear1_local.endpoint = gem_url;
+        cfg3.gearbox.gear1_local.model = "gemini-mock".into();
+        let router3 = GearboxRouter::new(cfg3).with_key_store(store);
+        let mut gem_deltas = Vec::new();
+        let res3 = router3
+            .send_messages_streaming(
+                Gear::G1Local,
+                &[ChatMessage::user("hi")],
+                64,
+                0.0,
+                None,
+                |d| gem_deltas.push(d.to_string()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res3.content, "Gemini live!");
+        assert_eq!(gem_deltas, vec!["Gemini ", "live!"]);
+        assert_eq!(res3.prompt_tokens, 9);
+        assert_eq!(res3.completion_tokens, 4);
     }
 }

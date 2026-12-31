@@ -2,6 +2,22 @@
 
 All notable milestones of **TAKT** are documented here.
 
+## [2.2.0] — Native Pure-Rust `.mind` Memory, Kvark Cocoon Hardware Advisor, Signed `takt verify`, Native Anthropic/Gemini SSE & Full Git/Worktrees
+- **Native Pure-Rust Sovereign Memory Engine (`crates/takt-memory`, `.takt/memory.mind` + `~/.takt/personal.mind`, `takt memory`):**
+  - 100% self-contained pure-Rust GluoMem-architecture engine inside the single `takt` binary (zero Python, zero external server, zero C++/ONNX dependencies).
+  - Dedicated single-writer SQLite WAL actor (`PRAGMA user_version=1`, `busy_timeout=5000`, `wal_autocheckpoint=1000`, torn-free `VACUUM INTO` backups, fail-closed embedder fingerprint check).
+  - **Video-codec I/P/B frames** (content-hash deduped I-frames per GOP, P-frame refinements, B-frame contradiction corrections, GOP compaction with `frame_lineage`) + **Bitemporal Knowledge Graph** (`relations` + `relation_history`, exact `as_of()` gap precision).
+  - **Hybrid Retrieval:** Scoped SQLite FTS5 BM25 + exact pure-Rust 64-dim vector cosine KNN + Reciprocal Rank Fusion + 4-signal relevance + explicit `AbstentionDecision` (**`< 150 ms` p95 at 100,000 frames**).
+  - **Strict Privacy & Security:** `SecretAirlock` redaction before SQLite commit, prompt-injection admission quarantine on `ExternalUntrusted`, strict `MemoryScope` (`personal`, `private`, `project:<id>`, `workspace:<id>`), opt-in **Trust Group** cross-workspace sharing, and SQL-enforced `EgressCeiling` (`local_only` & `Private` frames never enter cloud prompts). Unified with `takt-scars` and wired into Studio's **Memory Drawer** + `agent_chat.rs`.
+- **Hardware Advisor & Managed Apache-2.0 Kvark Cocoon Sidecar (`crates/takt-cocoon-mgr`, `takt cocoon`):**
+  - Probes local GPU VRAM/RAM/OS via `takt doctor --json` and ranks quantized model fits (`Kvark-Sparkle-2.1`, `Kvark-Sparkle-1.1`, `Qwen4-35B-A3B`, `Qwen3.8-27B`, `Gemma-4-31B`, `DeepSeek-V4.1-Flash`, `Qwen2.5-Coder-7B`, and CPU-resident `Laya System-1`).
+  - Pinned official Apache-2.0 **`kvark-cocoon v0.9.0`** release manifest verified fail-closed with pure-Rust FIPS 180-4 SHA-256 before extraction (`~/.takt/engines/`), supervised loopback launch (`--profile attested`), and 1-click auto-binding to `gear1_local` (with automatic `Ollama`/`llama.cpp` fallback on 8–16 GB GPUs, Apple Silicon, and CPU machines).
+- **Cryptographically Signed Proof Receipts (`takt-build/src/proof.rs`, `takt verify`, `takt prove`):**
+  - Signs `TAKT_PROOF.json` (`takt-proof/2`) binding `source_tree_hash`, `project.json` hash, and every locked guard BLAKE3 digest with `blake3::keyed_hash` using a 32-byte signing key stored strictly outside the repo in the OS Credential Store (`takt-sec::KeyStore`) — immediately detecting and rejecting dual-mutation forgery of `project.json` + `guards/*.uat.json`.
+- **Native Anthropic & Gemini SSE Streaming (`takt-router`):** Added true streaming SSE parsing for Anthropic (`POST /messages`, `stream: true`, `content_block_delta`) and Gemini (`:streamGenerateContent?alt=sse`) alongside OpenAI-compatible endpoints, verified with live loopback SSE tests for all 3 providers.
+- **Full Mutating Git Branch, Worktree, Commit, Push & PR Flows (`takt-admin`):** Upgraded Studio's `Ctrl+O` popover with branch switching/creation, isolated `.wt/` worktree creation, commits, explicit-confirmation non-force pushes, and Verified PR creation (auto-attaching signed TAKT proof summaries).
+- **Pre-DNS Sovereign Hostname Enforcement (`takt-sec`):** Enforces `SovereignGuard::check_endpoint` before DNS resolution inside `validate_connector_url_post_dns`, eliminating DNS leaks in sovereign mode and blocking public hostnames routed over internal cloud DNS proxies.
+
 ## [2.1.1] — Full Cross-OS CI Alignment, Git Popover Fix & Release Binary Size Guard
 - **Studio `Ctrl+O` Git Status Display Fix (`takt-admin/src/studio.js`):** Read `dirty_files` from `/api/git/status` in both the top-bar branch badge and `Ctrl+O` popover list so modified files always appear immediately.
 - **Integration Test Suite Updated for Stitch v2.1 (`tests/v2_admin_ui_laws.rs`, `tests/v2_ux_addiction_bench.rs`):** Verified modular `/__takt/studio.{css,js}` zero-external-URL guarantees, `/api/doctor`, `/api/design-kits`, retirement of legacy `/api/flow` (`404`), and Headless Chrome `1440×900` Stitch Hero Canvas, Workspace sticky composer, Code/Diff stage tabs, Skills Drawer, and `Ctrl+O` Folder & Git Popover.

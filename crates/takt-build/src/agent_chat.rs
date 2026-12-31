@@ -64,6 +64,8 @@ pub struct AgentChatRequest {
     pub connectors: Vec<String>,
     #[serde(default)]
     pub disabled_capabilities: Vec<String>,
+    #[serde(default)]
+    pub trust_group: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -242,7 +244,51 @@ where
         None
     };
 
-    // Build focused prompt with recent chat history + workspace files + active Design Kit
+    let gear_name = req
+        .gear
+        .as_deref()
+        .filter(|s| !s.trim().is_empty() && *s != "auto")
+        .unwrap_or(&cfg.build.builder);
+    let mut gear = gear_name_to_enum(gear_name).unwrap_or(Gear::G1Local);
+    if cfg.general.is_llm_local_only() && gear != Gear::G1Local {
+        gear = Gear::G1Local;
+    }
+
+    // Sovereign Memory (.mind) Recall — strictly respecting EgressCeiling based on target gear!
+    // LocalOnly & Private frames NEVER enter prompts sent to cloud gears.
+    let egress_target = if gear == Gear::G1Local {
+        takt_memory::EgressCeiling::LocalOnly
+    } else {
+        takt_memory::EgressCeiling::CloudAllowed
+    };
+    let mem_hub = takt_memory::SovereignMemoryHub::open(project_dir).ok();
+    let mut memory_context = String::new();
+    if let Some(ref hub) = mem_hub
+        && let Ok(hits) = hub.recall(
+            msg_text,
+            project_id,
+            workspace_id,
+            req.trust_group.as_deref(),
+            egress_target,
+            5,
+        )
+        && !hits.is_empty()
+    {
+        chips.push(ChatChip {
+            kind: "memory".into(),
+            label: format!("Memory ({} frame{})", hits.len(), if hits.len() == 1 { "" } else { "s" }),
+            detail: Some(
+                hits.iter()
+                    .map(|h| format!("[{}] {}", h.frame.scope.to_key(), h.frame.content))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+            status: Some("ok".into()),
+        });
+        memory_context = takt_memory::SovereignMemoryHub::format_recall_prompt(&hits);
+    }
+
+    // Build focused prompt with recent chat history + workspace files + active Design Kit + .mind recall
     let recent_turns = db.list_turns(project_id, 10).unwrap_or_default();
     let originals = collect_project_source_files(project_dir, 36_000);
     let mut files_summary = String::new();
@@ -269,6 +315,9 @@ where
             format_connectors_prompt_section(&resolved_caps),
         ),
     };
+    if !memory_context.is_empty() {
+        sys.push_str(&memory_context);
+    }
     if !web_context.is_empty() {
         sys.push_str(&web_context);
     }
@@ -299,16 +348,6 @@ where
         ));
     }
     messages.push(ChatMessage::user(final_user_prompt));
-
-    let gear_name = req
-        .gear
-        .as_deref()
-        .filter(|s| !s.trim().is_empty() && *s != "auto")
-        .unwrap_or(&cfg.build.builder);
-    let mut gear = gear_name_to_enum(gear_name).unwrap_or(Gear::G1Local);
-    if cfg.general.is_llm_local_only() && gear != Gear::G1Local {
-        gear = Gear::G1Local;
-    }
 
     let router = GearboxRouter::new(cfg.clone());
     let resp = router
@@ -399,6 +438,31 @@ where
     }
 
     let clean_summary = extract_conversational_summary(&resp.content, &files_changed);
+    // Commit verified edit episodes to project .mind memory (secret-redacted inside takt-memory!)
+    if let Some(ref hub) = mem_hub
+        && !files_changed.is_empty()
+        && guards_failed == 0
+    {
+        let _ = hub.commit(takt_memory::NewFrame {
+            scope: takt_memory::MemoryScope::Project(project_id.to_string()),
+            trust_group: req.trust_group.clone(),
+            gop_key: format!("edit:{}", files_changed.first().cloned().unwrap_or_default()),
+            frame_type: takt_memory::FrameType::IFrame,
+            kind: takt_memory::FrameKind::Episode,
+            subject: files_changed.join(", "),
+            content: format!(
+                "User asked: {} -> Updated {} ({})",
+                msg_text.chars().take(160).collect::<String>(),
+                files_changed.join(", "),
+                clean_summary.chars().take(200).collect::<String>()
+            ),
+            base_frame_id: None,
+            provenance: takt_memory::Provenance::BuildVerified,
+            egress_ceiling: takt_memory::EgressCeiling::LocalOnly,
+            importance: 0.72,
+            valid_from: None,
+        });
+    }
     let assistant_turn = ChatTurnRecord {
         id: make_build_id("turn-a"),
         workspace_id: workspace_id.to_string(),

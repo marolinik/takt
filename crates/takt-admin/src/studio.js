@@ -968,6 +968,7 @@
     $('overlay-backdrop').hidden = true;
     $('folder-popover').hidden = true;
     $('skills-drawer').hidden = true;
+    $('memory-drawer').hidden = true;
     $('settings-modal').hidden = true;
     $('feature-modal').hidden = true;
   }
@@ -977,7 +978,7 @@
     $('overlay-backdrop').hidden = false;
     $('folder-popover').hidden = false;
     await browseFolderPath(state.workspace || '');
-    await loadPopoverGitStatus();
+    await Promise.all([loadPopoverGitStatus(), loadPopoverGitBranches()]);
   }
 
   async function browseFolderPath(pathStr) {
@@ -1049,6 +1050,205 @@
         wrap.appendChild(div);
       }
     } catch (_) {}
+  }
+
+  async function loadPopoverGitBranches() {
+    const q = state.activeProjectId ? '?project=' + encodeURIComponent(state.activeProjectId) : '';
+    try {
+      const data = await api('/api/git/branches' + q);
+      const pills = $('git-branches-pills');
+      pills.innerHTML = '';
+      for (const b of (data.branches || []).slice(0, 8)) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'pill mono' + (b.current ? ' pill-verified' : '');
+        btn.style.height = '24px';
+        btn.style.fontSize = '11px';
+        btn.textContent = (b.current ? '* ' : '') + b.name;
+        btn.onclick = async () => {
+          if (b.current) return;
+          await api('/api/git/checkout', {
+            method: 'POST',
+            body: { project_id: state.activeProjectId, branch: b.name, create: false },
+          });
+          toast('Switched to branch ' + b.name);
+          await Promise.all([loadPopoverGitStatus(), loadPopoverGitBranches(), refreshWorkspaceAndProjects()]);
+        };
+        pills.appendChild(btn);
+      }
+      const wts = $('git-worktrees-list');
+      wts.innerHTML = '';
+      for (const wt of (data.worktrees || []).slice(0, 5)) {
+        const row = document.createElement('div');
+        row.className = 'card-row mono';
+        row.style.padding = '4px 8px';
+        row.style.borderRadius = '6px';
+        row.style.background = 'var(--surface-container)';
+        row.innerHTML = '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(wt.branch) + ' · ' + esc(wt.path) + '</span>';
+        wts.appendChild(row);
+      }
+    } catch (_) {}
+  }
+
+  // ---------------------------------------------------------------------------
+  // Sovereign Memory Drawer (.mind)
+  // ---------------------------------------------------------------------------
+  async function openMemoryDrawer() {
+    closeAllOverlays();
+    $('overlay-backdrop').hidden = false;
+    $('memory-drawer').hidden = false;
+    await loadMemoryDrawerContent();
+  }
+
+  async function loadMemoryDrawerContent() {
+    const pq = state.activeProjectId ? 'project=' + encodeURIComponent(state.activeProjectId) : '';
+    const scope = $('mem-scope-filter').value || 'all';
+    const search = $('mem-search-input').value.trim();
+    const tg = $('mem-trust-group').value.trim();
+    const qs = [
+      pq,
+      'scope=' + encodeURIComponent(scope),
+      search ? 'q=' + encodeURIComponent(search) : '',
+      tg ? 'trust_group=' + encodeURIComponent(tg) : '',
+    ].filter(Boolean).join('&');
+
+    try {
+      const [stats, list] = await Promise.all([
+        api('/api/memory/stats' + (pq ? '?' + pq : '')),
+        api('/api/memory/frames?' + qs),
+      ]);
+      const pAct = (stats.project && stats.project.active_frames) || 0;
+      const gAct = (stats.personal && stats.personal.active_frames) || 0;
+      const qCount = ((stats.project && stats.project.quarantined_frames) || 0) + ((stats.personal && stats.personal.quarantined_frames) || 0);
+      $('mem-stats-sub').textContent = 'Project: ' + pAct + ' · Personal: ' + gAct + ' · Quarantined: ' + qCount;
+      $('top-memory-label').textContent = 'Memory (' + (pAct + gAct) + ')';
+
+      const wrap = $('mem-frames-list');
+      wrap.innerHTML = '';
+      const items = list.items || [];
+      if (!items.length) {
+        wrap.innerHTML = '<div style="font-size:12.5px;color:var(--on-surface-var);padding:8px">No active memory frames in this scope yet. Add a fact, preference, or decision above.</div>';
+        return;
+      }
+      for (const it of items) {
+        const f = it.frame || it;
+        const scopeLbl = typeof f.scope === 'string' ? f.scope : (f.scope.kind + (f.scope.id ? ':' + f.scope.id : ''));
+        const card = document.createElement('div');
+        card.className = 'card';
+        card.style.padding = '10px';
+        card.innerHTML =
+          '<div class="card-row">' +
+          '<span class="mono" style="font-size:11px;color:var(--primary)">' + esc(scopeLbl) + ' · ' + esc(f.frame_type) + ' · ' + esc(f.kind) + '</span>' +
+          '<span class="mono" style="font-size:10.5px;color:var(--on-surface-var)">' + esc(f.egress_ceiling) + ' · ' + esc(f.provenance) + '</span>' +
+          '</div>' +
+          '<div style="font-size:12.5px;line-height:1.45">' + esc(f.content) + '</div>' +
+          '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+          '<button type="button" class="pill" style="height:24px;font-size:11px" data-mem-act="private" data-fid="' + esc(f.id) + '">Private Lock</button>' +
+          '<button type="button" class="pill" style="height:24px;font-size:11px" data-mem-act="correct" data-fid="' + esc(f.id) + '">Correct (B-Frame)</button>' +
+          '<button type="button" class="pill pill-danger" style="height:24px;font-size:11px" data-mem-act="forget" data-fid="' + esc(f.id) + '">Forget</button>' +
+          '</div>';
+        wrap.appendChild(card);
+      }
+      wrap.querySelectorAll('[data-mem-act]').forEach((btn) => {
+        btn.onclick = async () => {
+          const act = btn.getAttribute('data-mem-act');
+          const fid = btn.getAttribute('data-fid');
+          try {
+            if (act === 'forget') {
+              await api('/api/memory/forget', { method: 'POST', body: { project_id: state.activeProjectId, frame_id: fid } });
+              toast('Frame forgotten');
+            } else if (act === 'private') {
+              await api('/api/memory/lock-private', { method: 'POST', body: { project_id: state.activeProjectId, frame_id: fid } });
+              toast('Locked into Private LocalOnly vault');
+            } else if (act === 'correct') {
+              const replacement = window.prompt('Enter corrected truth (commits a B-frame superseding this frame):');
+              if (!replacement || !replacement.trim()) return;
+              await api('/api/memory/correct', {
+                method: 'POST',
+                body: { project_id: state.activeProjectId, frame_id: fid, content: replacement.trim() },
+              });
+              toast('Committed B-frame correction');
+            }
+            loadMemoryDrawerContent();
+          } catch (e) { toast(e.message); }
+        };
+      });
+    } catch (e) {
+      $('mem-stats-sub').textContent = 'Memory error: ' + e.message;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Hardware Advisor & Managed Kvark Cocoon v0.9.0 Panel
+  // ---------------------------------------------------------------------------
+  async function loadCocoonAdvisor() {
+    try {
+      const data = await api('/api/cocoon/advisor');
+      const adv = data.advice || {};
+      const side = data.sidecar || {};
+      $('cocoon-advisor-summary').textContent = adv.summary || 'Hardware probe complete';
+      $('btn-cocoon-stop').hidden = !side.running;
+      $('btn-cocoon-install').textContent = side.installed ? 'Cocoon v0.9.0 Installed' : 'Install Cocoon v0.9.0';
+      $('cocoon-sidecar-badge').textContent = side.running
+        ? ('RUNNING: ' + side.model + ' on ' + side.endpoint + (side.numeric_profile_sha256 ? (' · profile ' + side.numeric_profile_sha256.slice(0, 12)) : ''))
+        : ('Pinned v' + (side.pinned_version || '0.9.0') + ' SHA-256: ' + String(side.pinned_sha256 || 'n/a').slice(0, 20) + '...');
+
+      const list = $('cocoon-advisor-list');
+      list.innerHTML = '';
+      for (const m of (adv.models || [])) {
+        const row = document.createElement('div');
+        row.className = 'card-row';
+        row.style.padding = '7px 9px';
+        row.style.borderRadius = '8px';
+        row.style.background = 'var(--surface-low)';
+        const fitCls = (m.fit === 'optimal' || m.fit === 'fits') ? 'pill-verified' : (m.fit === 'tight' ? 'pill-warning' : '');
+        row.innerHTML =
+          '<div style="min-width:0;flex:1">' +
+          '<div style="font-weight:600;font-size:12px">' + esc(m.display_name) + ' <span class="mono" style="font-size:10.5px;color:var(--on-surface-var)">' + esc(m.quantization) + '</span></div>' +
+          '<div class="mono" style="font-size:10.5px;color:var(--on-surface-var)">' + esc(m.est_tok_s) + ' · ' + esc(m.reason) + '</div>' +
+          '</div>' +
+          '<div style="display:flex;gap:5px;align-items:center">' +
+          '<span class="pill mono ' + fitCls + '" style="height:22px;font-size:10.5px;padding:0 7px">' + esc(String(m.fit).toUpperCase()) + '</span>' +
+          (m.cocoon_pull_supported ? '<button type="button" class="pill pill-primary" style="height:24px;font-size:11px" data-cocoon-model="' + esc(m.hf_uri) + '">Start</button>' : '') +
+          '</div>';
+        list.appendChild(row);
+      }
+      list.querySelectorAll('[data-cocoon-model]').forEach((btn) => {
+        btn.onclick = async () => {
+          const uri = btn.getAttribute('data-cocoon-model');
+          btn.disabled = true;
+          toast('Starting Kvark Cocoon with ' + uri + '...');
+          try {
+            const res = await api('/api/cocoon/start', { method: 'POST', body: { model: uri, bind_gear1: true } });
+            toast('Cocoon live & bound to Gear 1: ' + res.endpoint);
+            await Promise.all([loadCocoonAdvisor(), refreshModels()]);
+          } catch (e) {
+            toast('Cocoon start: ' + e.message);
+          } finally {
+            btn.disabled = false;
+          }
+        };
+      });
+    } catch (e) {
+      $('cocoon-advisor-summary').textContent = 'Advisor unavailable: ' + e.message;
+    }
+  }
+
+  async function verifySignedProof() {
+    const q = state.activeProjectId ? '?project=' + encodeURIComponent(state.activeProjectId) : '';
+    try {
+      const v = await api('/api/proof/verify' + q);
+      const el = $('proof-verify-badge');
+      if (v.valid) {
+        el.textContent = 'SIGNED & VERIFIED · key ' + v.key_id + ' · ' + v.guards_verified + ' guard(s) intact';
+        el.style.color = 'var(--verified)';
+      } else {
+        el.textContent = 'INVALID / UNSEALED: ' + ((v.reasons || [])[0] || 'no receipt');
+        el.style.color = 'var(--danger)';
+      }
+    } catch (e) {
+      $('proof-verify-badge').textContent = 'Verify failed: ' + e.message;
+    }
   }
 
   async function openSkillsDrawer() {
@@ -1125,7 +1325,7 @@
     closeAllOverlays();
     $('overlay-backdrop').hidden = false;
     $('settings-modal').hidden = false;
-    await Promise.all([refreshModels(), refreshDoctor()]);
+    await Promise.all([refreshModels(), refreshDoctor(), loadCocoonAdvisor()]);
     const m = state.models || {};
     const g1 = (m.gears && m.gears.gear1_local) || {};
     $('set-llm-egress').value = m.llm_egress || 'local_only';
@@ -1151,6 +1351,118 @@
   $('btn-new-home').onclick = showFirstLaunchView;
   $('btn-rail-new').onclick = showFirstLaunchView;
   $('btn-folder-popover').onclick = openFolderPopover;
+  $('btn-memory-drawer').onclick = openMemoryDrawer;
+  $('btn-memory-close').onclick = closeAllOverlays;
+  $('btn-mem-search').onclick = loadMemoryDrawerContent;
+  $('mem-scope-filter').onchange = loadMemoryDrawerContent;
+  $('mem-search-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); loadMemoryDrawerContent(); }
+  });
+  $('btn-mem-add').onclick = async () => {
+    const content = $('mem-add-content').value.trim();
+    if (!content) return toast('Enter memory content');
+    try {
+      const res = await api('/api/memory/frames', {
+        method: 'POST',
+        body: {
+          project_id: state.activeProjectId,
+          scope: $('mem-add-scope').value,
+          egress_ceiling: $('mem-add-egress').value,
+          trust_group: $('mem-trust-group').value.trim() || null,
+          content,
+        },
+      });
+      $('mem-add-content').value = '';
+      toast('Committed ' + (res.frame && res.frame.id ? res.frame.id : 'frame'));
+      loadMemoryDrawerContent();
+    } catch (e) { toast(e.message); }
+  };
+  $('btn-mem-sync-scars').onclick = async () => {
+    try {
+      const res = await api('/api/memory/sync-scars', {
+        method: 'POST',
+        body: { project_id: state.activeProjectId, trust_group: $('mem-trust-group').value.trim() || null },
+      });
+      toast('Synced ' + (res.synced_scars || 0) + ' scar(s) into .mind');
+      loadMemoryDrawerContent();
+    } catch (e) { toast(e.message); }
+  };
+  $('btn-cocoon-install').onclick = async () => {
+    try {
+      await api('/api/cocoon/install', { method: 'POST', body: {} });
+      toast('Downloading & verifying pinned SHA-256 kvark-cocoon v0.9.0...');
+    } catch (e) { toast(e.message); }
+  };
+  $('btn-cocoon-stop').onclick = async () => {
+    try {
+      await api('/api/cocoon/stop', { method: 'POST', body: {} });
+      toast('Kvark Cocoon stopped');
+      loadCocoonAdvisor();
+    } catch (e) { toast(e.message); }
+  };
+  $('btn-seal-proof').onclick = async () => {
+    try {
+      const res = await api('/api/proof/seal', { method: 'POST', body: { project_id: state.activeProjectId } });
+      toast('Sealed signed TAKT_PROOF.json (key ' + (res.receipt && res.receipt.key_id) + ')');
+      verifySignedProof();
+    } catch (e) { toast('Seal failed: ' + e.message); }
+  };
+  $('btn-verify-proof').onclick = verifySignedProof;
+  $('btn-git-checkout').onclick = async () => {
+    const b = $('git-branch-input').value.trim();
+    if (!b) return toast('Enter branch name');
+    try {
+      await api('/api/git/checkout', { method: 'POST', body: { project_id: state.activeProjectId, branch: b, create: false } });
+      toast('Switched to ' + b);
+      await Promise.all([loadPopoverGitStatus(), loadPopoverGitBranches(), refreshWorkspaceAndProjects()]);
+    } catch (e) { toast(e.message); }
+  };
+  $('btn-git-new-branch').onclick = async () => {
+    const b = $('git-branch-input').value.trim();
+    if (!b) return toast('Enter new branch name');
+    try {
+      await api('/api/git/checkout', { method: 'POST', body: { project_id: state.activeProjectId, branch: b, create: true } });
+      toast('Created & switched to ' + b);
+      await Promise.all([loadPopoverGitStatus(), loadPopoverGitBranches(), refreshWorkspaceAndProjects()]);
+    } catch (e) { toast(e.message); }
+  };
+  $('btn-git-worktree').onclick = async () => {
+    const b = $('git-branch-input').value.trim();
+    if (!b) return toast('Enter worktree branch name');
+    try {
+      const res = await api('/api/git/worktree', { method: 'POST', body: { project_id: state.activeProjectId, branch: b } });
+      toast('Created worktree at ' + res.path);
+      loadPopoverGitBranches();
+    } catch (e) { toast(e.message); }
+  };
+  $('btn-git-commit').onclick = async () => {
+    const msg = $('git-commit-msg').value.trim();
+    if (!msg) return toast('Enter commit message');
+    try {
+      const res = await api('/api/git/commit', { method: 'POST', body: { project_id: state.activeProjectId, message: msg } });
+      $('git-commit-msg').value = '';
+      toast('Committed ' + (res.hash || 'OK'));
+      await Promise.all([loadPopoverGitStatus(), refreshWorkspaceAndProjects()]);
+    } catch (e) { toast(e.message); }
+  };
+  $('btn-git-push').onclick = async () => {
+    if (!window.confirm('Push current branch to remote origin (non-force)?')) return;
+    try {
+      const res = await api('/api/git/push', { method: 'POST', body: { project_id: state.activeProjectId, remote: 'origin', confirmed: true } });
+      toast('Pushed ' + res.branch + ' to ' + res.remote);
+    } catch (e) { toast(e.message); }
+  };
+  $('btn-git-pr').onclick = async () => {
+    const title = window.prompt('Pull Request title (signed TAKT Proof Receipt will be attached automatically):');
+    if (!title || !title.trim()) return;
+    try {
+      const res = await api('/api/git/pr', {
+        method: 'POST',
+        body: { project_id: state.activeProjectId, title: title.trim(), base: 'main', body: 'Verified with TAKT Studio.', confirmed: true },
+      });
+      toast('PR opened: ' + (res.url || 'OK'));
+    } catch (e) { toast(e.message); }
+  };
   $('btn-skills-drawer').onclick = openSkillsDrawer;
   $('hero-btn-caps').onclick = openSkillsDrawer;
   $('btn-composer-caps').onclick = openSkillsDrawer;

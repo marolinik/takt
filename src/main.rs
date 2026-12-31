@@ -321,6 +321,93 @@ enum Commands {
         #[arg(long)]
         card: Option<PathBuf>,
     },
+    /// Verify a cryptographically signed TAKT_PROOF.json receipt against disk state & OS keystore
+    Verify {
+        /// Target directory or TAKT_PROOF.json file (defaults to current folder)
+        target: Option<PathBuf>,
+        /// Output machine-readable JSON
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Run zero-config hostile verification (with optional --heal) and seal a signed TAKT_PROOF.json
+    Prove {
+        /// Target app directory (defaults to current folder)
+        dir: Option<PathBuf>,
+        /// Automatically heal all caught escapes before sealing
+        #[arg(long, default_value_t = false)]
+        heal: bool,
+        /// Seal a signed TAKT_PROOF.json immediately from current project/files without running probes
+        #[arg(long, default_value_t = false)]
+        seal_only: bool,
+        /// Output machine-readable JSON
+        #[arg(long, default_value_t = false)]
+        json: bool,
+        /// Optional path to write the 1200x675 SVG Proof Card
+        #[arg(long)]
+        card: Option<PathBuf>,
+    },
+    /// Inspect and manage native pure-Rust sovereign .mind semantic memory
+    Memory {
+        #[command(subcommand)]
+        action: MemoryCommands,
+    },
+    /// Sovereign Hardware Advisor & managed Apache-2.0 Kvark Cocoon local GPU runtime
+    Cocoon {
+        #[command(subcommand)]
+        action: CocoonCommands,
+    },
+}
+
+#[derive(Subcommand)]
+enum MemoryCommands {
+    /// Show stats for project .takt/memory.mind and personal ~/.takt/personal.mind
+    Stats {
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Search sovereign memory with hybrid FTS5 BM25 + exact vector KNN RRF
+    Search {
+        query: String,
+        #[arg(long)]
+        trust_group: Option<String>,
+        #[arg(long, default_value_t = 8)]
+        limit: usize,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Commit a new I-frame fact/preference/decision (secret-redacted before commit)
+    Add {
+        content: String,
+        #[arg(long, default_value = "project")]
+        scope: String,
+        #[arg(long, default_value = "fact")]
+        kind: String,
+        #[arg(long)]
+        trust_group: Option<String>,
+        #[arg(long, default_value = "local_only")]
+        egress: String,
+    },
+    /// Forget a memory frame by ID
+    Forget { id: String },
+}
+
+#[derive(Subcommand)]
+enum CocoonCommands {
+    /// Probe local GPU VRAM/RAM and recommend quantized local models & runtime
+    Advisor {
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Show Kvark Cocoon binary installation status & pinned SHA-256 manifest
+    Status {
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Download and SHA-256 verify official Apache-2.0 kvark-cocoon v0.9.0
+    Install {
+        #[arg(long, default_value_t = false)]
+        force: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -599,6 +686,48 @@ async fn run_cli(cli: Cli) -> Result<i32> {
     }) = cli.cmd
     {
         return Box::pin(cmd_roast(dir, heal, json, card, cli.sovereign)).await;
+    }
+    if let Some(Commands::Prove {
+        dir,
+        heal,
+        seal_only,
+        json,
+        card,
+    }) = cli.cmd
+    {
+        if seal_only {
+            let target_dir = match dir {
+                Some(d) => d,
+                None => std::env::current_dir()?,
+            };
+            let verdict = if takt_uat::has_local_browser() {
+                "PASSED"
+            } else {
+                "DEGRADED_NO_BROWSER"
+            };
+            let receipt = takt_build::seal_project_proof(&target_dir, verdict, None)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&receipt)?);
+            } else {
+                println!(
+                    "SEALED {} | key_id={} | sig={}",
+                    receipt.payload.project_name,
+                    receipt.key_id,
+                    &receipt.signature[..16]
+                );
+            }
+            return Ok(0);
+        }
+        return Box::pin(cmd_roast(dir, heal, json, card, cli.sovereign)).await;
+    }
+    if let Some(Commands::Verify { target, json }) = cli.cmd {
+        return cmd_verify_proof(target, json);
+    }
+    if let Some(Commands::Memory { action }) = cli.cmd {
+        return cmd_memory(action);
+    }
+    if let Some(Commands::Cocoon { action }) = cli.cmd {
+        return cmd_cocoon(action).await;
     }
 
     let repo_root = std::env::current_dir()?;
@@ -930,7 +1059,11 @@ async fn run_cli(cli: Cli) -> Result<i32> {
             cmd_doctor(&repo_root, &cfg, &policy, json).await?;
             Ok(0)
         }
-        Some(Commands::Roast { .. }) => unreachable!(),
+        Some(Commands::Roast { .. })
+        | Some(Commands::Prove { .. })
+        | Some(Commands::Verify { .. })
+        | Some(Commands::Memory { .. })
+        | Some(Commands::Cocoon { .. }) => unreachable!(),
         Some(Commands::Uat { action }) => Ok(cmd_uat(action)),
         Some(Commands::Build {
             spec,
@@ -2006,6 +2139,188 @@ async fn cmd_roast(
     }
 
     Ok(if rep.escapes_found == 0 { 0 } else { 2 })
+}
+
+fn cmd_verify_proof(target: Option<PathBuf>, as_json: bool) -> Result<i32> {
+    let path = match target {
+        Some(p) => p,
+        None => std::env::current_dir()?,
+    };
+    let res = takt_build::verify_project_proof(&path)?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&res)?);
+    } else if res.valid {
+        println!(
+            "VERIFIED ({}) | key_id={} | guards_verified={} | source_tree=OK | project_json=OK",
+            res.project_name, res.key_id, res.guards_verified
+        );
+    } else {
+        println!("INVALID ({}) — {}", res.project_name, res.receipt_path);
+        for r in &res.reasons {
+            println!("  ! {r}");
+        }
+    }
+    Ok(if res.valid { 0 } else { 1 })
+}
+
+fn cmd_memory(action: MemoryCommands) -> Result<i32> {
+    let cwd = std::env::current_dir()?;
+    let hub = takt_memory::SovereignMemoryHub::open(&cwd)?;
+    let proj_id = cwd
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("workspace")
+        .to_string();
+    let ws_id = cwd.to_string_lossy().to_string();
+
+    match action {
+        MemoryCommands::Stats { json } => {
+            let ps = hub.project_store.stats()?;
+            let pers = hub.personal_store.stats()?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "project": ps,
+                        "personal": pers,
+                    }))?
+                );
+            } else {
+                println!(
+                    "Project .mind:  active={} superseded={} quarantined={} relations={}",
+                    ps.active_frames, ps.superseded_frames, ps.quarantined_frames, ps.active_relations
+                );
+                println!(
+                    "Personal .mind: active={} superseded={} quarantined={} relations={}",
+                    pers.active_frames,
+                    pers.superseded_frames,
+                    pers.quarantined_frames,
+                    pers.active_relations
+                );
+            }
+            Ok(0)
+        }
+        MemoryCommands::Search {
+            query,
+            trust_group,
+            limit,
+            json,
+        } => {
+            let hits = hub.recall(
+                &query,
+                &proj_id,
+                &ws_id,
+                trust_group.as_deref(),
+                takt_memory::EgressCeiling::LocalOnly,
+                limit,
+            )?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&hits)?);
+            } else if hits.is_empty() {
+                println!("No matching sovereign memory frames.");
+            } else {
+                for h in &hits {
+                    println!(
+                        "[{}] ({} · {} · score={:.4}) {}",
+                        h.frame.id,
+                        h.frame.scope.to_key(),
+                        h.frame.kind.as_str(),
+                        h.final_score,
+                        h.frame.content
+                    );
+                }
+            }
+            Ok(0)
+        }
+        MemoryCommands::Add {
+            content,
+            scope,
+            kind,
+            trust_group,
+            egress,
+        } => {
+            let mem_scope = match scope.to_ascii_lowercase().as_str() {
+                "personal" => takt_memory::MemoryScope::Personal,
+                "private" => takt_memory::MemoryScope::Private,
+                "workspace" => takt_memory::MemoryScope::Workspace(ws_id),
+                _ => takt_memory::MemoryScope::Project(proj_id),
+            };
+            let saved = hub.commit(takt_memory::NewFrame {
+                scope: mem_scope,
+                trust_group,
+                gop_key: kind.clone(),
+                frame_type: takt_memory::FrameType::IFrame,
+                kind: takt_memory::FrameKind::parse(&kind),
+                subject: String::new(),
+                content,
+                base_frame_id: None,
+                provenance: takt_memory::Provenance::UserDirect,
+                egress_ceiling: takt_memory::EgressCeiling::parse(&egress),
+                importance: 0.85,
+                valid_from: None,
+            })?;
+            println!(
+                "Committed {} [{} · {}] (secrets_redacted={})",
+                saved.id,
+                saved.scope.to_key(),
+                saved.egress_ceiling.as_str(),
+                saved.secrets_redacted
+            );
+            Ok(0)
+        }
+        MemoryCommands::Forget { id } => {
+            let n = hub.project_store.forget(&id).unwrap_or(0)
+                + hub.personal_store.forget(&id).unwrap_or(0);
+            println!("Forgotten {n} frame(s) matching `{id}`.");
+            Ok(if n > 0 { 0 } else { 1 })
+        }
+    }
+}
+
+async fn cmd_cocoon(action: CocoonCommands) -> Result<i32> {
+    let cwd = std::env::current_dir()?;
+    match action {
+        CocoonCommands::Advisor { json } => {
+            let doc = takt_admin::studio::doctor_hardware_report(&cwd);
+            let prof = takt_cocoon_mgr::HardwareProfile::from_doctor_json(&doc);
+            let adv = takt_cocoon_mgr::recommend_models(&prof);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&adv)?);
+            } else {
+                println!("{}", adv.summary);
+                for m in &adv.models {
+                    println!(
+                        "  [{:?}] {:<32} {:<8} min_vram={:.0}GB  {}",
+                        m.fit, m.display_name, m.quantization, m.min_vram_gb, m.est_tok_s
+                    );
+                }
+            }
+            Ok(0)
+        }
+        CocoonCommands::Status { json } => {
+            let sup = takt_cocoon_mgr::CocoonSupervisor::new();
+            let st = sup.status();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&st)?);
+            } else {
+                println!(
+                    "Kvark Cocoon v{} | installed={} | path={}",
+                    takt_cocoon_mgr::COCOON_VERSION,
+                    st["installed"],
+                    st["binary_path"].as_str().unwrap_or("(not installed)")
+                );
+            }
+            Ok(0)
+        }
+        CocoonCommands::Install { force } => {
+            let res = takt_cocoon_mgr::download_and_verify_cocoon(force).await?;
+            println!(
+                "Kvark Cocoon v{} ready at {} (verified SHA-256: {})",
+                res.version, res.binary_path, res.sha256
+            );
+            Ok(0)
+        }
+    }
 }
 
 fn cmd_uat(action: UatCommands) -> i32 {

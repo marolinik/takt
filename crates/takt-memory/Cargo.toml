@@ -1,0 +1,21 @@
+[package]
+name = "takt-memory"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure-Rust GluoMem-inspired sovereign semantic memory engine (.mind SQLite WAL, I/P/B frames, bitemporal graph, hybrid FTS5 + exact vector RRF, strict scope/egress/trust-group isolation)"
+
+[dependencies]
+anyhow.workspace = true
+blake3.workspace = true
+chrono.workspace = true
+regex.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+takt-core.workspace = true
+takt-scars.workspace = true
+takt-sec.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

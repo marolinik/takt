@@ -15,9 +15,12 @@ tokio.workspace = true
 url.workspace = true
 
 takt-build.workspace = true
+takt-cocoon-mgr.workspace = true
 takt-core.workspace = true
+takt-memory.workspace = true
 takt-router.workspace = true
 takt-sandbox.workspace = true
+takt-scars.workspace = true
 takt-sec.workspace = true
 takt-uat.workspace = true
 takt-web.workspace = true

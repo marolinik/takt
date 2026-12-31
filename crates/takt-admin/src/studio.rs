@@ -658,6 +658,242 @@ pub fn git_revert_all(dir: &Path) -> Result<Value> {
     }))
 }
 
+fn is_safe_git_ref(name: &str) -> bool {
+    let s = name.trim();
+    !s.is_empty()
+        && s.len() <= 80
+        && !s.starts_with('-')
+        && !s.contains("..")
+        && !s.contains(' ')
+        && !s.contains('\t')
+        && !s.contains('\n')
+        && !s.contains('\r')
+        && !s.contains('\\')
+        && !s.ends_with('/')
+        && !s.ends_with(".lock")
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.'))
+}
+
+pub fn git_branches_and_worktrees(dir: &Path) -> Result<Value> {
+    if !dir.is_dir() {
+        bail!("directory does not exist");
+    }
+    let current = run_git(dir, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .ok()
+        .filter(|(c, _, _)| *c == 0)
+        .map(|(_, s, _)| s.trim().to_string())
+        .unwrap_or_default();
+
+    let mut branches = Vec::new();
+    if let Ok((0, out, _)) = run_git(dir, &["branch", "--format=%(refname:short)"]) {
+        for line in out.lines() {
+            let b = line.trim();
+            if !b.is_empty() {
+                branches.push(json!({
+                    "name": b,
+                    "current": b == current,
+                }));
+            }
+        }
+    }
+
+    let mut remotes = Vec::new();
+    if let Ok((0, out, _)) = run_git(dir, &["remote"]) {
+        for line in out.lines() {
+            let r = line.trim();
+            if !r.is_empty() {
+                remotes.push(r.to_string());
+            }
+        }
+    }
+
+    let mut worktrees = Vec::new();
+    if let Ok((0, out, _)) = run_git(dir, &["worktree", "list", "--porcelain"]) {
+        let mut cur_path: Option<String> = None;
+        let mut cur_branch: Option<String> = None;
+        for line in out.lines().chain(std::iter::once("")) {
+            if line.trim().is_empty() {
+                if let Some(p) = cur_path.take() {
+                    worktrees.push(json!({
+                        "path": p,
+                        "branch": cur_branch.take().unwrap_or_else(|| "detached".into()),
+                    }));
+                }
+            } else if let Some(p) = line.strip_prefix("worktree ") {
+                cur_path = Some(p.trim().to_string());
+            } else if let Some(b) = line.strip_prefix("branch refs/heads/") {
+                cur_branch = Some(b.trim().to_string());
+            }
+        }
+    }
+
+    Ok(json!({
+        "ok": true,
+        "current": current,
+        "branches": branches,
+        "remotes": remotes,
+        "worktrees": worktrees,
+    }))
+}
+
+pub fn git_checkout_branch(dir: &Path, branch: &str, create: bool) -> Result<Value> {
+    if !dir.is_dir() {
+        bail!("directory does not exist");
+    }
+    let clean = branch.trim();
+    if !is_safe_git_ref(clean) {
+        bail!("invalid branch name `{branch}`");
+    }
+    let args: Vec<&str> = if create {
+        vec!["checkout", "-b", clean]
+    } else {
+        vec!["checkout", clean]
+    };
+    let (code, stdout, stderr) = run_git(dir, &args)?;
+    if code != 0 {
+        bail!("git checkout failed: {}", format!("{stdout} {stderr}").trim());
+    }
+    Ok(json!({
+        "ok": true,
+        "branch": clean,
+        "created": create,
+        "output": format!("{stdout}\n{stderr}").trim(),
+    }))
+}
+
+pub fn git_create_worktree(dir: &Path, branch: &str, custom_path: Option<&str>) -> Result<Value> {
+    if !dir.is_dir() {
+        bail!("directory does not exist");
+    }
+    let clean_branch = branch.trim();
+    if !is_safe_git_ref(clean_branch) {
+        bail!("invalid branch name `{branch}`");
+    }
+    let safe_dir_name = clean_branch.replace('/', "-");
+    let wt_path = match custom_path.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(p) => PathBuf::from(p),
+        None => dir.join(".wt").join(&safe_dir_name),
+    };
+    if let Some(parent) = wt_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let wt_str = wt_path.to_string_lossy().to_string();
+    // Check if branch already exists; if so attach it, otherwise create `-b`
+    let branch_exists = run_git(dir, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{clean_branch}")])
+        .map(|(c, _, _)| c == 0)
+        .unwrap_or(false);
+    let args: Vec<&str> = if branch_exists {
+        vec!["worktree", "add", &wt_str, clean_branch]
+    } else {
+        vec!["worktree", "add", "-b", clean_branch, &wt_str]
+    };
+    let (code, stdout, stderr) = run_git(dir, &args)?;
+    if code != 0 {
+        bail!("git worktree add failed: {}", format!("{stdout} {stderr}").trim());
+    }
+    Ok(json!({
+        "ok": true,
+        "branch": clean_branch,
+        "path": strip_unc_prefix(&wt_path),
+        "output": format!("{stdout}\n{stderr}").trim(),
+    }))
+}
+
+pub fn git_push_branch(dir: &Path, remote: &str, branch: Option<&str>, confirmed: bool) -> Result<Value> {
+    if !confirmed {
+        bail!("git push requires explicit confirmation (`confirmed: true`)");
+    }
+    if !dir.is_dir() {
+        bail!("directory does not exist");
+    }
+    let clean_remote = remote.trim();
+    if !is_safe_git_ref(clean_remote) {
+        bail!("invalid remote `{remote}`");
+    }
+    let target_branch = match branch.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(b) => {
+            if !is_safe_git_ref(b) {
+                bail!("invalid branch `{b}`");
+            }
+            b.to_string()
+        }
+        None => {
+            let (c, out, _) = run_git(dir, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+            if c != 0 || out.trim().is_empty() || out.trim() == "HEAD" {
+                bail!("cannot determine current branch to push");
+            }
+            out.trim().to_string()
+        }
+    };
+    // Strictly NEVER --force!
+    let (code, stdout, stderr) = run_git(dir, &["push", "-u", clean_remote, &target_branch])?;
+    if code != 0 {
+        bail!("git push failed: {}", format!("{stdout} {stderr}").trim());
+    }
+    Ok(json!({
+        "ok": true,
+        "remote": clean_remote,
+        "branch": target_branch,
+        "output": format!("{stdout}\n{stderr}").trim(),
+    }))
+}
+
+pub fn git_create_pr(
+    dir: &Path,
+    title: &str,
+    base: &str,
+    body: &str,
+    confirmed: bool,
+) -> Result<Value> {
+    if !confirmed {
+        bail!("opening a Pull Request requires explicit confirmation (`confirmed: true`)");
+    }
+    let clean_title = title.trim();
+    let clean_base = base.trim();
+    if clean_title.is_empty() {
+        bail!("PR title cannot be empty");
+    }
+    if !is_safe_git_ref(clean_base) {
+        bail!("invalid base branch `{base}`");
+    }
+    let mut full_body = body.trim().to_string();
+    if let Ok(ver) = takt_build::verify_project_proof(dir)
+        && ver.valid
+    {
+        full_body.push_str(&format!(
+            "\n\n---\n### TAKT Signed Proof Receipt\n- **Status:** VERIFIED (`takt-proof/2`)\n- **Signing Key ID:** `{}`\n- **Locked Guards Verified:** {}\n- **Replay locally:** `takt verify .`\n",
+            ver.key_id, ver.guards_verified
+        ));
+    }
+    let out = Command::new("gh")
+        .args([
+            "pr",
+            "create",
+            "--title",
+            clean_title,
+            "--base",
+            clean_base,
+            "--body",
+            &full_body,
+        ])
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .with_context(|| "failed running `gh pr create` (is GitHub CLI `gh` installed and authenticated?)")?;
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    if !out.status.success() {
+        bail!("gh pr create failed: {}", format!("{stdout} {stderr}").trim());
+    }
+    Ok(json!({
+        "ok": true,
+        "url": stdout.trim(),
+    }))
+}
+
 /// Runs an arbitrary test command inside `dir` synchronously and captures output for live log display.
 pub fn run_workspace_test_cmd(dir: &Path, cmd_str: &str) -> Result<(i32, String)> {
     let trimmed = cmd_str.trim();
