@@ -6,6 +6,7 @@ pub mod backend;
 pub mod capabilities;
 pub mod checkpoint;
 pub mod design_kits;
+pub mod goal_runner;
 pub mod guard_engine;
 pub mod llm_builder;
 pub mod model;
@@ -22,6 +23,10 @@ pub use agent_chat::{
 };
 pub use checkpoint::{BlobCheckpoint, capture_blob_checkpoint, restore_blob_checkpoint};
 pub use design_kits::DesignKit;
+pub use goal_runner::{
+    GoalDriveOptions, GoalDriveReport, GoalPhaseExecutor, PhaseExecContext, PhaseExecOutcome,
+    drive_goal_autonomous,
+};
 pub use guard_engine::{
     CachedGuardEntry, GuardCacheFile, GuardRunOptions, ParallelGuardRunReport,
     compute_global_invalidation_digest, compute_guard_dependency_closure, compute_guard_merkle_key,

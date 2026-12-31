@@ -2,6 +2,16 @@
 
 All notable milestones of **TAKT** are documented here.
 
+## [2.4.0] — Integral CPU-Pinned System-1 (`takt-decide` / Laya-Jev) & Transactional 72-Hour Autonomous `/goal` Engine (`takt-goal`)
+- **Integral Sovereign System-1 Engine (`crates/takt-decide`, `takt decide status|route|eval`, `/api/decide/*`):**
+  - Wire-compatible `/v1/systemone` client speaking to a local **CPU-pinned Apache-2.0 Laya** (`convaiinnovations/laya` & `laya-multilingual`, license verified in-tree, `CUDA_VISIBLE_DEVICES=""` + `--n-gpu-layers 0` -> **0 MB GPU VRAM contention** with Kvark Cocoon) or optional hosted Jev strictly gated by `llm_egress == CloudAllowed`.
+  - Enforces strict mathematical self-consistency validation (`validate_systemone_answer`) rejecting malformed/contradictory probability distributions, **upward uncertainty bias** (low confidence never down-routes), risk-keyword medium floors, large-context (`> 32k` tokens) cache protection, `SecretAirlock` masking + credential local-only isolation, and **fail-closed** CUA action selection (`abstain` on offline/uncertain, mandatory human approval on Send/Delete/Pay/Auth/Credentials).
+  - **Locked Offline Routing & Screening Eval Gate (`takt decide eval`):** Verified `24/24` (`100%`) routing accuracy vs `6/24` (`25%`) naive heuristic baseline, **`0` dangerous down-routes** (vs `14` baseline), **`100%` prompt-injection recall** (`0` false positives), and **`< 1 ms` local p95 latency**.
+  - Wired into `takt-router`, `takt-build/src/agent_chat.rs` (automatic System-1 gear notice + prompt-injection screening of recalled `.mind` passages), and `takt-build/src/goal_runner.rs` (thrashing watchdog; **Law 1:** `takt-uat` never imports `takt-decide`, `may_skip_guards == false`).
+- **Transactional 72-Hour Autonomous `/goal` Engine (`crates/takt-goal`, `takt-build/src/goal_runner.rs`, `takt goal ...`, `takt resume --goal-id`, `/api/goals/*`):**
+  - Dedicated single-writer SQLite WAL actor (`.takt/goals.db`, `PRAGMA synchronous=FULL`, `user_version=1`, `busy_timeout=5000`, `VACUUM INTO` backups) strictly separate from semantic memory (Law 2), with a tamper-evident **BLAKE3 hash-chained `goal_journal`**.
+  - DAG phase execution, deterministic `kill -9` / reboot crash recovery (`takt resume --goal-id`) preserving 100% of accepted BLAKE3 guard hashes and reconstructing fresh context from `GoalLedger` (never degraded chat compaction), hard token/USD/wall-clock (default 72h) circuit breakers, `Retry-After` + exponential backoff outage parking with sovereign-safe fallback, Law 1 mandatory full sweeps before sealing, and **Morning Progress Replay** in CLI & Studio's new **`Goals` Drawer** (plus `/goal <objective>` slash command in chat).
+
 ## [2.3.0] — Enterprise 100k-LOC Incremental Graph, Sound Merkle Cache, Parallel Guard Workers & Safe Blob Checkpoints
 - **Incremental Content-Hash AST + SQL Graph Index (`crates/takt-graph/src/incremental.rs`, `ego_graph.rs`, `takt graph`):**
   - Completely removed the legacy 2,000-file cap (`RepoGraph::build` and `RepoGraph::scan_triggers` now walk `.gitignore`-aware repositories of arbitrary size).

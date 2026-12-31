@@ -7,6 +7,8 @@ members = [
     "crates/takt-scars",
     "crates/takt-memory",
     "crates/takt-cocoon-mgr",
+    "crates/takt-decide",
+    "crates/takt-goal",
     "crates/takt-graph",
     "crates/takt-router",
     "crates/takt-sandbox",
@@ -23,7 +25,7 @@ members = [
 ]
 
 [workspace.package]
-version = "2.3.0"
+version = "2.4.0"
 edition = "2024"
 license = "Apache-2.0"
 authors = ["TAKT Contributors"]
@@ -64,6 +66,8 @@ takt-sec = { path = "crates/takt-sec" }
 takt-scars = { path = "crates/takt-scars" }
 takt-memory = { path = "crates/takt-memory" }
 takt-cocoon-mgr = { path = "crates/takt-cocoon-mgr" }
+takt-decide = { path = "crates/takt-decide" }
+takt-goal = { path = "crates/takt-goal" }
 takt-graph = { path = "crates/takt-graph" }
 takt-router = { path = "crates/takt-router" }
 takt-sandbox = { path = "crates/takt-sandbox" }
@@ -102,6 +106,8 @@ takt-sec.workspace = true
 takt-scars.workspace = true
 takt-memory.workspace = true
 takt-cocoon-mgr.workspace = true
+takt-decide.workspace = true
+takt-goal.workspace = true
 takt-graph.workspace = true
 takt-router.workspace = true
 takt-sandbox.workspace = true

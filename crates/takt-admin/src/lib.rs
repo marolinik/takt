@@ -9,6 +9,7 @@ pub mod preview_proxy;
 pub mod studio;
 pub mod v21_api;
 pub mod v22_api;
+pub mod v24_api;
 
 use crate::events::EventBus;
 use crate::preview_proxy::PreviewInspectorProxy;
@@ -804,6 +805,19 @@ async fn handle_conn(mut stream: TcpStream, state: Arc<AdminState>) -> Result<()
         ("GET", "/api/graph/stats") => {
             v22_api::handle_get_graph_stats(&mut stream, &state, &req.query).await
         }
+        ("GET", "/api/decide/status") => {
+            v24_api::handle_get_decide_status(&mut stream, &state).await
+        }
+        ("GET", "/api/decide/eval") => v24_api::handle_get_decide_eval(&mut stream).await,
+        ("POST", "/api/decide/route") => {
+            v24_api::handle_post_decide_route(&mut stream, &state, &req.body).await
+        }
+        ("GET", "/api/goals") => {
+            v24_api::handle_get_goals(&mut stream, &state, &req.query).await
+        }
+        ("POST", "/api/goals") => {
+            v24_api::handle_post_create_goal(&mut stream, &state, &req.body).await
+        }
         ("GET", "/api/capabilities") => {
             handle_get_capabilities(&mut stream, &state, &req.query).await
         }
@@ -874,6 +888,18 @@ async fn handle_dynamic_route(
         .collect();
 
     match (req.method.as_str(), segs.as_slice()) {
+        ("GET", ["api", "goals", id]) => {
+            let id = percent_decode(id);
+            v24_api::handle_get_goal_detail(stream, state, &id, &req.query).await
+        }
+        ("POST", ["api", "goals", id, "resume"]) => {
+            let id = percent_decode(id);
+            v24_api::handle_post_goal_resume(stream, state, &id, &req.body).await
+        }
+        ("POST", ["api", "goals", id, "cancel"]) => {
+            let id = percent_decode(id);
+            v24_api::handle_post_goal_cancel(stream, state, &id, &req.body).await
+        }
         ("GET", ["api", "builds", id]) => {
             let id = percent_decode(id);
             match find_build_record(state, &id) {

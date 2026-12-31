@@ -361,6 +361,91 @@ enum Commands {
         #[command(subcommand)]
         action: GraphCommands,
     },
+    /// Integral CPU-pinned System-1 decision engine (Laya / Jev routing, screening & eval gate)
+    Decide {
+        #[command(subcommand)]
+        action: DecideCommands,
+    },
+    /// Transactional 72-hour autonomous /goal ledger, budgets & Morning Progress Replay
+    Goal {
+        #[command(subcommand)]
+        action: GoalCommands,
+    },
+    /// Crash-recover and resume an interrupted autonomous /goal from .takt/goals.db
+    Resume {
+        /// Goal ID recorded in .takt/goals.db
+        #[arg(long = "goal-id")]
+        goal_id: String,
+        /// Output machine-readable JSON
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum DecideCommands {
+    /// Show CPU-pinned Laya status, egress policy, and locked offline eval gate summary
+    Status {
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Route a prompt through System-1 (difficulty tier, specialty, gear & notice)
+    Route {
+        prompt: String,
+        #[arg(long, default_value_t = 0)]
+        context_tokens: usize,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Run the locked offline routing + prompt-injection evaluation gate
+    Eval {
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum GoalCommands {
+    /// Create a new transactional /goal in .takt/goals.db with hard token/USD/wall-clock caps
+    Start {
+        objective: String,
+        #[arg(long)]
+        title: Option<String>,
+        /// Optional pipe-separated phases: "P1:Schema|P2:API|P3:UI"
+        #[arg(long)]
+        phases: Option<String>,
+        #[arg(long, default_value_t = 72)]
+        max_hours: u64,
+        #[arg(long, default_value_t = 25.0)]
+        max_cost: f64,
+        #[arg(long, default_value_t = 2_000_000)]
+        max_tokens: u64,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// List all transactional /goal runs stored in .takt/goals.db
+    List {
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Show authoritative status & BLAKE3 journal chain verification for a goal
+    Status {
+        goal_id: String,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Print the Morning Progress Replay & authoritative resume context for a goal
+    Replay {
+        goal_id: String,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Cancel a goal cleanly in .takt/goals.db
+    Cancel {
+        goal_id: String,
+        #[arg(long, default_value = "cancelled via CLI")]
+        reason: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -754,6 +839,15 @@ async fn run_cli(cli: Cli) -> Result<i32> {
     if let Some(Commands::Graph { action }) = cli.cmd {
         return cmd_graph(action);
     }
+    if let Some(Commands::Decide { action }) = cli.cmd {
+        return cmd_decide(action, cli.sovereign).await;
+    }
+    if let Some(Commands::Goal { action }) = cli.cmd {
+        return cmd_goal(action);
+    }
+    if let Some(Commands::Resume { goal_id, json }) = cli.cmd {
+        return cmd_resume_goal(&goal_id, json);
+    }
 
     let repo_root = std::env::current_dir()?;
     let mut cfg = TaktConfig::load_or_default(&repo_root)?;
@@ -1089,7 +1183,10 @@ async fn run_cli(cli: Cli) -> Result<i32> {
         | Some(Commands::Verify { .. })
         | Some(Commands::Memory { .. })
         | Some(Commands::Cocoon { .. })
-        | Some(Commands::Graph { .. }) => unreachable!(),
+        | Some(Commands::Graph { .. })
+        | Some(Commands::Decide { .. })
+        | Some(Commands::Goal { .. })
+        | Some(Commands::Resume { .. }) => unreachable!(),
         Some(Commands::Uat { action }) => Ok(cmd_uat(action)),
         Some(Commands::Build {
             spec,
@@ -2393,6 +2490,309 @@ fn cmd_graph(action: GraphCommands) -> Result<i32> {
             Ok(0)
         }
     }
+}
+
+async fn cmd_decide(action: DecideCommands, force_sovereign: bool) -> Result<i32> {
+    let cwd = std::env::current_dir()?;
+    let cfg = TaktConfig::load_or_default(&cwd).unwrap_or_default();
+    let effective_egress = if force_sovereign || cfg.general.is_llm_local_only() {
+        takt_core::LlmEgressPolicy::LocalOnly
+    } else {
+        takt_core::LlmEgressPolicy::CloudAllowed
+    };
+    let dcfg = takt_decide::DecideConfig::default();
+    match action {
+        DecideCommands::Status { json } => {
+            let laya = takt_decide::probe_laya_status(
+                &takt_memory::takt_home_dir(),
+                &dcfg.laya_endpoint,
+            )
+            .await;
+            let eval = takt_decide::run_locked_offline_eval();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "mode": dcfg.mode,
+                        "llm_egress": effective_egress,
+                        "laya": laya,
+                        "offline_eval": eval,
+                        "law1_never_skips_guards": true,
+                    }))?
+                );
+            } else {
+                println!(
+                    "TAKT System-1 (takt-decide): mode={:?} | egress={:?} | CPU-only (0 MB GPU VRAM) | Laya sidecar={}",
+                    dcfg.mode,
+                    effective_egress,
+                    if laya.sidecar_reachable { "LIVE" } else { "calibrated-local" }
+                );
+                println!(
+                    "Locked Offline Eval Gate: {} (routing {:.1}% vs naive {:.1}% | 0 dangerous down-routes={} | injection recall {:.1}% | p95 {} µs)",
+                    if eval.gate_passed { "PASS" } else { "FAIL" },
+                    eval.decide_accuracy * 100.0,
+                    eval.baseline_accuracy * 100.0,
+                    eval.decide_dangerous_downroutes,
+                    eval.injection_recall * 100.0,
+                    eval.p95_latency_us
+                );
+            }
+            Ok(if eval.gate_passed { 0 } else { 1 })
+        }
+        DecideCommands::Route {
+            prompt,
+            context_tokens,
+            json,
+        } => {
+            let eng = takt_decide::DecideEngine::new(dcfg, effective_egress);
+            let dec = eng
+                .route_turn(&takt_decide::RouteRequest {
+                    prompt,
+                    current_gear: Some(Gear::G1Local),
+                    context_tokens,
+                    ..Default::default()
+                })
+                .await;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&dec)?);
+            } else {
+                println!("{} ({} ms, {:?})", dec.notice, dec.latency_ms, dec.backend);
+            }
+            Ok(0)
+        }
+        DecideCommands::Eval { json } => {
+            let eval = takt_decide::run_locked_offline_eval();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&eval)?);
+            } else {
+                println!(
+                    "takt-decide Offline Eval Gate: {}",
+                    if eval.gate_passed { "PASSED" } else { "FAILED" }
+                );
+                println!(
+                    "  Routing accuracy:  {}/{} ({:.1}%) vs baseline {}/{} ({:.1}%)",
+                    eval.decide_exact_hits,
+                    eval.routing_cases,
+                    eval.decide_accuracy * 100.0,
+                    eval.baseline_exact_hits,
+                    eval.routing_cases,
+                    eval.baseline_accuracy * 100.0
+                );
+                println!(
+                    "  Dangerous down-routes: {} (baseline: {})",
+                    eval.decide_dangerous_downroutes, eval.baseline_dangerous_downroutes
+                );
+                println!(
+                    "  Injection screening: {}/{} recall ({:.1}%), {} false positives",
+                    eval.injection_true_positives,
+                    eval.injection_true_positives + eval.injection_false_negatives,
+                    eval.injection_recall * 100.0,
+                    eval.injection_false_positives
+                );
+                println!("  Local p95 latency: {} µs", eval.p95_latency_us);
+            }
+            Ok(if eval.gate_passed { 0 } else { 1 })
+        }
+    }
+}
+
+fn cmd_goal(action: GoalCommands) -> Result<i32> {
+    let cwd = std::env::current_dir()?;
+    let ledger = takt_goal::GoalLedger::open(&cwd)?;
+    match action {
+        GoalCommands::Start {
+            objective,
+            title,
+            phases,
+            max_hours,
+            max_cost,
+            max_tokens,
+            json,
+        } => {
+            let title_str = title
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| objective.chars().take(64).collect());
+            let phase_specs: Vec<takt_goal::GoalPhaseSpec> = if let Some(raw) = phases {
+                let mut prev: Option<String> = None;
+                let mut out = Vec::new();
+                for (i, part) in raw.split('|').enumerate() {
+                    let p = part.trim();
+                    if p.is_empty() {
+                        continue;
+                    }
+                    let (pid, ptitle) = p
+                        .split_once(':')
+                        .map(|(a, b)| (a.trim().to_string(), b.trim().to_string()))
+                        .unwrap_or_else(|| (format!("P{}", i + 1), p.to_string()));
+                    let deps = prev.clone().into_iter().collect();
+                    prev = Some(pid.clone());
+                    out.push(takt_goal::GoalPhaseSpec {
+                        phase_id: pid,
+                        title: ptitle.clone(),
+                        objective: format!("{ptitle} — {objective}"),
+                        depends_on: deps,
+                    });
+                }
+                out
+            } else {
+                vec![
+                    takt_goal::GoalPhaseSpec {
+                        phase_id: "P1".into(),
+                        title: "Contracts & Baseline".into(),
+                        objective: format!("Lock baseline guards for: {objective}"),
+                        depends_on: vec![],
+                    },
+                    takt_goal::GoalPhaseSpec {
+                        phase_id: "P2".into(),
+                        title: "Implementation".into(),
+                        objective: format!("Build & verify core changes for: {objective}"),
+                        depends_on: vec!["P1".into()],
+                    },
+                    takt_goal::GoalPhaseSpec {
+                        phase_id: "P3".into(),
+                        title: "Mandatory Sweep & Seal".into(),
+                        objective: format!("Mandatory full guard sweep & seal for: {objective}"),
+                        depends_on: vec!["P2".into()],
+                    },
+                ]
+            };
+            let budget = takt_goal::GoalBudget {
+                max_tokens,
+                max_cost_usd: max_cost,
+                max_wall_clock_secs: max_hours.clamp(1, 168) * 3600,
+                max_attempts_per_phase: 6,
+            };
+            let rec = ledger.create_goal(title_str, objective, phase_specs, budget)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rec)?);
+            } else {
+                println!(
+                    "Created transactional /goal `{}` ({} phases, budget: {}h / ${:.2} / {} tok)",
+                    rec.id,
+                    rec.phases.len(),
+                    rec.budget.max_wall_clock_secs / 3600,
+                    rec.budget.max_cost_usd,
+                    rec.budget.max_tokens
+                );
+                println!("Resume anytime with: takt resume --goal-id {}", rec.id);
+            }
+            Ok(0)
+        }
+        GoalCommands::List { json } => {
+            let goals = ledger.list_goals()?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&goals)?);
+            } else if goals.is_empty() {
+                println!("No goals in .takt/goals.db yet.");
+            } else {
+                for g in goals {
+                    let done = g
+                        .phases
+                        .iter()
+                        .filter(|p| p.status == takt_goal::PhaseStatus::Accepted)
+                        .count();
+                    println!(
+                        "{}  [{}]  {}/{} phases  {} tok  ${:.3}  {}",
+                        g.id,
+                        g.status.as_str(),
+                        done,
+                        g.phases.len(),
+                        g.spend.total_tokens(),
+                        g.spend.cost_usd,
+                        g.title
+                    );
+                }
+            }
+            Ok(0)
+        }
+        GoalCommands::Status { goal_id, json } => {
+            let Some(g) = ledger.get_goal(&goal_id)? else {
+                eprintln!("goal `{goal_id}` not found");
+                return Ok(1);
+            };
+            let (verified, entries) = ledger.verify_journal_chain(&goal_id)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "goal": g,
+                        "journal_verified": verified,
+                        "journal_entries": entries,
+                    }))?
+                );
+            } else {
+                println!(
+                    "Goal `{}` [{}] — BLAKE3 journal: {} ({} entries)",
+                    g.id,
+                    g.status.as_str(),
+                    if verified { "VERIFIED" } else { "TAMPERED" },
+                    entries
+                );
+                println!("{}", takt_goal::build_authoritative_resume_context(&g));
+            }
+            Ok(if verified { 0 } else { 2 })
+        }
+        GoalCommands::Replay { goal_id, json } => {
+            let replay = ledger.morning_replay(&goal_id)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&replay)?);
+            } else {
+                println!("=== TAKT Morning Progress Replay: {} ===", replay.title);
+                println!(
+                    "Status: {} | Phases: {}/{} accepted | Journal BLAKE3: {} ({} events)",
+                    replay.status.as_str(),
+                    replay.completed_phases,
+                    replay.total_phases,
+                    if replay.journal_verified { "VERIFIED" } else { "INVALID" },
+                    replay.journal_entries
+                );
+                println!(
+                    "Spend: {} / {} tok | ${:.4} / ${:.2} | {}s / {}s | Outage parks: {} | Crash recoveries: {}",
+                    replay.spend.total_tokens(),
+                    replay.budget.max_tokens,
+                    replay.spend.cost_usd,
+                    replay.budget.max_cost_usd,
+                    replay.spend.elapsed_secs,
+                    replay.budget.max_wall_clock_secs,
+                    replay.spend.outage_parks,
+                    replay.spend.crash_recoveries
+                );
+                println!("Next: {}", replay.next_action);
+            }
+            Ok(0)
+        }
+        GoalCommands::Cancel { goal_id, reason } => {
+            let g = ledger.cancel_goal(&goal_id, reason)?;
+            println!("Goal `{}` marked {}.", g.id, g.status.as_str());
+            Ok(0)
+        }
+    }
+}
+
+fn cmd_resume_goal(goal_id: &str, json: bool) -> Result<i32> {
+    let cwd = std::env::current_dir()?;
+    let ledger = takt_goal::GoalLedger::open(&cwd)?;
+    let recovery = ledger.recover_after_crash(goal_id, std::process::id())?;
+    let replay = ledger.morning_replay(goal_id)?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "recovery": recovery,
+                "replay": replay,
+            }))?
+        );
+    } else {
+        println!(
+            "Recovered goal `{}`: reset {:?} -> pending | preserved {} accepted guard(s) | BLAKE3 journal: {}",
+            recovery.goal_id,
+            recovery.recovered_phases,
+            recovery.preserved_accepted_phases,
+            if recovery.journal_verified { "VERIFIED" } else { "INVALID" }
+        );
+        println!("Next: {}", replay.next_action);
+    }
+    Ok(if recovery.journal_verified { 0 } else { 2 })
 }
 
 fn cmd_uat(action: UatCommands) -> i32 {

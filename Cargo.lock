@@ -1785,7 +1785,7 @@ dependencies = [
 
 [[package]]
 name = "takt"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1796,8 +1796,10 @@ dependencies = [
  "takt-build",
  "takt-cocoon-mgr",
  "takt-core",
+ "takt-decide",
  "takt-engine",
  "takt-git",
+ "takt-goal",
  "takt-graph",
  "takt-lsp",
  "takt-memory",
@@ -1817,7 +1819,7 @@ dependencies = [
 
 [[package]]
 name = "takt-admin"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1828,6 +1830,8 @@ dependencies = [
  "takt-build",
  "takt-cocoon-mgr",
  "takt-core",
+ "takt-decide",
+ "takt-goal",
  "takt-graph",
  "takt-memory",
  "takt-router",
@@ -1843,7 +1847,7 @@ dependencies = [
 
 [[package]]
 name = "takt-build"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1856,7 +1860,9 @@ dependencies = [
  "serde_json",
  "similar",
  "takt-core",
+ "takt-decide",
  "takt-engine",
+ "takt-goal",
  "takt-graph",
  "takt-memory",
  "takt-router",
@@ -1873,7 +1879,7 @@ dependencies = [
 
 [[package]]
 name = "takt-cocoon-mgr"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1890,7 +1896,7 @@ dependencies = [
 
 [[package]]
 name = "takt-core"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1904,8 +1910,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "takt-decide"
+version = "2.4.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "chrono",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "takt-core",
+ "takt-sec",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "takt-engine"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1930,7 +1953,7 @@ dependencies = [
 
 [[package]]
 name = "takt-git"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1945,8 +1968,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "takt-goal"
+version = "2.4.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "chrono",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "takt-core",
+ "takt-sandbox",
+ "takt-sec",
+ "tempfile",
+]
+
+[[package]]
 name = "takt-graph"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1971,7 +2010,7 @@ dependencies = [
 
 [[package]]
 name = "takt-lsp"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -1985,7 +2024,7 @@ dependencies = [
 
 [[package]]
 name = "takt-memory"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -2002,7 +2041,7 @@ dependencies = [
 
 [[package]]
 name = "takt-oracle"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "anyhow",
  "regex",
@@ -2017,7 +2056,7 @@ dependencies = [
 
 [[package]]
 name = "takt-router"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2027,6 +2066,7 @@ dependencies = [
  "serde_json",
  "similar",
  "takt-core",
+ "takt-decide",
  "takt-sec",
  "tempfile",
  "tokio",
@@ -2034,7 +2074,7 @@ dependencies = [
 
 [[package]]
 name = "takt-sandbox"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -2052,7 +2092,7 @@ dependencies = [
 
 [[package]]
 name = "takt-scars"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -2066,7 +2106,7 @@ dependencies = [
 
 [[package]]
 name = "takt-sec"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -2081,7 +2121,7 @@ dependencies = [
 
 [[package]]
 name = "takt-sovereign"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2097,7 +2137,7 @@ dependencies = [
 
 [[package]]
 name = "takt-tui"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2116,7 +2156,7 @@ dependencies = [
 
 [[package]]
 name = "takt-uat"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "regex",
  "serde",
@@ -2127,7 +2167,7 @@ dependencies = [
 
 [[package]]
 name = "takt-web"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "anyhow",
  "blake3",

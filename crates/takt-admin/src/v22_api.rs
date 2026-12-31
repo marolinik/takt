@@ -24,7 +24,7 @@ use takt_memory::{
 };
 use tokio::net::TcpStream;
 
-fn resolve_target_dir_and_id(
+pub(crate) fn resolve_target_dir_and_id(
     state: &Arc<AdminState>,
     project_id: Option<&str>,
 ) -> (PathBuf, String, String) {

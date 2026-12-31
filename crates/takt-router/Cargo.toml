@@ -13,6 +13,7 @@ serde.workspace = true
 serde_json.workspace = true
 similar.workspace = true
 takt-core.workspace = true
+takt-decide.workspace = true
 takt-sec.workspace = true
 tokio.workspace = true
 

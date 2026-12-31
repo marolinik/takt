@@ -244,18 +244,46 @@ where
         None
     };
 
-    let gear_name = req
+    let explicit_gear = req
         .gear
         .as_deref()
         .filter(|s| !s.trim().is_empty() && *s != "auto")
-        .unwrap_or(&cfg.build.builder);
-    let mut gear = gear_name_to_enum(gear_name).unwrap_or(Gear::G1Local);
+        .and_then(|s| gear_name_to_enum(s).ok());
+    let default_gear = gear_name_to_enum(&cfg.build.builder).unwrap_or(Gear::G1Local);
+    let effective_egress = if cfg.general.is_llm_local_only() {
+        takt_core::LlmEgressPolicy::LocalOnly
+    } else {
+        takt_core::LlmEgressPolicy::CloudAllowed
+    };
+    let decide = takt_decide::DecideEngine::new(
+        takt_decide::DecideConfig::default(),
+        effective_egress,
+    );
+    let route_decision = decide
+        .route_turn(&takt_decide::RouteRequest {
+            prompt: msg_text.to_string(),
+            current_gear: Some(default_gear),
+            user_override_gear: explicit_gear,
+            ..Default::default()
+        })
+        .await;
+    let mut gear = route_decision.recommended_gear;
     if cfg.general.is_llm_local_only() && gear != Gear::G1Local {
         gear = Gear::G1Local;
     }
+    chips.push(ChatChip {
+        kind: "decide".into(),
+        label: format!(
+            "System-1: {} · {}",
+            route_decision.tier.as_str(),
+            gear.short()
+        ),
+        detail: Some(route_decision.notice.clone()),
+        status: Some("ok".into()),
+    });
 
-    // Sovereign Memory (.mind) Recall — strictly respecting EgressCeiling based on target gear!
-    // LocalOnly & Private frames NEVER enter prompts sent to cloud gears.
+    // Sovereign Memory (.mind) Recall — strictly respecting EgressCeiling based on target gear
+    // AND screened by `takt-decide` against prompt injections before prompt assembly!
     let egress_target = if gear == Gear::G1Local {
         takt_memory::EgressCeiling::LocalOnly
     } else {
@@ -270,22 +298,43 @@ where
             workspace_id,
             req.trust_group.as_deref(),
             egress_target,
-            5,
+            6,
         )
         && !hits.is_empty()
     {
-        chips.push(ChatChip {
-            kind: "memory".into(),
-            label: format!("Memory ({} frame{})", hits.len(), if hits.len() == 1 { "" } else { "s" }),
-            detail: Some(
-                hits.iter()
-                    .map(|h| format!("[{}] {}", h.frame.scope.to_key(), h.frame.content))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            ),
-            status: Some("ok".into()),
-        });
-        memory_context = takt_memory::SovereignMemoryHub::format_recall_prompt(&hits);
+        let cands: Vec<takt_decide::PassageCandidate> = hits
+            .iter()
+            .map(|h| takt_decide::PassageCandidate {
+                id: h.frame.id.clone(),
+                text: h.frame.content.clone(),
+                source_untrusted: h.frame.provenance == takt_memory::Provenance::ExternalUntrusted,
+                private_scope: h.frame.scope == takt_memory::MemoryScope::Private,
+            })
+            .collect();
+        let screened = decide.screen_passages(msg_text, &cands, 5).await;
+        let safe_hits: Vec<_> = hits
+            .into_iter()
+            .filter(|h| screened.selected_ids.contains(&h.frame.id))
+            .collect();
+        if !safe_hits.is_empty() {
+            chips.push(ChatChip {
+                kind: "memory".into(),
+                label: format!(
+                    "Memory ({} frame{})",
+                    safe_hits.len(),
+                    if safe_hits.len() == 1 { "" } else { "s" }
+                ),
+                detail: Some(
+                    safe_hits
+                        .iter()
+                        .map(|h| format!("[{}] {}", h.frame.scope.to_key(), h.frame.content))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ),
+                status: Some("ok".into()),
+            });
+            memory_context = takt_memory::SovereignMemoryHub::format_recall_prompt(&safe_hits);
+        }
     }
 
     // Build focused prompt with recent chat history + AST symbol capsule (for large repos) + Design Kit + .mind recall

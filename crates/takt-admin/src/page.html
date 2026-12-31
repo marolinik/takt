@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>TAKT Studio v2.3</title>
+  <title>TAKT Studio v2.4</title>
   <link rel="stylesheet" href="/__takt/studio.css">
 </head>
 <body>
@@ -35,6 +35,9 @@
         </button>
         <button id="btn-memory-drawer" class="pill" type="button" title="Sovereign .mind Memory (Personal, Project, Private Vault &amp; Trust Groups)">
           <span id="top-memory-label">Memory</span>
+        </button>
+        <button id="btn-goals-drawer" class="pill" type="button" title="Autonomous 72h /goal Ledger, Morning Progress Replay &amp; System-1 Decide">
+          <span id="top-goals-label">Goals</span>
         </button>
         <button id="btn-skills-drawer" class="pill" type="button" title="Skills & MCP Connectors (Paste-to-Install)">
           <span id="top-caps-label">@ Skills &amp; MCP</span>
@@ -140,7 +143,7 @@
           </div>
 
           <footer class="hero-footer mono">
-            <span id="hero-engine-badge">Pure-Rust Engine v2.3 · 100k-LOC Graph · Parallel Guards · .mind Memory</span>
+            <span id="hero-engine-badge">Pure-Rust Engine v2.4 · System-1 Decide · 72h /goal · 100k-LOC Graph · .mind Memory</span>
             <span>Zero External CDN · Local-First Sovereign</span>
           </footer>
         </section>
@@ -377,6 +380,37 @@
       </div>
     </div>
   </section>
+
+  <!-- AUTONOMOUS 72h /GOAL LEDGER & MORNING REPLAY DRAWER (.takt/goals.db + System-1 Decide) -->
+  <aside id="goals-drawer" class="drawer" aria-label="Autonomous Goals and Morning Replay" hidden>
+    <div class="drawer-head">
+      <div>
+        <strong style="font-size:15px">Autonomous /goal &amp; Morning Replay</strong>
+        <div id="goals-decide-sub" class="mono" style="font-size:11.5px;color:var(--on-surface-var)">Loading System-1 Decide &amp; goals.db...</div>
+      </div>
+      <button id="btn-goals-close" class="icon-btn" type="button" aria-label="Close">&times;</button>
+    </div>
+    <div class="drawer-body">
+      <div class="card">
+        <strong style="font-size:12.5px">System-1 (takt-decide · CPU-Pinned Laya / Jev)</strong>
+        <div id="decide-eval-banner" class="mono" style="font-size:11.5px;color:var(--on-surface-var);line-height:1.45">Checking locked offline routing eval gate...</div>
+      </div>
+
+      <div class="card">
+        <strong style="font-size:12.5px">Launch Transactional 72-Hour /goal (BLAKE3 Journal + Hard Budgets)</strong>
+        <textarea id="goal-new-objective" class="textarea" rows="2" placeholder="e.g. Migrate billing service to bitemporal SQLite ledger with 0 guard regressions..."></textarea>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;justify-content:space-between">
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <label class="mono" style="font-size:11px;color:var(--on-surface-var)">Hours <input id="goal-max-hours" class="input mono" style="width:54px;height:28px;padding:0 6px" type="number" min="1" max="168" value="72"></label>
+            <label class="mono" style="font-size:11px;color:var(--on-surface-var)">Max $ <input id="goal-max-cost" class="input mono" style="width:62px;height:28px;padding:0 6px" type="number" min="0" step="1" value="25"></label>
+          </div>
+          <button id="btn-goal-create" class="pill pill-primary" style="height:28px;font-size:11.5px" type="button">+ Create /goal</button>
+        </div>
+      </div>
+
+      <div id="goals-list-wrap" style="display:flex;flex-direction:column;gap:8px"></div>
+    </div>
+  </aside>
 
   <!-- SOVEREIGN MEMORY DRAWER (.mind Pure-Rust GluoMem Engine) -->
   <aside id="memory-drawer" class="drawer" aria-label="Sovereign Semantic Memory" hidden>

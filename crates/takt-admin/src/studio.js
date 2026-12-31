@@ -497,6 +497,22 @@
       return;
     }
 
+    if (text.startsWith('/goal')) {
+      input.value = '';
+      const obj = text.slice(5).trim();
+      if (obj) {
+        try {
+          await api('/api/goals', {
+            method: 'POST',
+            body: { project_id: state.activeProjectId, objective: obj, max_hours: 72, max_cost_usd: 25 },
+          });
+          toast('Created transactional /goal in .takt/goals.db');
+        } catch (e) { toast(e.message); }
+      }
+      await openGoalsDrawer();
+      return;
+    }
+
     if (overrideText === undefined) input.value = '';
     const thread = $('chat-thread');
     const userDiv = document.createElement('div');
@@ -969,6 +985,7 @@
     $('folder-popover').hidden = true;
     $('skills-drawer').hidden = true;
     $('memory-drawer').hidden = true;
+    $('goals-drawer').hidden = true;
     $('settings-modal').hidden = true;
     $('feature-modal').hidden = true;
   }
@@ -1088,6 +1105,99 @@
         wts.appendChild(row);
       }
     } catch (_) {}
+  }
+
+  // ---------------------------------------------------------------------------
+  // Autonomous 72h /goal Ledger, Morning Replay & System-1 Decide Drawer
+  // ---------------------------------------------------------------------------
+  async function openGoalsDrawer() {
+    closeAllOverlays();
+    $('overlay-backdrop').hidden = false;
+    $('goals-drawer').hidden = false;
+    await loadGoalsDrawerContent();
+  }
+
+  async function loadGoalsDrawerContent() {
+    const pq = state.activeProjectId ? '?project=' + encodeURIComponent(state.activeProjectId) : '';
+    try {
+      const [dec, glist] = await Promise.all([
+        api('/api/decide/status'),
+        api('/api/goals' + pq),
+      ]);
+      const ev = dec.offline_eval || {};
+      const acc = Math.round((ev.decide_accuracy || 0) * 100);
+      const baseAcc = Math.round((ev.baseline_accuracy || 0) * 100);
+      $('decide-eval-banner').textContent =
+        'Eval Gate: ' + (ev.gate_passed ? 'PASSED' : 'FAILED') +
+        ' · Routing ' + acc + '% vs baseline ' + baseAcc + '%' +
+        ' · Dangerous down-routes: ' + (ev.decide_dangerous_downroutes || 0) +
+        ' · Injection recall: ' + Math.round((ev.injection_recall || 0) * 100) + '%' +
+        ' · CPU-only 0 MB VRAM · Law 1: never skips guards';
+
+      const goals = glist.goals || [];
+      $('goals-decide-sub').textContent = goals.length + ' goal(s) in .takt/goals.db · Laya CPU ' + (dec.laya && dec.laya.sidecar_reachable ? 'LIVE' : 'Calibrated Local');
+      $('top-goals-label').textContent = goals.length ? ('Goals (' + goals.length + ')') : 'Goals';
+
+      const wrap = $('goals-list-wrap');
+      wrap.innerHTML = '';
+      if (!goals.length) {
+        wrap.innerHTML = '<div style="font-size:12.5px;color:var(--on-surface-var);padding:8px">No autonomous /goal runs yet. Create a 72h goal above or type <code>/goal &lt;objective&gt;</code> in chat.</div>';
+        return;
+      }
+      for (const g of goals) {
+        const done = (g.phases || []).filter((p) => p.status === 'accepted').length;
+        const tot = (g.phases || []).length;
+        const sp = g.spend || {};
+        const card = document.createElement('div');
+        card.className = 'card';
+        card.style.padding = '10px';
+        card.innerHTML =
+          '<div class="card-row">' +
+          '<strong style="font-size:12.5px">' + esc(g.title) + '</strong>' +
+          '<span class="mono" style="font-size:11px;color:var(--primary)">' + esc(g.status) + ' · ' + done + '/' + tot + '</span>' +
+          '</div>' +
+          '<div class="mono" style="font-size:11px;color:var(--on-surface-var)">' +
+          esc(g.id) + ' · ' + ((sp.prompt_tokens || 0) + (sp.completion_tokens || 0)) + ' tok · $' + Number(sp.cost_usd || 0).toFixed(3) + ' · parks ' + (sp.outage_parks || 0) + ' · recoveries ' + (sp.crash_recoveries || 0) +
+          '</div>' +
+          '<div style="font-size:12px;line-height:1.4">' + esc(g.objective) + '</div>' +
+          '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+          '<button type="button" class="pill pill-primary" style="height:24px;font-size:11px" data-goal-act="resume" data-gid="' + esc(g.id) + '">Recover / Resume</button>' +
+          '<button type="button" class="pill" style="height:24px;font-size:11px" data-goal-act="replay" data-gid="' + esc(g.id) + '">Morning Replay</button>' +
+          '<button type="button" class="pill pill-danger" style="height:24px;font-size:11px" data-goal-act="cancel" data-gid="' + esc(g.id) + '">Cancel</button>' +
+          '</div>' +
+          '<pre class="mono" data-goal-replay="' + esc(g.id) + '" style="display:none;font-size:11px;white-space:pre-wrap;background:var(--surface-container);padding:8px;border-radius:8px;margin:4px 0 0"></pre>';
+        wrap.appendChild(card);
+      }
+      wrap.querySelectorAll('[data-goal-act]').forEach((btn) => {
+        btn.onclick = async () => {
+          const act = btn.getAttribute('data-goal-act');
+          const gid = btn.getAttribute('data-gid');
+          try {
+            if (act === 'resume') {
+              await api('/api/goals/' + encodeURIComponent(gid) + '/resume', { method: 'POST', body: { project_id: state.activeProjectId } });
+              toast('Crash-recovered goal ' + gid);
+              loadGoalsDrawerContent();
+            } else if (act === 'cancel') {
+              await api('/api/goals/' + encodeURIComponent(gid) + '/cancel', { method: 'POST', body: { project_id: state.activeProjectId } });
+              toast('Cancelled goal ' + gid);
+              loadGoalsDrawerContent();
+            } else if (act === 'replay') {
+              const det = await api('/api/goals/' + encodeURIComponent(gid) + pq);
+              const pre = wrap.querySelector('[data-goal-replay="' + CSS.escape(gid) + '"]');
+              if (pre && det.replay) {
+                pre.style.display = 'block';
+                pre.textContent =
+                  'Journal BLAKE3 Chain: ' + (det.replay.journal_verified ? 'VERIFIED' : 'INVALID') +
+                  ' (' + det.replay.journal_entries + ' entries)\nNext: ' + det.replay.next_action +
+                  '\n\n' + (det.replay.authoritative_resume_context || '');
+              }
+            }
+          } catch (e) { toast(e.message); }
+        };
+      });
+    } catch (e) {
+      $('goals-decide-sub').textContent = 'Goals error: ' + e.message;
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1351,6 +1461,26 @@
   $('btn-new-home').onclick = showFirstLaunchView;
   $('btn-rail-new').onclick = showFirstLaunchView;
   $('btn-folder-popover').onclick = openFolderPopover;
+  $('btn-goals-drawer').onclick = openGoalsDrawer;
+  $('btn-goals-close').onclick = closeAllOverlays;
+  $('btn-goal-create').onclick = async () => {
+    const obj = $('goal-new-objective').value.trim();
+    if (!obj) return toast('Enter an objective for /goal');
+    try {
+      await api('/api/goals', {
+        method: 'POST',
+        body: {
+          project_id: state.activeProjectId,
+          objective: obj,
+          max_hours: Number($('goal-max-hours').value || 72),
+          max_cost_usd: Number($('goal-max-cost').value || 25),
+        },
+      });
+      $('goal-new-objective').value = '';
+      toast('Transactional /goal created in .takt/goals.db');
+      loadGoalsDrawerContent();
+    } catch (e) { toast(e.message); }
+  };
   $('btn-memory-drawer').onclick = openMemoryDrawer;
   $('btn-memory-close').onclick = closeAllOverlays;
   $('btn-mem-search').onclick = loadMemoryDrawerContent;
