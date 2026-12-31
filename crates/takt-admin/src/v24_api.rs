@@ -318,3 +318,43 @@ pub(crate) async fn handle_post_goal_cancel(
         Err(e) => write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await,
     }
 }
+
+// ---------------------------------------------------------------------------
+// 3. Feature-Gated External Desktop Computer Use (`takt-cua`, `--features cua`)
+// ---------------------------------------------------------------------------
+
+pub(crate) async fn handle_get_cua_status(stream: &mut TcpStream) -> Result<()> {
+    #[cfg(feature = "cua")]
+    {
+        let preflight = tokio::task::spawn_blocking(takt_cua::probe_os_capabilities).await?;
+        write_json(
+            stream,
+            200,
+            "OK",
+            &json!({
+                "enabled": true,
+                "plugin": "takt-cua",
+                "preflight": preflight,
+                "fail_closed_approval": true,
+                "max_candidates": takt_cua::MAX_TOTAL_CANDIDATES,
+                "watchdog_ms": takt_cua::A11Y_WATCHDOG_MS,
+            }),
+        )
+        .await
+    }
+    #[cfg(not(feature = "cua"))]
+    {
+        write_json(
+            stream,
+            200,
+            "OK",
+            &json!({
+                "enabled": false,
+                "plugin": "takt-cua",
+                "note": "Optional pure-Rust Desktop CUA plugin is feature-gated (--features cua) to keep base takt < 16 MiB and gated on Authenticode / Apple Developer ID signing.",
+                "fail_closed_approval": true,
+            }),
+        )
+        .await
+    }
+}

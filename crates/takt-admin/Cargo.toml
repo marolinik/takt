@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = []
+cua = ["dep:takt-cua"]
+
 [dependencies]
 anyhow.workspace = true
 blake3.workspace = true
@@ -19,6 +23,7 @@ takt-cocoon-mgr.workspace = true
 takt-core.workspace = true
 takt-decide.workspace = true
 takt-goal.workspace = true
+takt-cua = { workspace = true, optional = true }
 takt-graph.workspace = true
 takt-memory.workspace = true
 takt-router.workspace = true

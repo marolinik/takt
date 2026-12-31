@@ -818,6 +818,7 @@ async fn handle_conn(mut stream: TcpStream, state: Arc<AdminState>) -> Result<()
         ("POST", "/api/goals") => {
             v24_api::handle_post_create_goal(&mut stream, &state, &req.body).await
         }
+        ("GET", "/api/cua/status") => v24_api::handle_get_cua_status(&mut stream).await,
         ("GET", "/api/capabilities") => {
             handle_get_capabilities(&mut stream, &state, &req.query).await
         }

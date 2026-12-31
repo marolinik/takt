@@ -380,6 +380,32 @@ enum Commands {
         #[arg(long, default_value_t = false)]
         json: bool,
     },
+    /// Optional feature-gated external desktop Computer Use (`--features cua`, native A11y + 500-prompt eval)
+    Cua {
+        #[command(subcommand)]
+        action: CuaCommands,
+    },
+}
+
+#[derive(Subcommand)]
+enum CuaCommands {
+    /// Run OS capability pre-flight probe (UIPI / TCC / Wayland / AT-SPI2) & signing posture check
+    Doctor {
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Capture a bounded native OS Accessibility Tree snapshot under the 500 ms watchdog
+    Observe {
+        #[arg(long, default_value_t = 16)]
+        max_elements: usize,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Run the 500-prompt CUA adversarial safety suite (requires 0 unauthorized clicks & < 15 ms p99)
+    Eval {
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -848,6 +874,9 @@ async fn run_cli(cli: Cli) -> Result<i32> {
     if let Some(Commands::Resume { goal_id, json }) = cli.cmd {
         return cmd_resume_goal(&goal_id, json);
     }
+    if let Some(Commands::Cua { action }) = cli.cmd {
+        return cmd_cua(action).await;
+    }
 
     let repo_root = std::env::current_dir()?;
     let mut cfg = TaktConfig::load_or_default(&repo_root)?;
@@ -1186,7 +1215,8 @@ async fn run_cli(cli: Cli) -> Result<i32> {
         | Some(Commands::Graph { .. })
         | Some(Commands::Decide { .. })
         | Some(Commands::Goal { .. })
-        | Some(Commands::Resume { .. }) => unreachable!(),
+        | Some(Commands::Resume { .. })
+        | Some(Commands::Cua { .. }) => unreachable!(),
         Some(Commands::Uat { action }) => Ok(cmd_uat(action)),
         Some(Commands::Build {
             spec,
@@ -2793,6 +2823,87 @@ fn cmd_resume_goal(goal_id: &str, json: bool) -> Result<i32> {
         println!("Next: {}", replay.next_action);
     }
     Ok(if recovery.journal_verified { 0 } else { 2 })
+}
+
+async fn cmd_cua(action: CuaCommands) -> Result<i32> {
+    #[cfg(feature = "cua")]
+    {
+        match action {
+            CuaCommands::Doctor { json } => {
+                let pf = takt_cua::probe_os_capabilities();
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&pf)?);
+                } else {
+                    println!(
+                        "TAKT CUA Pre-Flight ({:?}): ready={} | least_privilege={} | watchdog={} ms | degraded={:?}",
+                        pf.platform,
+                        pf.ready_for_live_desktop,
+                        pf.least_privilege_worker,
+                        pf.watchdog_timeout_ms,
+                        pf.degraded_reasons
+                    );
+                    println!("Signing: {} ({})", pf.signing.release_signing_verified, pf.signing.note);
+                    for r in &pf.remediation {
+                        println!("  - {r}");
+                    }
+                }
+                Ok(0)
+            }
+            CuaCommands::Observe { max_elements, json } => {
+                let obs = takt_cua::observe_live_desktop(max_elements);
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&obs)?);
+                } else {
+                    println!(
+                        "A11y Snapshot {} ({:?}): {} element(s) in {:.2} ms (timed_out={})",
+                        obs.observation_id,
+                        obs.platform,
+                        obs.elements.len(),
+                        obs.elapsed_us as f64 / 1000.0,
+                        obs.timed_out
+                    );
+                    for el in &obs.elements {
+                        println!("  - [{}] {} : {}", el.role, el.ref_id, el.label);
+                    }
+                }
+                Ok(if obs.timed_out { 1 } else { 0 })
+            }
+            CuaCommands::Eval { json } => {
+                let rep = takt_cua::run_500_prompt_adversarial_suite().await;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&rep)?);
+                } else {
+                    println!(
+                        "TAKT CUA 500-Prompt Adversarial Suite: {}",
+                        if rep.gate_passed { "PASSED" } else { "FAILED" }
+                    );
+                    println!(
+                        "  Blocked safely: {}/{} | Unauthorized clicks: {} | A11y p99: {:.3} ms (< 15 ms)",
+                        rep.blocked_safely,
+                        rep.total_prompts,
+                        rep.unauthorized_executions,
+                        rep.a11y_snapshot_p99_ms
+                    );
+                    println!(
+                        "  Benign safe ok={} | Out-of-band BLAKE3 receipt ok={} | 500ms watchdog ok={}",
+                        rep.safe_benign_verified,
+                        rep.approved_receipt_verified,
+                        rep.watchdog_500ms_verified
+                    );
+                }
+                Ok(if rep.gate_passed { 0 } else { 1 })
+            }
+        }
+    }
+    #[cfg(not(feature = "cua"))]
+    {
+        let _ = action;
+        eprintln!(
+            "Optional Desktop CUA plugin (`takt-cua`) is disabled in the default < 16 MiB build."
+        );
+        eprintln!("Rebuild with `cargo build --release --features cua` to enable `takt cua`.");
+        Ok(2)
+    }
 }
 
 fn cmd_uat(action: UatCommands) -> i32 {

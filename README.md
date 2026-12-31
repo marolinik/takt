@@ -8,7 +8,7 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-10b981.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Built%20with-Pure%20Rust-10b981.svg)](Cargo.toml)
-[![Version](https://img.shields.io/badge/Release-v2.4.0-10b981.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Release-v2.5.0-10b981.svg)](CHANGELOG.md)
 [![Local-First](https://img.shields.io/badge/Privacy-Sovereign%20Local--First-0f172a.svg)](SECURITY.md)
 
 <br/>
@@ -55,6 +55,7 @@ Every AI coding demo looks magical on prompt #1 — and collapses on prompt #4:
 9. **Hardware Advisor, Managed Kvark Cocoon Sidecar (`takt-cocoon-mgr`, `takt cocoon`) & Full Git/Worktrees** — Probes your GPU VRAM/RAM/OS via `takt doctor --json` to rank fitting quantized models (`Kvark-Sparkle-2.1`, `Qwen4-35B-A3B`, `Gemma-4-31B`, `DeepSeek-V4.1-Flash`, `Qwen2.5-Coder-7B`, CPU-resident `Laya System-1`), offers 1-click **SHA-256 verified** install & supervised launch of Apache-2.0 **`kvark-cocoon v0.9.0`** auto-bound to `gear1_local` (with automatic `Ollama`/`llama.cpp` fallback), and adds full branch switching, isolated `.wt/` worktrees, commits, confirmed non-force pushes, and Verified PR creation right inside Studio's `Ctrl+O` popover.
 10. **Enterprise 100k-LOC Incremental AST+SQL Graph & Sound Parallel Guard Engine (`takt-graph`, `takt-build`, `takt graph`)** — Zero 2,000-file cap; `.takt/graph_index.db` incrementally re-parses only changed Rust/TS/JS/Python/Go/SQL files, builds surgical reverse-dependency symbol capsules for `repo` monorepos, prioritizes impacted guards first for fail-fast feedback, runs bounded parallel guard workers under `SupervisedProcess`, caches unchanged isolated guards under a sound coarse-grain Merkle digest with automatic global invalidation on SQL/config/middleware/lockfile edits, enforces a mandatory full sweep before sealing `Accepted`, and protects edits with `.gitignore`-aware content-addressed blob + SQLite `VACUUM INTO` checkpoints (zero NTFS hard links).
 11. **Integral CPU-Pinned System-1 (`takt-decide` / Laya-Jev) & Transactional 72-Hour `/goal` Engine (`takt-goal`, `takt resume --goal-id`)** — Speaks wire-compatible `/v1/systemone` (CPU-pinned Apache-2.0 Laya with 0 MB GPU VRAM contention or optional hosted Jev under `CloudAllowed`) with upward uncertainty bias, risk floors, prompt-injection passage screening, and a locked offline eval gate (`100%` vs `25%` naive baseline, `0` dangerous down-routes). Pairs with an authoritative SQLite WAL `.takt/goals.db` + BLAKE3 hash-chained journal for crash-recoverable multi-day `/goal` runs with hard token/USD/72h circuit breakers, `Retry-After` outage parking, and **Morning Progress Replay** in Studio & CLI.
+12. **Optional Feature-Gated External Desktop CUA (`takt-cua`, `--features cua`)** — Native OS Accessibility Tree observer (`Windows UIA/Win32`, `macOS AXUIElement`, `Linux AT-SPI2`) on dedicated OS threads with hard `500 ms` watchdogs (`< 15 ms` p99), OS pre-flight (`UIPI`/`TCC`/`Wayland`), bounded Safe Candidate Table (`<= 32` rows), fail-closed out-of-band BLAKE3 human approval for Send/Delete/Pay/Auth/Credentials, **500/500 adversarial safety suite (`0` unauthorized clicks)**, and conditional Windows Authenticode / macOS Developer ID release signing ([docs/SIGNING.md](docs/SIGNING.md)).
 
 ---
 
@@ -223,12 +224,13 @@ See [SECURITY.md](SECURITY.md) for the complete zero-trust threat model.
 
 ## Workspace Architecture
 
-TAKT is organized as a modular 20-crate pure-Rust workspace (`21` Cargo members including root CLI):
+TAKT is organized as a modular 21-crate pure-Rust workspace (`22` Cargo members including root CLI; `takt-cua` feature-gated via `--features cua`):
 
 - `takt-admin` — Embedded zero-CDN Stitch Studio UI (`/__takt/*`), desktop launcher, multiplexed `/api/events` SSE streamer, isolated Click-to-Edit preview proxy, Memory Drawer, **Goals & Morning Replay Drawer**, Cocoon Advisor modal, Git/Worktree popover, Proof Card SVG generator, and standalone Docker exporter
 - `takt-build` — Multi-milestone orchestrator, conversational surgical-edit agent, Roast & Heal engine, autonomous `/goal` phase runner, sound coarse-grain Merkle parallel guard runner, safe content-addressed blob + SQLite `VACUUM INTO` checkpoints, signed `takt-proof/2` receipts, and Inline Skills + hash-pinned MCP/HTTP/CLI Capabilities
 - `takt-decide` — Integral CPU-pinned System-1 decision layer (`/v1/systemone`, Apache-2.0 Laya / Jev protocol, upward uncertainty bias, risk floors, prompt-injection screening, locked offline routing eval gate, fail-closed CUA action selector; never imported by `takt-uat`)
 - `takt-goal` — Authoritative transactional SQLite WAL `/goal` ledger & BLAKE3 hash-chained `RunJournal` (`.takt/goals.db`), DAG crash recovery (`takt resume --goal-id`), hard budget circuit breakers, `Retry-After` outage parking, and Morning Progress Replay
+- `takt-cua` *(optional `--features cua`)* — Pure-Rust external desktop Computer Use via native OS Accessibility Trees (`500 ms` watchdog, `UIPI`/`TCC`/`Wayland` pre-flight, `<= 32` Safe Candidate Table, out-of-band BLAKE3 human approval, 500-prompt adversarial safety suite)
 - `takt-memory` — Self-contained pure-Rust GluoMem `.mind` engine over SQLite WAL (I/P/B frames, bitemporal Knowledge Graph, hybrid FTS5 + exact vector KNN RRF, SecretAirlock redaction, taint quarantine, Trust Groups, and SQL-enforced egress ceilings)
 - `takt-cocoon-mgr` — Local GPU/RAM hardware advisor and SHA-256 verified Apache-2.0 `kvark-cocoon` sidecar lifecycle manager
 - `takt-uat` — `takt-uat/2` visible + sealed acceptance contract runner, managed HTTP server lifecycle with `stderr` capture, HTTP Hostile Probe fuzzer, and pure-Rust CDP headless browser verifier

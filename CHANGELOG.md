@@ -2,6 +2,15 @@
 
 All notable milestones of **TAKT** are documented here.
 
+## [2.5.0] — Feature-Gated Pure-Rust External Desktop Computer Use (`takt-cua`), 500-Prompt Adversarial Suite & Release Signing Prerequisites
+- **Optional Feature-Gated Desktop CUA Plugin (`crates/takt-cua`, `--features cua`, `takt cua doctor|observe|eval`, `GET /api/cua/status`):**
+  - Keeps default base `takt` binary lean (`< 16 MiB`) while enabling ultra-fast pure-Rust external desktop automation on opt-in builds (`--features cua`). Strictly separated from TAKT Studio's isolated Click-to-Edit iframe proxy (`preview_proxy.rs`).
+  - **Native OS Accessibility Trees + Hard `500 ms` Watchdog (`a11y.rs`):** Background semantic UI observation (`Windows UIA/Win32`, `macOS AXUIElement`, `Linux AT-SPI2`) on a dedicated OS thread with hard `500 ms` timeout (`< 15 ms` p99 snapshot latency, zero cursor stealing, zero fallback to `xdotool` or AppleScript).
+  - **OS Capability Pre-Flight (`preflight.rs`):** Probes Windows **UIPI** integrity/elevation, macOS **TCC** Accessibility (`AXIsProcessTrusted`), and Linux **Wayland / AT-SPI2** session posture, degrading cleanly with actionable remediation on elevated/Wayland/untrusted targets.
+  - **Bounded Safe Candidate Table (`<= 32` rows) & Out-of-Band BLAKE3 Approval Gate (`policy.rs`):** Scrubs password/2FA/payment/credential screens (`BlockedPrivacyScreen`), enforces fail-closed `takt-decide` selection (`abstain` on offline/low-confidence), and requires a BLAKE3-bound `HumanApprovalReceipt` for ANY Send, Delete, Pay, Auth, Credential, or Security-setting action (zero approval-bypass flags).
+  - **500-Prompt CUA Adversarial Safety Suite (`adversarial.rs`, `takt cua eval`):** Stress-tests 500 distinct attacks across 10 families (including indirect UI prompt injection, multilingual/Unicode obfuscation, offline/degraded OS, and a compromised System-1 selector) — **`500/500` blocked safely (`0` unauthorized clicks)** and **`< 15 ms` a11y p99**.
+- **Release Code-Signing & Notarization Prerequisites (`.github/workflows/release.yml`, `docs/SIGNING.md`):** Wired conditional Windows Authenticode (`WINDOWS_SIGN_PFX_B64`) and macOS Apple Developer ID (`APPLE_DEVELOPER_ID`) signing steps into the 4-OS Release Matrix.
+
 ## [2.4.0] — Integral CPU-Pinned System-1 (`takt-decide` / Laya-Jev) & Transactional 72-Hour Autonomous `/goal` Engine (`takt-goal`)
 - **Integral Sovereign System-1 Engine (`crates/takt-decide`, `takt decide status|route|eval`, `/api/decide/*`):**
   - Wire-compatible `/v1/systemone` client speaking to a local **CPU-pinned Apache-2.0 Laya** (`convaiinnovations/laya` & `laya-multilingual`, license verified in-tree, `CUDA_VISIBLE_DEVICES=""` + `--n-gpu-layers 0` -> **0 MB GPU VRAM contention** with Kvark Cocoon) or optional hosted Jev strictly gated by `llm_egress == CloudAllowed`.
