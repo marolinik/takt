@@ -114,14 +114,34 @@ fn u1_and_u2_studio_fs_git_live_jobs_and_headless_chrome_workbench() {
 
     let adm = spawn_admin(&ws, &home);
 
-    // 1. Auth & zero external URLs in 3-pane Studio HTML
+    // 1. Auth & zero external URLs across modular Studio HTML + CSS + JS assets
     assert_eq!(http_req(adm.port, "GET", "/api/projects", None, None).0, 401);
     let (st, html) = http_req(adm.port, "GET", "/", Some(&adm.token), None);
     assert_eq!(st, 200);
-    assert!(html.contains("Live Activity Stream"));
-    assert!(html.contains("Git Changes"));
+    assert!(html.contains("TAKT Studio v2.1"));
+    assert!(html.contains("/__takt/studio.css"));
+    assert!(html.contains("/__takt/studio.js"));
+    assert!(html.contains("Workspaces &amp; Apps"));
     assert!(!html.to_ascii_lowercase().contains("http://"));
     assert!(!html.to_ascii_lowercase().contains("https://"));
+
+    let (st_css, css) = http_req(adm.port, "GET", "/__takt/studio.css", None, None);
+    assert_eq!(st_css, 200);
+    assert!(!css.to_ascii_lowercase().contains("http://"));
+    assert!(!css.to_ascii_lowercase().contains("https://"));
+
+    let (st_js, js) = http_req(adm.port, "GET", "/__takt/studio.js", None, None);
+    assert_eq!(st_js, 200);
+    assert!(!js.to_ascii_lowercase().contains("http://"));
+    assert!(!js.to_ascii_lowercase().contains("https://"));
+
+    // 1b. Hardware doctor & Design Kits endpoints work out-of-the-box
+    let (st_doc, doc_body) = http_req(adm.port, "GET", "/api/doctor", Some(&adm.token), None);
+    assert_eq!(st_doc, 200, "{doc_body}");
+    assert!(doc_body.contains("cpu_cores"));
+    let (st_kits, kits_body) = http_req(adm.port, "GET", "/api/design-kits", Some(&adm.token), None);
+    assert_eq!(st_kits, 200, "{kits_body}");
+    assert!(kits_body.contains("broadcast-bold"));
 
     // 2. Real Folder Browser + File Explorer + Safe File Reader
     let (st, ws_body) = http_req(adm.port, "GET", "/api/workspace", Some(&adm.token), None);
@@ -203,27 +223,52 @@ fn u1_and_u2_studio_fs_git_live_jobs_and_headless_chrome_workbench() {
     }
     assert!(job_done, "live job did not succeed in time");
 
-    // 5. Real Headless Chrome 3-Pane Studio E2E check!
+    // 5. Real Headless Chrome Stitch 2-Pane Studio E2E check!
     if takt_uat::has_local_browser() {
         let mut sess = takt_uat::CdpSession::launch(15).expect("launch headless browser");
         sess.navigate(&adm.url, Duration::from_secs(10)).unwrap();
-        sess.wait_for_selector("#live-events .ev-card", Duration::from_secs(8))
+        sess.wait_for_selector("#rail-project-list .rail-item", Duration::from_secs(8))
             .unwrap();
-        sess.wait_for_selector("#sb-git-changes .sb-item", Duration::from_secs(8))
+        sess.wait_for_selector("#hero-kit-pills button", Duration::from_secs(8))
             .unwrap();
         let body_txt = sess.body_text().unwrap();
-        assert!(body_txt.contains("mini-linear"), "sidebar must show mini-linear: {body_txt}");
-        assert!(body_txt.contains("hello.py"), "file explorer must show hello.py: {body_txt}");
-        assert!(body_txt.contains("TAKT_LIVE_STREAM_OK"), "live activity stream must display job output: {body_txt}");
+        assert!(
+            body_txt.contains("mini-linear"),
+            "workspaces rail must show mini-linear: {body_txt}"
+        );
 
-        // Open Git & Diff tab and verify diff renders
-        sess.click("#tab-git", Duration::from_secs(5)).unwrap();
-        sess.wait_for_selector("#git-diff-view .dl", Duration::from_secs(5))
+        // Open workspace repo mode from the left rail, inspect Code & Diff tabs
+        sess.click("#rail-project-list .rail-item", Duration::from_secs(5))
+            .unwrap();
+        sess.wait_for_selector("#chat-input", Duration::from_secs(6))
             .unwrap();
 
-        // Open Disk Folder Picker modal
-        sess.click("#btn-workspace-picker", Duration::from_secs(5)).unwrap();
+        sess.click("[data-stage-tab='code']", Duration::from_secs(5))
+            .unwrap();
+        sess.wait_for_selector("#code-file-tree", Duration::from_secs(6))
+            .unwrap();
+        let code_txt = sess.body_text().unwrap();
+        assert!(
+            code_txt.contains("hello.py"),
+            "file explorer must show hello.py: {code_txt}"
+        );
+
+        sess.click("[data-stage-tab='diff']", Duration::from_secs(5))
+            .unwrap();
+        sess.wait_for_selector("#diff-output .diff-add", Duration::from_secs(6))
+            .unwrap();
+        let diff_txt = sess.body_text().unwrap();
+        assert!(
+            diff_txt.contains("hello.py"),
+            "diff tab must render hello.py diff: {diff_txt}"
+        );
+
+        // Open Local Folder & Git Popover (Ctrl+O button)
+        sess.click("#btn-folder-popover", Duration::from_secs(5))
+            .unwrap();
         sess.wait_for_selector("#folder-drives button", Duration::from_secs(5))
+            .unwrap();
+        sess.wait_for_selector("#git-changed-list", Duration::from_secs(5))
             .unwrap();
         sess.drain_events(Duration::from_millis(200));
         assert!(

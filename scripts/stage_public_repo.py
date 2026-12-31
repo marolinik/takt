@@ -39,6 +39,15 @@ LEAK_PATTERNS = [
     ("aws_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
 ]
 
+# Synthetic RFC1918 examples used exclusively in unit tests validating local-LAN allowlists.
+SYNTHETIC_RFC1918_TEST_IPS = {
+    "10.0.0.1",
+    "10.0.0.42",
+    "10.1.2.3",
+    "192.168.1.50",
+    "192.168.10.20",
+}
+
 BINARY_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".exe", ".zip", ".gz", ".pdf", ".woff2"}
 
 
@@ -77,6 +86,8 @@ def audit_directory(dst: Path) -> list[str]:
             continue
         for name, pat in LEAK_PATTERNS:
             for m in pat.finditer(text):
+                if name == "private_lan_ip" and m.group(0) in SYNTHETIC_RFC1918_TEST_IPS:
+                    continue
                 line_no = text.count("\n", 0, m.start()) + 1
                 findings.append(f"[{name}] {rel}:{line_no} -> {m.group(0)}")
     return findings

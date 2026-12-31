@@ -2,6 +2,11 @@
 
 All notable milestones of **TAKT** are documented here.
 
+## [2.1.1] — Full Cross-OS CI Alignment, Git Popover Fix & Release Binary Size Guard
+- **Studio `Ctrl+O` Git Status Display Fix (`takt-admin/src/studio.js`):** Read `dirty_files` from `/api/git/status` in both the top-bar branch badge and `Ctrl+O` popover list so modified files always appear immediately.
+- **Integration Test Suite Updated for Stitch v2.1 (`tests/v2_admin_ui_laws.rs`, `tests/v2_ux_addiction_bench.rs`):** Verified modular `/__takt/studio.{css,js}` zero-external-URL guarantees, `/api/doctor`, `/api/design-kits`, retirement of legacy `/api/flow` (`404`), and Headless Chrome `1440×900` Stitch Hero Canvas, Workspace sticky composer, Code/Diff stage tabs, Skills Drawer, and `Ctrl+O` Folder & Git Popover.
+- **CI Binary Budget Gate (`.github/workflows/ci.yml`):** Enforces the `< 16 MiB` base release binary budget on Ubuntu, macOS, and Windows.
+
 ## [2.1.0] — Stitch 2-Pane Chat-First Studio, `⚡ Roast & Heal`, Click-to-Edit & Full Security Hardening
 - **Zero-Config `⚡ Roast & Heal Any Vibe-Coded App` (`takt roast`, `takt-build/src/roast.rs`, Studio Break It Arena):** Point at any existing Cursor, Lovable, Bolt, v0, or Claude Code folder with zero config. Auto-discovers runnable start commands and `/api/*` routes, streams live hostile HTTP probes (`malformed JSON`, `XSS`, `int64` overflow, `HTTP 5xx`, crashes) plus headless Chrome CDP DOM/console/320px audits, renders a shareable `1200×675` **Crimson Vibe-Code Autopsy Card**, and with 1 click (`--heal` / `Auto-Heal & Seal BLAKE3 Proof`) repairs every escape live and flips the card to **Emerald (`0 ESCAPES · BLAKE3 SEALED`)**.
 - **Stitch 2-Pane Chat-First Agent Studio (`takt-admin`):** Rebuilt Studio UI on the Google Stitch `v2.1` design system (dark-first neutral surfaces + full Light-mode token parity, modular `/__takt/*` assets with zero external URLs, left Workspaces rail, read-only `Ctrl+O` Local Folder & Git Diff popover, viewport-locked sticky bottom Universal Composer, removed Flow/Addiction Score & SFX telemetry completely).

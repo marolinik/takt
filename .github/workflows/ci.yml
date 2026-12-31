@@ -26,6 +26,17 @@ jobs:
         run: cargo test --workspace
       - name: Build optimized release binary
         run: cargo build --release
+      - name: Enforce base binary size budget (< 16 MiB)
+        shell: bash
+        run: |
+          BIN="target/release/takt"
+          [ -f "target/release/takt.exe" ] && BIN="target/release/takt.exe"
+          BYTES=$(wc -c < "$BIN")
+          echo "Release binary size: $BYTES bytes"
+          if [ "$BYTES" -gt 16777216 ]; then
+            echo "ERROR: release binary exceeds 16 MiB budget ($BYTES bytes)"
+            exit 1
+          fi
       - name: Run reproducible harness self-benchmark
         run: ./target/release/takt bench
         shell: bash

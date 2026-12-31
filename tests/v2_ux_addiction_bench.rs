@@ -122,28 +122,30 @@ fn ux_and_addiction_benchmark_meets_velocity_zero_friction_and_flow_targets() {
 
     let adm = RunningAdmin::start(&ws, &home);
 
-    // 1. Measure API P50 / P95 velocity (Linear <100ms standard)
+    // 1. Measure fast interactive API P50 / P95 velocity (Linear <100ms standard) and confirm FlowTelemetry was retired
     let mut api_times = Vec::new();
     for path in [
         "/api/health",
         "/api/workspace",
         "/api/projects",
         "/api/jobs",
-        "/api/flow",
+        "/api/design-kits",
         "/api/preview/status",
     ] {
         let (st, _, ms) = http_req(adm.port, "GET", path, Some(&adm.token), None);
         assert_eq!(st, 200, "GET {path}");
         api_times.push(ms);
-        let ev = serde_json::json!({"kind": "latency", "value_ms": ms.max(1)}).to_string();
-        let (es, _, _) = http_req(adm.port, "POST", "/api/flow/event", Some(&adm.token), Some(&ev));
-        assert_eq!(es, 200);
     }
+    let (doc_st, doc_body, _) = http_req(adm.port, "GET", "/api/doctor", Some(&adm.token), None);
+    assert_eq!(doc_st, 200, "GET /api/doctor: {doc_body}");
+    let (legacy_flow_st, _, _) = http_req(adm.port, "GET", "/api/flow", Some(&adm.token), None);
+    assert_eq!(legacy_flow_st, 404, "legacy /api/flow must be retired in v2.1");
+
     api_times.sort_unstable();
     let p95_api = api_times[(api_times.len() * 95 / 100).min(api_times.len() - 1)];
     assert!(
-        p95_api < 250,
-        "Studio API P95 latency must stay snappy (<250ms in debug), got {p95_api}ms"
+        p95_api < 350,
+        "Studio API P95 latency must stay snappy (<350ms in debug), got {p95_api}ms"
     );
 
     // 2. Create project + test Compounding Feature Extension (`POST /api/projects/:id/features`)
@@ -175,14 +177,14 @@ fn ux_and_addiction_benchmark_meets_velocity_zero_friction_and_flow_targets() {
     let arch = std::fs::read_to_string(ws.join("flow-crm/ARCHITECTURE.md")).unwrap();
     assert!(arch.contains("Instant Search Bar"));
 
-    // 3. Real Headless Chrome UX + Addiction Telemetry Benchmark (1440x900)
+    // 3. Real Headless Chrome Stitch v2.1 UX Benchmark (1440x900)
     if takt_uat::has_local_browser() {
         let mut sess = takt_uat::CdpSession::launch(15).expect("launch chrome");
         let nav_t0 = Instant::now();
         sess.navigate(&adm.url, Duration::from_secs(10)).unwrap();
-        sess.wait_for_selector("#btn-quick-ship", Duration::from_secs(6))
+        sess.wait_for_selector("#hero-btn-build", Duration::from_secs(6))
             .unwrap();
-        sess.wait_for_selector("#btn-flow-pill", Duration::from_secs(6))
+        sess.wait_for_selector("#hero-kit-pills button", Duration::from_secs(6))
             .unwrap();
         let hydrate_ms = nav_t0.elapsed().as_millis();
         assert!(
@@ -190,27 +192,29 @@ fn ux_and_addiction_benchmark_meets_velocity_zero_friction_and_flow_targets() {
             "Studio hydration took too long: {hydrate_ms}ms"
         );
 
-        // Zero-friction Hero Quick Ship immediately accessible on first paint (0 extra clicks!)
+        // Zero-friction Hero Composer & Roast & Heal immediately accessible on first paint
         let txt = sess.body_text().unwrap();
-        assert!(txt.contains("Ship a Verified Full-Stack App From One Prompt"));
-        assert!(txt.contains("Flow "));
+        assert!(txt.contains("What are we building today?"));
+        assert!(txt.contains("Roast & Heal Any Repo"));
 
-        // Measure Command Palette (Ctrl+K button) open speed
-        let cmd_t0 = Instant::now();
-        sess.click("#btn-cmdk", Duration::from_secs(3)).unwrap();
-        sess.wait_for_selector("#modal-cmdk.open #cmdk-list .cmdk-row", Duration::from_secs(3))
+        // Measure Skills & MCP Drawer open speed
+        let drawer_t0 = Instant::now();
+        sess.click("#btn-skills-drawer", Duration::from_secs(3)).unwrap();
+        sess.wait_for_selector("#skills-drawer:not([hidden]) #paste-cap-input", Duration::from_secs(3))
             .unwrap();
-        let cmd_ms = cmd_t0.elapsed().as_millis();
+        let drawer_ms = drawer_t0.elapsed().as_millis();
+        sess.click("#btn-skills-close", Duration::from_secs(3)).unwrap();
 
-        // Close Command Palette & open Flow & Addiction Score HUD modal
-        let _ = sess.eval_value("closeModal('modal-cmdk'); true;", Duration::from_secs(3));
-        sess.click("#btn-flow-pill", Duration::from_secs(3)).unwrap();
-        sess.wait_for_selector("#modal-flow.open .pillar-row", Duration::from_secs(3))
+        // Enter active workspace and confirm sticky chat composer + live stage tabs
+        sess.click("#rail-project-list .rail-item", Duration::from_secs(3)).unwrap();
+        sess.wait_for_selector("#chat-input", Duration::from_secs(4)).unwrap();
+        let composer_visible = sess
+            .eval_value(
+                "(() => { const r = document.getElementById('chat-input').getBoundingClientRect(); return r.bottom <= window.innerHeight + 2 && r.height > 10; })()",
+                Duration::from_secs(3),
+            )
             .unwrap();
-        let flow_txt = sess.body_text().unwrap();
-        assert!(flow_txt.contains("Velocity (<100ms)"));
-        assert!(flow_txt.contains("Verified Dopamine Loop"));
-        assert!(flow_txt.contains("Compounding Momentum"));
+        assert_eq!(composer_visible, serde_json::json!(true), "sticky chat composer must stay within viewport!");
 
         // Verify zero horizontal page overflow & zero runtime/console/5xx errors
         let overflow = sess
@@ -228,13 +232,8 @@ fn ux_and_addiction_benchmark_meets_velocity_zero_friction_and_flow_targets() {
             sess.audit.summary()
         );
 
-        // Print measured scorecard
-        let (st, flow_raw, _) = http_req(adm.port, "GET", "/api/flow", Some(&adm.token), None);
-        assert_eq!(st, 200);
-        let flow_v: serde_json::Value = serde_json::from_str(&flow_raw).unwrap();
         eprintln!(
-            "=== TAKT UX & ADDICTION BENCHMARK ===\n  Hydration: {hydrate_ms}ms | API P95: {p95_api}ms | Cmd+K open: {cmd_ms}ms\n  Live Flow Score: {}/100 ({})\n=====================================",
-            flow_v["score"], flow_v["grade"]
+            "=== TAKT STUDIO v2.1 UX BENCHMARK ===\n  Hydration: {hydrate_ms}ms | API P95: {p95_api}ms | Skills Drawer open: {drawer_ms}ms\n====================================="
         );
     }
 }

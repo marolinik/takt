@@ -1785,7 +1785,7 @@ dependencies = [
 
 [[package]]
 name = "takt"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1814,7 +1814,7 @@ dependencies = [
 
 [[package]]
 name = "takt-admin"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1836,7 +1836,7 @@ dependencies = [
 
 [[package]]
 name = "takt-build"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1863,7 +1863,7 @@ dependencies = [
 
 [[package]]
 name = "takt-core"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1878,7 +1878,7 @@ dependencies = [
 
 [[package]]
 name = "takt-engine"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1903,7 +1903,7 @@ dependencies = [
 
 [[package]]
 name = "takt-git"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1919,7 +1919,7 @@ dependencies = [
 
 [[package]]
 name = "takt-graph"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1941,7 +1941,7 @@ dependencies = [
 
 [[package]]
 name = "takt-lsp"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "serde",
@@ -1955,7 +1955,7 @@ dependencies = [
 
 [[package]]
 name = "takt-oracle"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "regex",
@@ -1970,7 +1970,7 @@ dependencies = [
 
 [[package]]
 name = "takt-router"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1987,7 +1987,7 @@ dependencies = [
 
 [[package]]
 name = "takt-sandbox"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -2005,7 +2005,7 @@ dependencies = [
 
 [[package]]
 name = "takt-scars"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -2019,7 +2019,7 @@ dependencies = [
 
 [[package]]
 name = "takt-sec"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -2034,7 +2034,7 @@ dependencies = [
 
 [[package]]
 name = "takt-sovereign"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2050,7 +2050,7 @@ dependencies = [
 
 [[package]]
 name = "takt-tui"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2069,7 +2069,7 @@ dependencies = [
 
 [[package]]
 name = "takt-uat"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "regex",
  "serde",
@@ -2080,7 +2080,7 @@ dependencies = [
 
 [[package]]
 name = "takt-web"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "blake3",

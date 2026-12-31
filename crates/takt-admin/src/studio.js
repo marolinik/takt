@@ -240,7 +240,7 @@
     const base = (wsPath || '').split(/[\\/]/).filter(Boolean).pop() || 'Open Folder';
     const g = git || {};
     const branch = g.is_repo && g.branch ? ' / ' + g.branch : '';
-    const changedN = (g.changed || []).length;
+    const changedN = (g.dirty_files || g.changed || []).length;
     const changed = changedN > 0 ? ' • ' + changedN + ' changes' : '';
     $('top-folder-label').textContent = base + branch + changed;
   }
@@ -1034,7 +1034,7 @@
       $('git-branch-pill').textContent = gs.is_repo ? (gs.branch || 'main') : 'no git repo';
       const wrap = $('git-changed-list');
       wrap.innerHTML = '';
-      const files = gs.changed || [];
+      const files = gs.dirty_files || gs.changed || [];
       if (!files.length) {
         wrap.innerHTML = '<div style="color:var(--on-surface-var)">Clean working tree (0 modified files).</div>';
         return;
@@ -1045,7 +1045,7 @@
         div.style.padding = '5px 8px';
         div.style.borderRadius = '7px';
         div.style.background = 'var(--surface-low)';
-        div.innerHTML = '<span>' + esc(f.path || f) + '</span><span style="color:var(--warning)">' + esc(f.status || 'M') + '</span>';
+        div.innerHTML = '<span>' + esc(f.path || f) + '</span><span style="color:var(--warning)">' + esc(f.code || f.status || 'M') + '</span>';
         wrap.appendChild(div);
       }
     } catch (_) {}
