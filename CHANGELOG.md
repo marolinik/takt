@@ -2,6 +2,11 @@
 
 All notable milestones of **TAKT** are documented here.
 
+## [3.0.1] — macOS `takt demo` Fast Loopback Bind & Cross-OS Python 3 Resolver Fix
+- **macOS `takt demo` Zero-Delay HTTP Bind (`crates/takt-build/src/demo.rs`):** Subclassed `http.server.ThreadingHTTPServer` (`FastSrv`) overriding `server_bind` to bypass `socket.getfqdn()` reverse-DNS/mDNS stalls (`15–30 s` on macOS runners), added explicit `Content-Length` on `/health`, and accepted positional `${PORT}` alongside `PORT` env.
+- **Verified Cross-OS Python 3 Auto-Detection (`crates/takt-build/src/roast.rs`):** Replaced raw PATH presence checks with verified `Python 3` executable probing (`python3` / `python` / `py`, plus `%LOCALAPPDATA%\Programs\Python` fallback on Windows) so broken OS shims never hijack `takt roast` or `takt demo`; bumped non-Rust roast readiness timeout from `12 s` to `20 s`.
+- **Self-Diagnosing Health-Check Errors (`crates/takt-uat/src/v2.rs`):** Included the resolved server program name in `ManagedServer::spawn_and_wait` timeout diagnostics.
+
 ## [3.0.0] — Sovereign Team Ecosystem, Portable Encrypted `.mind` Archives, Opt-In Guard Packs, GitHub PR Proof Action & 30s Zero-Key Interactive Demo
 - **100% Self-Contained Encrypted Portable `.mind` Archive Export/Import (`crates/takt-memory/src/portable.rs`, `takt memory export|import`, `/api/memory/export|import`):**
   - Pure-Rust Encrypt-then-MAC (`takt-mind-archive/1`: 64,000-round BLAKE3 KDF + keyed BLAKE3 XOF stream cipher + constant-time BLAKE3 MAC verified fail-closed before decryption) — zero external server, zero external crypto crates, 100% air-gap compatible between your own machines.

@@ -19,15 +19,23 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::Instant;
 
-const BUGGY_VIBE_APP_PY: &str = r#"import http.server, json, os, sys
-PORT = int(os.environ.get("PORT", "8000"))
+const BUGGY_VIBE_APP_PY: &str = r#"import http.server, json, os, socketserver, sys
+PORT = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else int(os.environ.get("PORT", "8000"))
 ITEMS = [{"id": 1, "title": "Ship v3.0"}]
+
+class FastSrv(http.server.ThreadingHTTPServer):
+    allow_reuse_address = True
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = "127.0.0.1"
+        self.server_port = self.server_address[1]
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args): pass
     def do_GET(self):
         if self.path == "/health":
-            self.send_response(200); self.end_headers(); self.wfile.write(b'{"ok":true}'); return
+            b = b'{"ok":true}'
+            self.send_response(200); self.send_header("Content-Type","application/json"); self.send_header("Content-Length",str(len(b))); self.end_headers(); self.wfile.write(b); return
         if self.path == "/api/items":
             self.send_response(200); self.send_header("Content-Type","application/json"); self.end_headers()
             self.wfile.write(json.dumps({"items": ITEMS}).encode()); return
@@ -51,16 +59,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(ITEMS[-1]).encode())
 
 if __name__ == "__main__":
-    http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    FastSrv(("127.0.0.1", PORT), Handler).serve_forever()
 "#;
 
-const HEALED_APP_PY: &str = r#"import html, http.server, json, os
-PORT = int(os.environ.get("PORT", "8000"))
+const HEALED_APP_PY: &str = r#"import html, http.server, json, os, socketserver, sys
+PORT = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else int(os.environ.get("PORT", "8000"))
 ITEMS = [
     {"id": 1, "title": "Ship TAKT v3.0 Sovereign Release", "priority": "high"},
     {"id": 2, "title": "Verify BLAKE3 Regression Guards", "priority": "high"},
     {"id": 3, "title": "Audit Zero-Escape Hostile Probes", "priority": "medium"},
 ]
+
+class FastSrv(http.server.ThreadingHTTPServer):
+    allow_reuse_address = True
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = "127.0.0.1"
+        self.server_port = self.server_address[1]
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args): pass
@@ -168,7 +183,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return self._json(405, {"error": "method not allowed"})
 
 if __name__ == "__main__":
-    http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    FastSrv(("127.0.0.1", PORT), Handler).serve_forever()
 "#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

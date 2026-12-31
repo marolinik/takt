@@ -122,11 +122,7 @@ pub fn discover_roast_target(dir: &Path) -> Result<DiscoveredRoastTarget> {
     }
 
     // 2. Zero-config auto-detection for ANY vibe-coded repo (Python / Node / Rust)
-    let py_bin = ["python", "python3", "py"]
-        .into_iter()
-        .find(|b| takt_sandbox::resolve_program_on_path(b, dir).is_some())
-        .unwrap_or("python")
-        .to_string();
+    let py_bin = detect_working_python3(dir);
     if start_cmd.is_none() {
         if dir.join("app.py").is_file() {
             stack = "python-fastapi".into();
@@ -192,6 +188,57 @@ pub fn discover_roast_target(dir: &Path) -> Result<DiscoveredRoastTarget> {
         discovered_routes,
         env,
     })
+}
+
+/// Resolves a working Python 3 executable across macOS, Linux, and Windows (skipping
+/// non-functional OS app-execution stubs or Python 2 shims, and probing standard
+/// `%LOCALAPPDATA%\Programs\Python` installs on Windows if `PATH` omits Python).
+fn detect_working_python3(dir: &Path) -> String {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    for cand in ["python3", "python", "py"] {
+        if let Some(resolved) = takt_sandbox::resolve_program_on_path(cand, dir) {
+            candidates.push(resolved);
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let py_root = Path::new(&local).join("Programs").join("Python");
+            if let Ok(rd) = std::fs::read_dir(py_root) {
+                let mut dirs: Vec<std::path::PathBuf> = rd
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir())
+                    .collect();
+                dirs.sort();
+                dirs.reverse();
+                for d in dirs {
+                    let exe = d.join("python.exe");
+                    if exe.is_file() {
+                        candidates.push(exe);
+                    }
+                }
+            }
+        }
+    }
+
+    for resolved in candidates {
+        if let Ok(out) = std::process::Command::new(&resolved)
+            .arg("--version")
+            .output()
+            && out.status.success()
+        {
+            let ver = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            if ver.contains("Python 3") {
+                return resolved.to_string_lossy().to_string();
+            }
+        }
+    }
+    "python3".to_string()
 }
 
 fn scan_routes_in_dir(
@@ -369,7 +416,7 @@ fn synthesize_roast_uat(target: &DiscoveredRoastTarget) -> UatDocV2 {
             kind: "http".into(),
             start_cmd: target.start_cmd.clone(),
             health_path: target.health_path.clone(),
-            ready_timeout_s: if target.stack.starts_with("rust") { 30 } else { 12 },
+            ready_timeout_s: if target.stack.starts_with("rust") { 30 } else { 20 },
             env: target.env.clone(),
             base_url: None,
         },

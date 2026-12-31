@@ -972,7 +972,7 @@ impl ManagedServer {
             format!("\nserver stderr:\n{tail}")
         };
         Err(format!(
-            "server did not pass health check `GET {}` within {} s{suffix}",
+            "server `{program}` did not pass health check `GET {}` within {} s{suffix}",
             self.target.health_path, self.target.ready_timeout_s
         ))
     }
