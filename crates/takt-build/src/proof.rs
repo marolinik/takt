@@ -365,7 +365,7 @@ fn write_secret_file_strict(path: &Path, contents: &str) -> Result<()> {
             .mode(0o600)
             .open(path)?;
         f.write_all(contents.as_bytes())?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(unix))]
     {
