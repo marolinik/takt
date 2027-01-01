@@ -197,7 +197,7 @@ fn hex_decode(s: &str) -> Result<Vec<u8>> {
         return Err(anyhow!("invalid hex length"));
     }
     let mut out = Vec::with_capacity(raw.len() / 2);
-    for pair in raw.as_bytes().chunks_exact(2) {
+    for pair in raw.as_bytes().as_chunks::<2>().0 {
         let hi = (pair[0] as char)
             .to_digit(16)
             .ok_or_else(|| anyhow!("invalid hex char"))?;

@@ -1917,7 +1917,6 @@ dependencies = [
  "serde_json",
  "sysinfo",
  "tempfile",
- "tokio",
  "toml",
  "walkdir",
 ]

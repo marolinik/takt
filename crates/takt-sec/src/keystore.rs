@@ -122,6 +122,7 @@ pub fn default_key_store() -> Arc<dyn KeyStore> {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OsKeyStore;
 
+#[cfg(windows)]
 fn target_name(gear: &str) -> String {
     format!("takt:{gear}")
 }
@@ -256,8 +257,10 @@ mod platform {
     fn decode_win_blob(bytes: &[u8]) -> Option<String> {
         if bytes.len().is_multiple_of(2) {
             let u16s: Vec<u16> = bytes
-                .chunks_exact(2)
-                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
                 .collect();
             if let Ok(s) = String::from_utf16(&u16s) {
                 let cleaned = s.trim_end_matches('\0');

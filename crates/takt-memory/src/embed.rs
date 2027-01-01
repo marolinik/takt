@@ -81,8 +81,8 @@ pub fn dot_blob(query: &[f32; EMBED_DIM], blob: &[u8]) -> f32 {
         return 0.0;
     }
     let mut acc = 0.0f32;
-    for (i, chunk) in blob.chunks_exact(4).enumerate() {
-        let f = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+    for (i, chunk) in blob.as_chunks::<4>().0.iter().enumerate() {
+        let f = f32::from_le_bytes(*chunk);
         acc += query[i] * f;
     }
     acc
