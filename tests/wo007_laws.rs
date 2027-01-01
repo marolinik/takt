@@ -879,30 +879,19 @@ fn q5_a_guard_that_cannot_be_listed_does_not_stop_setting_aside() {
 /// for the judge, because the result hung on the order of a hash map. Two runs of ninety, twice.
 #[test]
 fn g1_green_is_said_after_the_oracle_was_green_twice() {
-    let mark = std::env::temp_dir().join(format!(
-        "wo007-g1-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    let _ = std::fs::remove_file(&mark);
     let repo = Repo::new("wo007_twice");
     // With the fix the test passes when it is run for the first time, and fails from then on.
+    // Store the run marker inside CARGO_TARGET_DIR so it persists across consecutive oracle runs
+    // under Linux `bwrap` (`--tmpfs /tmp --bind <CARGO_TARGET_DIR>`) and macOS `sandbox-exec`.
     repo.file("src/lib.rs", "pub fn double(x: i32) -> i32 {\n    x + 1\n}\n").file(
         "tests/goal.rs",
-        &format!(
-            "#[test]\nfn a_goal() {{\n    assert_eq!(wo007_twice::double(21), 42);\n    let mark = std::path::Path::new({:?});\n    assert!(!mark.exists(), \"SECOND-RUN-7731\");\n    std::fs::write(mark, \"x\").unwrap();\n}}\n",
-            mark.to_string_lossy()
-        ),
+        "#[test]\nfn a_goal() {\n    assert_eq!(wo007_twice::double(21), 42);\n    let mark = std::path::PathBuf::from(std::env::var(\"CARGO_TARGET_DIR\").expect(\"CARGO_TARGET_DIR\")).join(\"wo007-g1.mark\");\n    assert!(!mark.exists(), \"SECOND-RUN-7731\");\n    std::fs::write(&mark, \"x\").unwrap();\n}\n",
     );
     let fix = edit("x + 1", "x * 2");
     let mock = mock_model(&[&fix, "PLAN: nothing more to try"]);
     let mut args: Vec<&str> = LOOP_ARGS.to_vec();
     args[9] = "3";
     let run = repo.takt(&mock, 180, &args, &[]);
-    let _ = std::fs::remove_file(&mark);
     assert_eq!(
         run.code,
         2,
