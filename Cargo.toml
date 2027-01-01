@@ -133,6 +133,7 @@ takt-admin.workspace = true
 [dev-dependencies]
 blake3.workspace = true
 regex.workspace = true
+rusqlite.workspace = true
 tempfile = "3.14"
 
 [profile.release]

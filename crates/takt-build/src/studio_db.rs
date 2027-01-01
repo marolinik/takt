@@ -127,8 +127,20 @@ pub struct StudioDb {
 impl StudioDb {
     pub fn open(project_dir: &Path) -> Result<Self> {
         let takt_dir = project_dir.join(".takt");
+        if takt_sandbox::is_symlink_or_reparse(&takt_dir) {
+            bail!(
+                "refusing symlinked `.takt` directory in `{}`",
+                project_dir.display()
+            );
+        }
         std::fs::create_dir_all(&takt_dir)?;
         let db_path = takt_dir.join("studio.db");
+        if takt_sandbox::is_symlink_or_reparse(&db_path) {
+            bail!(
+                "refusing symlinked `.takt/studio.db` in `{}`",
+                project_dir.display()
+            );
+        }
         let db_path_thread = db_path.clone();
 
         let (tx, rx) = mpsc::sync_channel::<DbReq>(256);
@@ -205,9 +217,17 @@ impl StudioDb {
     }
 
     /// Captures a content-addressed blob checkpoint under `.takt/blobs/<blake3>` (NEVER NTFS
-    /// hard links!) and records the manifest inside `studio.db`.
+    /// hard links!) and records the manifest inside `studio.db`, binding the checkpoint ID and
+    /// manifest digest out-of-band under `<TAKT_HOME>/local_checkpoints.json` so pre-planted
+    /// checkpoints from cloned hostile repositories are never trusted by Studio Undo.
     pub fn capture_checkpoint(&self, project_id: &str, label: &str) -> Result<CheckpointSummary> {
-        let blobs_dir = self.project_dir.join(".takt").join("blobs");
+        let takt_dir = self.project_dir.join(".takt");
+        let blobs_dir = takt_dir.join("blobs");
+        if takt_sandbox::is_symlink_or_reparse(&takt_dir)
+            || takt_sandbox::is_symlink_or_reparse(&blobs_dir)
+        {
+            bail!("refusing checkpoint capture through symlinked `.takt/blobs` directory");
+        }
         std::fs::create_dir_all(&blobs_dir)?;
         let mut manifest: BTreeMap<String, String> = BTreeMap::new();
 
@@ -216,7 +236,7 @@ impl StudioDb {
             .sort_by_file_name()
         {
             let Ok(entry) = entry else { continue };
-            if !entry.file_type().is_file() {
+            if !entry.file_type().is_file() || entry.file_type().is_symlink() {
                 continue;
             }
             let Ok(rel) = entry.path().strip_prefix(&self.project_dir) else {
@@ -224,6 +244,12 @@ impl StudioDb {
             };
             let rel_s = rel.to_string_lossy().replace('\\', "/");
             if is_checkpoint_excluded(&rel_s) {
+                continue;
+            }
+            if !matches!(
+                takt_sec::PolicyGate::check_path_in_repo(&self.project_dir, Path::new(&rel_s)),
+                takt_sec::GateDecision::AllowAuto
+            ) {
                 continue;
             }
             let Ok(bytes) = std::fs::read(entry.path()) else {
@@ -234,6 +260,9 @@ impl StudioDb {
             }
             let hash = blake3::hash(&bytes).to_hex().to_string();
             let blob_path = blobs_dir.join(&hash);
+            if takt_sandbox::is_symlink_or_reparse(&blob_path) {
+                bail!("refusing checkpoint blob write through symlink `{hash}`");
+            }
             if !blob_path.exists() {
                 std::fs::write(&blob_path, &bytes)?;
             }
@@ -250,6 +279,7 @@ impl StudioDb {
             .to_string()[..12]
         );
         let files_json = serde_json::to_string(&manifest)?;
+        let manifest_digest = blake3::hash(files_json.as_bytes()).to_hex().to_string();
         let file_count = manifest.len();
 
         let (reply, rx) = mpsc::sync_channel(1);
@@ -266,6 +296,8 @@ impl StudioDb {
         rx.recv()
             .map_err(|_| anyhow::anyhow!("StudioDb actor disconnected"))??;
 
+        register_local_checkpoint(&self.project_dir, &id, &manifest_digest)?;
+
         Ok(CheckpointSummary {
             id,
             project_id: project_id.to_string(),
@@ -276,7 +308,17 @@ impl StudioDb {
     }
 
     /// Restores the workspace source tree to a previously saved content-addressed checkpoint.
+    /// Rejects any checkpoint not created on this machine (missing or mismatched out-of-band
+    /// record in `<TAKT_HOME>/local_checkpoints.json`), rejects non-hash blob names or tampered
+    /// blobs, and writes strictly to `PolicyGate::resolve_safe_write_path` destinations.
     pub fn restore_checkpoint(&self, checkpoint_id: &str) -> Result<usize> {
+        let Some(expected_digest) = lookup_local_checkpoint(&self.project_dir, checkpoint_id)
+        else {
+            bail!(
+                "refusing Studio Undo for checkpoint `{checkpoint_id}`: checkpoint was not created on this machine"
+            );
+        };
+
         let (reply, rx) = mpsc::sync_channel(1);
         self.tx
             .send(DbReq::GetCheckpointFiles {
@@ -291,11 +333,50 @@ impl StudioDb {
             bail!("checkpoint `{checkpoint_id}` not found");
         };
 
-        let blobs_dir = self.project_dir.join(".takt").join("blobs");
-        // Remove tracked files added after the checkpoint
+        let canonical_json = serde_json::to_string(&manifest)?;
+        let actual_digest = blake3::hash(canonical_json.as_bytes()).to_hex().to_string();
+        if actual_digest != expected_digest {
+            bail!(
+                "refusing Studio Undo for checkpoint `{checkpoint_id}`: manifest digest does not match local machine record"
+            );
+        }
+
+        let takt_dir = self.project_dir.join(".takt");
+        let blobs_dir = takt_dir.join("blobs");
+        if takt_sandbox::is_symlink_or_reparse(&takt_dir)
+            || takt_sandbox::is_symlink_or_reparse(&blobs_dir)
+        {
+            bail!("refusing Studio Undo through symlinked `.takt/blobs` directory");
+        }
+
+        // Pre-validate EVERY manifest path and content-addressed blob BEFORE removing or writing any file.
+        let mut verified_writes: Vec<(PathBuf, Vec<u8>)> = Vec::with_capacity(manifest.len());
+        for (rel_s, hash) in &manifest {
+            if !is_valid_blake3_hex(hash) {
+                bail!("refusing Studio Undo: invalid blob hash `{hash}` for `{rel_s}`");
+            }
+            let dst =
+                takt_sec::PolicyGate::resolve_safe_write_path(&self.project_dir, Path::new(rel_s))
+                    .with_context(|| format!("refusing Studio Undo to unsafe path `{rel_s}`"))?;
+            let blob_path = blobs_dir.join(hash);
+            if takt_sandbox::is_symlink_or_reparse(&blob_path) {
+                bail!("refusing Studio Undo: symlinked blob `{hash}` for `{rel_s}`");
+            }
+            let bytes = std::fs::read(&blob_path)
+                .with_context(|| format!("missing checkpoint blob `{hash}` for `{rel_s}`"))?;
+            let computed = blake3::hash(&bytes).to_hex().to_string();
+            if computed != *hash {
+                bail!(
+                    "refusing Studio Undo: blob `{hash}` for `{rel_s}` failed BLAKE3 integrity check"
+                );
+            }
+            verified_writes.push((dst, bytes));
+        }
+
+        // Remove tracked files added after the checkpoint (gated through PolicyGate; never follows symlinks)
         for entry in WalkDir::new(&self.project_dir).min_depth(1) {
             let Ok(entry) = entry else { continue };
-            if !entry.file_type().is_file() {
+            if !entry.file_type().is_file() || entry.file_type().is_symlink() {
                 continue;
             }
             let Ok(rel) = entry.path().strip_prefix(&self.project_dir) else {
@@ -305,18 +386,19 @@ impl StudioDb {
             if is_checkpoint_excluded(&rel_s) {
                 continue;
             }
-            if !manifest.contains_key(&rel_s) {
-                let _ = std::fs::remove_file(entry.path());
+            if !manifest.contains_key(&rel_s)
+                && let Ok(safe_rm) = takt_sec::PolicyGate::resolve_safe_write_path(
+                    &self.project_dir,
+                    Path::new(&rel_s),
+                )
+            {
+                let _ = std::fs::remove_file(safe_rm);
             }
         }
 
-        // Write every blob copy back (fresh independent file, zero shared inodes)
+        // Write every verified blob copy back strictly to the gate-resolved PathBuf
         let mut restored = 0usize;
-        for (rel_s, hash) in &manifest {
-            let blob_path = blobs_dir.join(hash);
-            let bytes = std::fs::read(&blob_path)
-                .with_context(|| format!("missing checkpoint blob `{hash}` for `{rel_s}`"))?;
-            let dst = self.project_dir.join(rel_s);
+        for (dst, bytes) in verified_writes {
             if let Some(parent) = dst.parent() {
                 std::fs::create_dir_all(parent)?;
             }
@@ -339,8 +421,14 @@ impl StudioDb {
                 reply,
             })
             .map_err(|_| anyhow::anyhow!("StudioDb actor closed"))?;
-        rx.recv()
-            .map_err(|_| anyhow::anyhow!("StudioDb actor disconnected"))?
+        let all = rx
+            .recv()
+            .map_err(|_| anyhow::anyhow!("StudioDb actor disconnected"))??;
+        // Ignore foreign/pre-planted checkpoints not created on this machine.
+        Ok(all
+            .into_iter()
+            .filter(|c| lookup_local_checkpoint(&self.project_dir, &c.id).is_some())
+            .collect())
     }
 
     pub fn save_roast_run(&self, rec: RoastRunRecord) -> Result<()> {
@@ -671,6 +759,65 @@ fn run_writer_loop(conn: Connection, rx: mpsc::Receiver<DbReq>) {
             }
         }
     }
+}
+
+fn is_valid_blake3_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn checkpoint_registry_lock() -> &'static std::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+}
+
+fn local_checkpoints_registry_path() -> PathBuf {
+    takt_sandbox::takt_home_dir().join("local_checkpoints.json")
+}
+
+fn local_checkpoint_key(project_dir: &Path, checkpoint_id: &str) -> String {
+    let canon = std::fs::canonicalize(project_dir).unwrap_or_else(|_| project_dir.to_path_buf());
+    format!("{}|{}", canon.to_string_lossy(), checkpoint_id)
+}
+
+fn register_local_checkpoint(
+    project_dir: &Path,
+    checkpoint_id: &str,
+    manifest_digest: &str,
+) -> Result<()> {
+    let _guard = checkpoint_registry_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let path = local_checkpoints_registry_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut map: BTreeMap<String, String> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    map.insert(
+        local_checkpoint_key(project_dir, checkpoint_id),
+        manifest_digest.to_string(),
+    );
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    std::fs::write(&tmp, serde_json::to_string_pretty(&map)?)?;
+    if std::fs::rename(&tmp, &path).is_err() {
+        let _ = std::fs::copy(&tmp, &path);
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(())
+}
+
+fn lookup_local_checkpoint(project_dir: &Path, checkpoint_id: &str) -> Option<String> {
+    let _guard = checkpoint_registry_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let path = local_checkpoints_registry_path();
+    let map: BTreeMap<String, String> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())?;
+    map.get(&local_checkpoint_key(project_dir, checkpoint_id))
+        .cloned()
 }
 
 #[cfg(test)]

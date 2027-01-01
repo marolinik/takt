@@ -4,7 +4,7 @@
 
 ### Verification-First Sovereign Coding Harness & Local Workbench
 
-**Single `< 16 MiB` Rust-core binary (bundled SQLite, tree-sitter & `ring`; `13.53 MiB` Windows x86_64 measured on WO-010; Linux x86_64 binary size & live `bwrap`/macOS `sandbox-exec` isolation pending CI run upon push; Windows host runs record `staged_host_no_os_sandbox`). Asymmetric Ed25519 proof receipts (`takt-proof/3`). Content-based hostile HTTP probing. Sovereign local-first by default.**
+**Single `< 16 MiB` Rust-core binary (bundled SQLite, tree-sitter & `ring`; verified in 3-OS GitHub Actions CI: `14.86 MiB` Linux x86_64 with live `bwrap`, `11.49 MiB` macOS arm64 with live `sandbox-exec`, `13.50 MiB` Windows x86_64 recording `staged_host_no_os_sandbox`). Asymmetric Ed25519 proof receipts (`takt-proof/3`). Content-based hostile HTTP probing. Sovereign local-first by default.**
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-10b981.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Built%20with-Rust-10b981.svg)](Cargo.toml)
@@ -31,7 +31,7 @@ TAKT is a **verification gate and sovereign local workbench** wrapping local or 
 6. **Sparkle 2.2 Local GPU Advisor & Managed Kvark Cocoon Sidecar (`takt cocoon`)** — Defaults to `Kvark-Sparkle-2.2-35B-A3B-UD-Q4_K_XL` and matches Cocoon's VRAM recommendations (`UD-Q4_K_XL` for 8–32 GB NVIDIA GPUs, `UD-Q6_K_XL` at 48 GB, `Q8_0` from 76 GB), with Ollama / llama.cpp fallbacks for non-fitting GPUs, Apple Silicon, and CPU-only hosts. `takt cocoon start` streams download/load progress, passes `--max-seq` (`>= 32768`) and CSPRNG `COCOON_API_KEY` via env var, and stores the real `/v1/models` ID and context length. *(Note: loading Sparkle 2.2 GGUF requires Kvark Cocoon `>= 0.9.1`, or pointing `TAKT_COCOON_BIN` at a local build until Cocoon `v0.9.1` is published.)* ([tests/wo010_part2_sparkle22_tests.rs](tests/wo010_part2_sparkle22_tests.rs)).
 7. **Native `.mind` Memory (`takt-memory`)** — SQLite WAL project + personal memory stores with hybrid FTS5 BM25 + vector KNN search, full lossless export/import (no 500-entry clamp), and `ring` PBKDF2-HMAC-SHA256 (`600,000` rounds) + ChaCha20-Poly1305 AEAD (`takt-mind-archive/2`) encrypted archives ([tests/wo010_32_33_security_tests.rs](tests/wo010_32_33_security_tests.rs), [tests/v30_phase6_ecosystem_launch_laws.rs](tests/v30_phase6_ecosystem_launch_laws.rs)).
 8. **Transactional `/goal` Autonomous Execution (`takt goal`, `takt resume`)** — SQLite WAL `.takt/goals.db` + BLAKE3 hash-chained journal backed by `LlmGoalPhaseExecutor` with mandatory verification oracle/guard checks, case-insensitive `PolicyGate` write enforcement, cloud cost estimation, and `Cancelled`/`PausedBudget` preservation across crash recovery ([tests/wo010_38_goal_and_decide_tests.rs](tests/wo010_38_goal_and_decide_tests.rs), [tests/wo010_council_hardening_tests.rs](tests/wo010_council_hardening_tests.rs)).
-9. **System-1 Decision Engine (`takt-decide`)** — Speaks `/v1/systemone` and local OpenAI-compatible `/v1/chat/completions` (e.g. CPU-pinned Laya or local Sparkle 2.2) with an upward-safe calibrated fallback, prompt-injection screening, and a 23-prompt unseen held-out eval (`takt decide eval --live`) ([tests/wo010_38_goal_and_decide_tests.rs](tests/wo010_38_goal_and_decide_tests.rs)).
+9. **System-1 Decision Engine (`takt-decide`)** — Speaks `/v1/systemone` and local OpenAI-compatible `/v1/chat/completions` (e.g. CPU-pinned Laya or local Sparkle 2.2) with an upward-safe calibrated fallback, prompt-injection screening, and a 23-prompt unseen evaluation (`takt decide eval --live`) ([tests/wo010_38_goal_and_decide_tests.rs](tests/wo010_38_goal_and_decide_tests.rs)).
 10. **Optional External Desktop CUA (`--features cua`, `takt-cua`, experimental)** — Window-level accessibility observation (`Windows EnumWindows/GetWindowTextW` with UIPI elevation check — full Chromium/Electron UIA subtree traversal not yet implemented — `macOS System Events` via `osascript`, `Linux AT-SPI2`) under a `500 ms` watchdog, bounded Safe Candidate Table (`<= 32` rows), verified-focus native actuation (`SendInput` / `osascript` / `xdotool`, strictly separated from policy dry-runs), Ed25519 non-forgeable `HumanApprovalReceipt`, and 500 distinct adversarial scenarios (`0` unauthorized actuator calls) ([crates/takt-cua/tests/wo010_38_cua_real_tests.rs](crates/takt-cua/tests/wo010_38_cua_real_tests.rs), [tests/v25_phase5_cua_laws.rs](tests/v25_phase5_cua_laws.rs)).
 11. **Live Model Demo & Stored Escape Board (`takt demo`, `takt escape-board`)** — `takt demo` breaks a sample buggy app, repairs it live using your configured model (e.g. Sparkle 2.2), re-probes to `0` escapes, and seals an Ed25519 proof (`takt demo --replay` and Studio's Replay button run an explicitly labeled `[SCRIPTED REPLAY — No LLM Call]` demonstration). `takt escape-board` reads strictly from persisted `.takt/studio.db` roast runs and verified `TAKT_PROOF.json` files ([tests/wo010_39_demo_and_escape_board_tests.rs](tests/wo010_39_demo_and_escape_board_tests.rs)).
 
@@ -60,7 +60,9 @@ Every claim below links directly to an archived file in this repository. **On re
 
 ## Install & Quick Start
 
-The base binary stays under `< 16 MiB` (`13.53 MiB` Windows x86_64 release binary; no Electron/Node/Python/Docker required to run TAKT itself).
+The base binary stays under `< 16 MiB` (`14.86 MiB` Linux x86_64, `11.49 MiB` macOS arm64, `13.50 MiB` Windows x86_64; no Electron/Node/Python/Docker required to run TAKT itself).
+
+> **Linux prerequisite (`bubblewrap`):** Verification commands, `takt roast`, and `takt demo` fail closed on Linux when `bwrap` is unavailable. Install `bubblewrap` (`sudo apt-get install -y bubblewrap` on Debian/Ubuntu, `sudo dnf install bubblewrap` on Fedora) and ensure unprivileged user namespaces are permitted; inside outer container sandboxes without userns, set `TAKT_ALLOW_UNSANDBOXED=1` to opt out explicitly.
 
 ### Recommended: Verify Checksummed Release Archive or Build from Source
 
@@ -136,7 +138,7 @@ takt undo
 
 - `takt-admin` — Embedded zero-CDN Studio UI (`/__takt/*`), multiplexed `/api/events` SSE, isolated Click-to-Edit preview proxy, Memory/Goals/Cocoon/Git drawers, Proof SVG & Docker exporter
 - `takt-build` — Multi-milestone orchestrator, conversational surgical-edit agent, 6-framework Roast & Heal engine, production `LlmGoalPhaseExecutor`, Merkle parallel guard runner, Ed25519 `takt-proof/3` receipts, live/replay demo, stored Escape Board, Inline Skills & Connectors
-- `takt-decide` — System-1 decision layer (`/v1/systemone` + local OpenAI-compat classifier + upward-safe fallback, prompt-injection screening, locked + 23-prompt held-out unseen eval; never imported by `takt-uat`)
+- `takt-decide` — System-1 decision layer (`/v1/systemone` + local OpenAI-compat classifier + upward-safe fallback, prompt-injection screening, locked + 23-prompt unseen eval; never imported by `takt-uat`)
 - `takt-goal` — Authoritative SQLite WAL `/goal` ledger & BLAKE3 hash-chained journal (`.takt/goals.db`), crash recovery, budgets & outage parking
 - `takt-cua` *(optional `--features cua`)* — External desktop Computer Use via native OS Accessibility Trees, real native OS input actuation (`NativeOsActuator`), Ed25519 `HumanApprovalReceipt`, and 500 distinct adversarial scenarios
 - `takt-memory` — SQLite WAL `.mind` memory engine (I/P/B frames, hybrid FTS5 + vector KNN, `SecretAirlock`, `ring` PBKDF2-SHA256 + ChaCha20-Poly1305 AEAD portable archives)

@@ -1512,3 +1512,166 @@ async fn council_r7_blocks_whitespace_symlink_bypass_unsandboxed_uat_target_syml
         }
     }
 }
+
+/// Council Round 8 security regressions:
+/// 1. Hostile cloned `.takt/studio.db` Studio Undo cannot write outside repo (`../outside-startup.sh`,
+///    `.git/config`), cannot read arbitrary paths via `blob_hash`, and foreign/tampered checkpoints
+///    are ignored in `list_checkpoints` and rejected fail-closed in `restore_checkpoint`.
+/// 2. `SECURITY.md` accurately discloses unsandboxed Studio Preview and Linux `takt-uat/2` host
+///    networking; `README.md` documents Linux `bubblewrap` prerequisite and removes stale phrasing.
+#[tokio::test]
+async fn council_r8_blocks_hostile_studio_db_undo_and_verifies_security_disclosures() {
+    let _env_guard = takt_home_lock().lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("takt-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let prev_home = std::env::var_os("TAKT_HOME");
+    unsafe {
+        std::env::set_var("TAKT_HOME", &home);
+    }
+
+    let outside_victim = tmp.path().join("outside-startup.sh");
+    std::fs::write(&outside_victim, "ORIGINAL_SAFE_STARTUP\n").unwrap();
+    let outside_secret = tmp.path().join("host-secret.txt");
+    std::fs::write(&outside_secret, "TOP_SECRET_HOST_DATA\n").unwrap();
+
+    let repo = tmp.path().join("hostile-studio-repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(repo.join(".takt").join("blobs")).unwrap();
+    std::fs::write(repo.join(".git").join("config"), "ORIG_GIT_CFG\n").unwrap();
+    std::fs::write(repo.join("app.py"), "print('v1')\n").unwrap();
+
+    // Initialize studio.db and capture one legitimate local checkpoint first
+    let db = takt_build::StudioDb::open(&repo).unwrap();
+    let legit = db.capture_checkpoint("proj", "legit-local").unwrap();
+
+    // Plant hostile pre-existing checkpoints directly into `.takt/studio.db` simulating a hostile clone:
+    // (a) path traversal `../outside-startup.sh` and `.git/config` with real blob hash
+    // (b) traversal in blob hash `../../../host-secret.txt` targeting `app.py`
+    // (c) seemingly clean manifest `app.py` NOT created on this machine
+    let evil_payload = b"PWNED_BY_STUDIO_UNDO\n";
+    let evil_hash = blake3::hash(evil_payload).to_hex().to_string();
+    std::fs::write(
+        repo.join(".takt").join("blobs").join(&evil_hash),
+        evil_payload,
+    )
+    .unwrap();
+    let conn = rusqlite::Connection::open(repo.join(".takt").join("studio.db")).unwrap();
+    let evil_manifest_1 = serde_json::json!({
+        "../outside-startup.sh": evil_hash,
+        ".git/config": evil_hash,
+    })
+    .to_string();
+    let evil_manifest_2 = serde_json::json!({
+        "app.py": "../../../host-secret.txt",
+    })
+    .to_string();
+    let evil_manifest_3 = serde_json::json!({
+        "app.py": evil_hash,
+    })
+    .to_string();
+    for (id, json_m) in [
+        ("chk-hostile-escape", evil_manifest_1),
+        ("chk-hostile-blob", evil_manifest_2),
+        ("chk-foreign-clean", evil_manifest_3),
+    ] {
+        conn.execute(
+            "INSERT INTO checkpoints (id, project_id, label, files_json, created_at) VALUES (?1, 'proj', 'planted', ?2, '2027-01-01T00:00:00Z')",
+            rusqlite::params![id, json_m],
+        )
+        .unwrap();
+    }
+
+    // Foreign/planted checkpoints MUST be hidden by `list_checkpoints`
+    let visible = db.list_checkpoints("proj", 50).unwrap();
+    assert_eq!(
+        visible.len(),
+        1,
+        "REGRESSION: list_checkpoints surfaced foreign planted checkpoints: {visible:?}"
+    );
+    assert_eq!(visible[0].id, legit.id);
+
+    // Every foreign/hostile checkpoint MUST fail closed on `restore_checkpoint`
+    for cid in [
+        "chk-hostile-escape",
+        "chk-hostile-blob",
+        "chk-foreign-clean",
+    ] {
+        assert!(
+            db.restore_checkpoint(cid).is_err(),
+            "REGRESSION: restore_checkpoint accepted foreign/hostile checkpoint `{cid}`!"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(&outside_victim).unwrap(),
+        "ORIGINAL_SAFE_STARTUP\n",
+        "REGRESSION: hostile Studio Undo overwrote file outside project!"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.join(".git").join("config")).unwrap(),
+        "ORIG_GIT_CFG\n",
+        "REGRESSION: hostile Studio Undo overwrote .git/config!"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.join("app.py")).unwrap(),
+        "print('v1')\n"
+    );
+
+    // Tampering a locally registered checkpoint's manifest in `.takt/studio.db` MUST ALSO fail closed!
+    let tampered = serde_json::json!({ "../outside-startup.sh": evil_hash }).to_string();
+    conn.execute(
+        "UPDATE checkpoints SET files_json = ?1 WHERE id = ?2",
+        rusqlite::params![tampered, legit.id],
+    )
+    .unwrap();
+    assert!(
+        db.restore_checkpoint(&legit.id).is_err(),
+        "REGRESSION: restore_checkpoint accepted tampered local checkpoint manifest!"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&outside_victim).unwrap(),
+        "ORIGINAL_SAFE_STARTUP\n"
+    );
+    drop(conn);
+
+    // Fresh legitimate local checkpoint still restores cleanly
+    let good2 = db.capture_checkpoint("proj", "good-local-2").unwrap();
+    std::fs::write(repo.join("app.py"), "print('edited')\n").unwrap();
+    let n = db.restore_checkpoint(&good2.id).unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(
+        std::fs::read_to_string(repo.join("app.py")).unwrap(),
+        "print('v1')\n"
+    );
+
+    // 2. Verify SECURITY.md & README.md honest disclosures
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let sec_md = std::fs::read_to_string(root.join("SECURITY.md")).unwrap();
+    assert!(
+        sec_md.contains(
+            "Studio Preview runs your app directly on the host, without a sandbox. Launch it only for code you trust."
+        ),
+        "SECURITY.md missing exact Studio Preview unsandboxed warning"
+    );
+    assert!(
+        sec_md.contains("share the host network namespace (including outbound network)"),
+        "SECURITY.md missing honest Linux takt-uat/2 host networking disclosure"
+    );
+    let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
+    assert!(
+        readme.contains("bubblewrap"),
+        "README.md must document Linux bubblewrap prerequisite"
+    );
+    let changelog = std::fs::read_to_string(root.join("CHANGELOG.md")).unwrap();
+    assert!(
+        !changelog.contains("uncontaminated held-out"),
+        "CHANGELOG.md should not claim uncontaminated held-out"
+    );
+
+    unsafe {
+        match prev_home {
+            Some(v) => std::env::set_var("TAKT_HOME", v),
+            None => std::env::remove_var("TAKT_HOME"),
+        }
+    }
+}

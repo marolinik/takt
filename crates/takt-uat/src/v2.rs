@@ -1357,6 +1357,12 @@ fn check_files_expect(
 ) -> Option<(String, String)> {
     for (rel, exp_opt) in files {
         let rel_i = interpolate_str(rel, vars);
+        if !safe_path(&rel_i) {
+            return Some((
+                format!("file:{rel_i}"),
+                format!("unsafe interpolated file path `{rel_i}`"),
+            ));
+        }
         let full = join_rel(workdir, &rel_i);
         match exp_opt {
             None => {

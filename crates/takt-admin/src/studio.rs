@@ -397,27 +397,14 @@ pub fn read_safe_file(dir: &Path, rel_path: &str) -> Result<Value> {
 }
 
 pub fn write_safe_file(dir: &Path, rel_path: &str, content: &str) -> Result<Value> {
-    let clean = rel_path.trim().replace('\\', "/");
-    if clean.is_empty()
-        || clean.starts_with('/')
-        || clean.contains(':')
-        || clean.split('/').any(|s| s == "..")
-        || clean == ".takt"
-        || clean.starts_with(".takt/")
-        || clean == ".git"
-        || clean.starts_with(".git/")
-        || clean.contains("/sealed/")
-    {
+    let clean = rel_path.replace('\\', "/");
+    if clean.contains("/sealed/") {
         bail!("cannot write restricted or protected path `{rel_path}`");
     }
-    let canon_dir = std::fs::canonicalize(dir).with_context(|| "invalid base dir")?;
-    let target = canon_dir.join(&clean);
+    let target = takt_sec::PolicyGate::resolve_safe_write_path(dir, Path::new(rel_path))
+        .with_context(|| format!("cannot write restricted or protected path `{rel_path}`"))?;
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
-        let canon_parent = std::fs::canonicalize(parent)?;
-        if !canon_parent.starts_with(&canon_dir) {
-            bail!("path escapes project directory");
-        }
     }
     std::fs::write(&target, content.as_bytes())?;
     Ok(json!({
@@ -1642,7 +1629,8 @@ pub fn export_standalone_bundle(
         ("start.sh", start_sh),
         ("start.ps1", start_ps1),
     ] {
-        std::fs::write(project_dir.join(name), body.as_bytes())?;
+        let dst = takt_sec::PolicyGate::resolve_safe_write_path(project_dir, Path::new(name))?;
+        std::fs::write(&dst, body.as_bytes())?;
         written.push(name.to_string());
     }
     let proof = build_proof_card(project_dir, rec);
@@ -1651,11 +1639,17 @@ pub fn export_standalone_bundle(
         "# {} — Standalone Run & Verification Guide\n\n{}\n\n## Run Locally\n\n- **Linux / macOS:** `./start.sh`\n- **Windows PowerShell:** `.\\start.ps1`\n- **Docker:** `docker build -t {} . && docker run -p 8080:8080 {}`\n",
         rec.name, md, rec.name, rec.name
     );
-    std::fs::write(project_dir.join("DEPLOY.md"), deploy_md.as_bytes())?;
+    let deploy_dst =
+        takt_sec::PolicyGate::resolve_safe_write_path(project_dir, Path::new("DEPLOY.md"))?;
+    std::fs::write(&deploy_dst, deploy_md.as_bytes())?;
     written.push("DEPLOY.md".to_string());
 
     if let Some(svg) = proof["svg"].as_str() {
-        std::fs::write(project_dir.join("TAKT_PROOF.svg"), svg.as_bytes())?;
+        let svg_dst = takt_sec::PolicyGate::resolve_safe_write_path(
+            project_dir,
+            Path::new("TAKT_PROOF.svg"),
+        )?;
+        std::fs::write(&svg_dst, svg.as_bytes())?;
         written.push("TAKT_PROOF.svg".to_string());
     }
 
