@@ -32,7 +32,7 @@ jobs:
         run: |
           if [ "${{ runner.os }}" = "Linux" ]; then
             command -v bwrap || (sudo apt-get update && sudo apt-get install -y bubblewrap)
-            bwrap --ro-bind / / --unshare-net -- /bin/true
+            bwrap --ro-bind / / --unshare-net --unshare-pid -- /bin/true
             echo "Verified Linux bwrap kernel sandbox active"
           elif [ "${{ runner.os }}" = "macOS" ]; then
             sandbox-exec -p '(version 1)(allow default)' /usr/bin/true

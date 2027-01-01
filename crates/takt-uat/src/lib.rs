@@ -786,6 +786,11 @@ pub fn run_case(case: &UatCase, program: &Path) -> CaseOutcome {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
 
         let mut child = match cmd.spawn() {
             Ok(c) => c,
@@ -812,15 +817,13 @@ pub fn run_case(case: &UatCase, program: &Path) -> CaseOutcome {
                 Ok(None) => {
                     if Instant::now() >= deadline {
                         timed_out = true;
-                        let _ = child.kill();
-                        let _ = child.wait();
+                        takt_sandbox::kill_std_child_tree(&mut child);
                         break None;
                     }
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 Err(_) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    takt_sandbox::kill_std_child_tree(&mut child);
                     break None;
                 }
             }

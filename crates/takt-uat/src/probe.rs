@@ -256,8 +256,7 @@ fn wait_with_timeout(
                 Ok(Some(st)) => return Ok(Some(st)),
                 Ok(None) => {
                     if Instant::now() >= deadline {
-                        let _ = child.kill();
-                        let _ = child.wait();
+                        takt_sandbox::kill_std_child_tree(child);
                         return Ok(None);
                     }
                     let ms = if sleeps < 25 { 1 } else { 10 };
@@ -265,8 +264,7 @@ fn wait_with_timeout(
                     std::thread::sleep(Duration::from_millis(ms));
                 }
                 Err(_) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    takt_sandbox::kill_std_child_tree(child);
                     return Err(());
                 }
             }
@@ -298,6 +296,11 @@ fn run_step_discard(
         })
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
 
     let Ok(mut child) = cmd.spawn() else {
         return;
@@ -383,6 +386,11 @@ fn run_one_call(
         })
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,

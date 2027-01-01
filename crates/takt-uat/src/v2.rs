@@ -878,6 +878,7 @@ fn build_isolated_target_command(
             let mut c = Command::new("bwrap");
             c.args([
                 "--die-with-parent",
+                "--unshare-pid",
                 "--ro-bind",
                 "/",
                 "/",

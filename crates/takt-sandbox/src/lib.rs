@@ -430,6 +430,22 @@ fn dedup_windows_path() -> Option<String> {
     Some(kept.join(";"))
 }
 
+/// Kills a spawned `std::process::Child` and its entire Unix process group (if spawned with
+/// `process_group(0)`) so no child processes survive a timeout or hold stdout/stderr pipes open.
+pub fn kill_std_child_tree(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        let pid = child.id() as libc::pid_t;
+        if pid > 0 {
+            unsafe {
+                let _ = libc::kill(-pid, libc::SIGKILL);
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Reports whether this host OS has a kernel-enforced filesystem read-isolation sandbox
 /// (`bwrap` on Linux, `sandbox-exec` on macOS) capable of blocking target processes from
 /// reading outside a staged verification directory.
@@ -440,7 +456,15 @@ pub fn has_os_read_isolation() -> bool {
         *BWRAP_USABLE.get_or_init(|| {
             has_bin("bwrap")
                 && std::process::Command::new("bwrap")
-                    .args(["--ro-bind", "/", "/", "--unshare-net", "--", "/bin/true"])
+                    .args([
+                        "--ro-bind",
+                        "/",
+                        "/",
+                        "--unshare-net",
+                        "--unshare-pid",
+                        "--",
+                        "/bin/true",
+                    ])
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())

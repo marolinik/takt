@@ -231,6 +231,7 @@ pub fn try_build_linux_bwrap_args_with_target(
     let wd = canon_wd.to_string_lossy().to_string();
     let mut args = vec![
         "--die-with-parent".into(),
+        "--unshare-pid".into(),
         "--ro-bind".into(),
         "/".into(),
         "/".into(),
@@ -331,6 +332,7 @@ pub fn build_sandboxed_program_command(
         let mut c = std::process::Command::new("bwrap");
         c.args([
             "--die-with-parent",
+            "--unshare-pid",
             "--ro-bind",
             "/",
             "/",
