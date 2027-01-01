@@ -318,13 +318,15 @@ pub fn build_sandboxed_program_command(
         }
 
         let canon_cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        // Preserve symlink basename so multicall binaries (e.g. `cargo -> rustup`) see argv[0]="cargo".
         let resolved_prog = if program.components().count() == 1 && !program.is_absolute() {
             crate::resolve_program_on_path(&program.to_string_lossy(), cwd)
                 .unwrap_or_else(|| program.to_path_buf())
         } else {
             program.to_path_buf()
         };
-        let canon_prog = std::fs::canonicalize(&resolved_prog).unwrap_or(resolved_prog);
+        let canon_prog =
+            std::fs::canonicalize(&resolved_prog).unwrap_or_else(|_| resolved_prog.clone());
 
         let mut c = std::process::Command::new("bwrap");
         c.args([
@@ -356,18 +358,32 @@ pub fn build_sandboxed_program_command(
         {
             to_mask.push(PathBuf::from(th));
         }
+        let mut masked_paths: Vec<PathBuf> = Vec::new();
         for m in to_mask {
             let cm = std::fs::canonicalize(&m).unwrap_or(m);
-            if !canon_cwd.starts_with(&cm) && !canon_prog.starts_with(&cm) {
+            if !canon_cwd.starts_with(&cm)
+                && !canon_prog.starts_with(&cm)
+                && !resolved_prog.starts_with(&cm)
+            {
                 c.args(["--tmpfs", &cm.to_string_lossy()]);
+                masked_paths.push(cm);
             }
         }
 
-        // Bind the executable read-only after masking if it lives under `/tmp` or a masked dir
-        // (e.g. compiled binaries inside `<TAKT_HOME>/t/<hash>/debug/<bin>` or `/tmp/probe-*`).
-        if canon_prog.is_file() {
+        // Bind the executable read-only after masking if it lives under `/tmp` (hidden by `--tmpfs /tmp`)
+        // or under a masked directory (e.g. compiled binaries inside `/tmp/probe-*` or `<TAKT_HOME>/t/...`).
+        let needs_prog_bind = resolved_prog.starts_with("/tmp")
+            || canon_prog.starts_with("/tmp")
+            || masked_paths
+                .iter()
+                .any(|m| resolved_prog.starts_with(m) || canon_prog.starts_with(m));
+        if needs_prog_bind && canon_prog.is_file() {
             let ps = canon_prog.to_string_lossy().to_string();
             c.args(["--ro-bind", &ps, &ps]);
+            if resolved_prog != canon_prog && resolved_prog.is_file() {
+                let rs = resolved_prog.to_string_lossy().to_string();
+                c.args(["--ro-bind", &rs, &rs]);
+            }
         }
 
         // Bind `cwd` read-write (and validated `extra_write_dir` if provided).
@@ -393,7 +409,7 @@ pub fn build_sandboxed_program_command(
             c.arg("--unshare-net");
         }
         c.arg("--");
-        c.arg(&canon_prog);
+        c.arg(&resolved_prog);
         c.args(args);
         c.current_dir(&canon_cwd);
         Ok(c)
@@ -415,13 +431,15 @@ pub fn build_sandboxed_program_command(
         }
 
         let canon_cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        // Preserve symlink basename so multicall binaries (e.g. `cargo -> rustup`) see argv[0]="cargo".
         let resolved_prog = if program.components().count() == 1 && !program.is_absolute() {
             crate::resolve_program_on_path(&program.to_string_lossy(), cwd)
                 .unwrap_or_else(|| program.to_path_buf())
         } else {
             program.to_path_buf()
         };
-        let canon_prog = std::fs::canonicalize(&resolved_prog).unwrap_or(resolved_prog);
+        let canon_prog =
+            std::fs::canonicalize(&resolved_prog).unwrap_or_else(|_| resolved_prog.clone());
 
         let wd_esc = escape_seatbelt_path(&canon_cwd);
         let mut write_rules = format!(
@@ -493,7 +511,7 @@ pub fn build_sandboxed_program_command(
         );
         let mut c = std::process::Command::new("sandbox-exec");
         c.args(["-p", &profile]);
-        c.arg(&canon_prog);
+        c.arg(&resolved_prog);
         c.args(args);
         c.current_dir(&canon_cwd);
         Ok(c)
