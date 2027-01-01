@@ -623,7 +623,7 @@
       toast('Preview stopped');
       return;
     }
-    toast('Launching isolated live preview...');
+    toast('Launching live preview directly on host (unsandboxed)...');
     try {
       let res;
       if (state.activeProjectId) {
@@ -632,7 +632,7 @@
         res = await api('/api/preview/start-workspace', { method: 'POST', body: {} });
       }
       updatePreviewState(res);
-      toast('Live preview running on isolated proxy port');
+      toast('Live preview running on host (unsandboxed) via loopback proxy');
     } catch (e) {
       toast('Launch failed: ' + e.message);
     }

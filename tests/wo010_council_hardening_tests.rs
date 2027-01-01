@@ -1675,3 +1675,112 @@ async fn council_r8_blocks_hostile_studio_db_undo_and_verifies_security_disclosu
         }
     }
 }
+
+/// Council Round 9 regression:
+/// Studio Undo MUST preserve existing files > 2 MiB and files that were unreadable during capture
+/// (never silently deleting them on restore), while still removing newly created post-checkpoint files;
+/// `studio.js` must not claim Studio Preview is "isolated"; `SECURITY.md` clarifies "(except Studio Preview)".
+#[tokio::test]
+async fn council_r9_studio_undo_preserves_large_and_unreadable_files_and_honest_preview_toast() {
+    let _env_guard = takt_home_lock().lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("takt-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let prev_home = std::env::var_os("TAKT_HOME");
+    unsafe {
+        std::env::set_var("TAKT_HOME", &home);
+    }
+
+    let repo = tmp.path().join("undo-preserve-repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join("app.py"), "print('v1')\n").unwrap();
+
+    // 1. Existing file > 2 MiB (2.2 MiB)
+    let big_path = repo.join("large-asset.bin");
+    let big_bytes = vec![0x5Au8; 2 * 1024 * 1024 + 200 * 1024];
+    std::fs::write(&big_path, &big_bytes).unwrap();
+
+    // 2. Existing file made temporarily unreadable during checkpoint capture
+    let unreadable_path = repo.join("locked-note.txt");
+    std::fs::write(&unreadable_path, "MUST_SURVIVE_UNDO\n").unwrap();
+
+    let db = takt_build::StudioDb::open(&repo).unwrap();
+
+    #[cfg(unix)]
+    let chk = {
+        use std::os::unix::fs::PermissionsExt;
+        let orig_mode = std::fs::metadata(&unreadable_path)
+            .unwrap()
+            .permissions()
+            .mode();
+        std::fs::set_permissions(&unreadable_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let c = db.capture_checkpoint("proj", "with-large-and-unreadable");
+        std::fs::set_permissions(&unreadable_path, std::fs::Permissions::from_mode(orig_mode))
+            .unwrap();
+        c.unwrap()
+    };
+
+    #[cfg(windows)]
+    let chk = {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Exclusive lock (`share_mode(0)`) forces `std::fs::read` inside capture_checkpoint to fail!
+        let lock_handle = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&unreadable_path)
+            .unwrap();
+        let c = db.capture_checkpoint("proj", "with-large-and-unreadable");
+        drop(lock_handle);
+        c.unwrap()
+    };
+
+    // Mutate tracked file and add a new post-checkpoint junk file
+    std::fs::write(repo.join("app.py"), "print('v2-broken')\n").unwrap();
+    let junk_path = repo.join("post-checkpoint-junk.txt");
+    std::fs::write(&junk_path, "delete-me\n").unwrap();
+
+    let restored = db.restore_checkpoint(&chk.id).unwrap();
+    assert_eq!(
+        restored, 1,
+        "only the 1 captured small file should be rewritten"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.join("app.py")).unwrap(),
+        "print('v1')\n"
+    );
+    assert!(
+        !junk_path.exists(),
+        "post-checkpoint junk file should still be removed by Studio Undo"
+    );
+    assert!(
+        big_path.is_file()
+            && std::fs::metadata(&big_path).unwrap().len() as usize == big_bytes.len(),
+        "REGRESSION: Studio Undo deleted or truncated existing >2 MiB file!"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&unreadable_path).unwrap(),
+        "MUST_SURVIVE_UNDO\n",
+        "REGRESSION: Studio Undo deleted existing file that was unreadable during capture!"
+    );
+
+    // 3. Verify honest Studio Preview toast & SECURITY.md clarification
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let studio_js = std::fs::read_to_string(root.join("crates/takt-admin/src/studio.js")).unwrap();
+    assert!(
+        !studio_js.contains("Launching isolated live preview")
+            && !studio_js.contains("Live preview running on isolated proxy port"),
+        "studio.js must not claim Studio Preview is isolated"
+    );
+    let sec_md = std::fs::read_to_string(root.join("SECURITY.md")).unwrap();
+    assert!(
+        sec_md.contains("(except Studio Preview)"),
+        "SECURITY.md must qualify fail-closed sentence with `(except Studio Preview)`"
+    );
+
+    unsafe {
+        match prev_home {
+            Some(v) => std::env::set_var("TAKT_HOME", v),
+            None => std::env::remove_var("TAKT_HOME"),
+        }
+    }
+}

@@ -20,6 +20,7 @@ use walkdir::WalkDir;
 
 pub const STUDIO_DB_SCHEMA_VERSION: u32 = 1;
 const MAX_CHECKPOINT_FILE_BYTES: usize = 2 * 1024 * 1024;
+const CHECKPOINT_SKIPPED_SENTINEL: &str = "__SKIPPED_PRESERVE__";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatChip {
@@ -253,9 +254,13 @@ impl StudioDb {
                 continue;
             }
             let Ok(bytes) = std::fs::read(entry.path()) else {
+                // Record unreadable existing files as skipped so restore never deletes them.
+                manifest.insert(rel_s, CHECKPOINT_SKIPPED_SENTINEL.to_string());
                 continue;
             };
             if bytes.len() > MAX_CHECKPOINT_FILE_BYTES {
+                // Record large (> 2 MiB) existing files as skipped so restore never deletes them.
+                manifest.insert(rel_s, CHECKPOINT_SKIPPED_SENTINEL.to_string());
                 continue;
             }
             let hash = blake3::hash(&bytes).to_hex().to_string();
@@ -280,7 +285,10 @@ impl StudioDb {
         );
         let files_json = serde_json::to_string(&manifest)?;
         let manifest_digest = blake3::hash(files_json.as_bytes()).to_hex().to_string();
-        let file_count = manifest.len();
+        let file_count = manifest
+            .values()
+            .filter(|v| v.as_str() != CHECKPOINT_SKIPPED_SENTINEL)
+            .count();
 
         let (reply, rx) = mpsc::sync_channel(1);
         self.tx
@@ -352,6 +360,16 @@ impl StudioDb {
         // Pre-validate EVERY manifest path and content-addressed blob BEFORE removing or writing any file.
         let mut verified_writes: Vec<(PathBuf, Vec<u8>)> = Vec::with_capacity(manifest.len());
         for (rel_s, hash) in &manifest {
+            if hash == CHECKPOINT_SKIPPED_SENTINEL {
+                // Preserved large (> 2 MiB) or unreadable file from capture time: validate path
+                // shape and leave untouched (never overwrite, never delete).
+                let _ = takt_sec::PolicyGate::resolve_safe_write_path(
+                    &self.project_dir,
+                    Path::new(rel_s),
+                )
+                .with_context(|| format!("refusing Studio Undo skipped entry `{rel_s}`"))?;
+                continue;
+            }
             if !is_valid_blake3_hex(hash) {
                 bail!("refusing Studio Undo: invalid blob hash `{hash}` for `{rel_s}`");
             }
