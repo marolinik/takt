@@ -26,6 +26,18 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Enforce Clippy lints (zero warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Verify OS Kernel Sandbox Active (Linux bwrap / macOS sandbox-exec)
+        if: runner.os == 'Linux' || runner.os == 'macOS'
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            command -v bwrap || (sudo apt-get update && sudo apt-get install -y bubblewrap)
+            bwrap --ro-bind / / --unshare-net -- /bin/true
+            echo "Verified Linux bwrap kernel sandbox active"
+          elif [ "${{ runner.os }}" = "macOS" ]; then
+            sandbox-exec -p '(version 1)(allow default)' /usr/bin/true
+            echo "Verified macOS sandbox-exec Seatbelt kernel sandbox active"
+          fi
       - name: Run full workspace unit + E2E tests
         run: cargo test --workspace
       - name: Build optimized release binary

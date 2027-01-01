@@ -1270,13 +1270,10 @@ where
             && !full_files.is_empty()
         {
             for (rel, body) in full_files {
-                if !matches!(
-                    takt_sec::PolicyGate::check_path_in_repo(dir, Path::new(&rel)),
-                    takt_sec::GateDecision::AllowAuto
-                ) {
+                let Ok(dst) = takt_sec::PolicyGate::resolve_safe_write_path(dir, Path::new(&rel))
+                else {
                     continue;
-                }
-                let dst = dir.join(&rel);
+                };
                 if let Some(parent) = dst.parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }
@@ -1292,15 +1289,13 @@ where
                 .unwrap_or_else(|| "app.py".into());
             let patches = apply_multi_file_output(&default_rel, &originals, &resp.content);
             for p in patches {
-                if !matches!(
-                    takt_sec::PolicyGate::check_path_in_repo(dir, Path::new(&p.rel_path)),
-                    takt_sec::GateDecision::AllowAuto
-                ) {
+                let Ok(dst) =
+                    takt_sec::PolicyGate::resolve_safe_write_path(dir, Path::new(&p.rel_path))
+                else {
                     continue;
-                }
+                };
                 let prev = originals.get(&p.rel_path).map(String::as_str).unwrap_or("");
                 if prev != p.content {
-                    let dst = dir.join(&p.rel_path);
                     if let Some(parent) = dst.parent() {
                         let _ = std::fs::create_dir_all(parent);
                     }

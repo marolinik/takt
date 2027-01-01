@@ -6,7 +6,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use takt_core::PolicyConfig;
-use takt_sec::{GateDecision, PolicyGate, SecretAirlock};
+use takt_sec::{PolicyGate, SecretAirlock};
 
 /// Persistent warm shadow workspace stored outside the repository:
 /// - Windows: `%LOCALAPPDATA%\takt\shadow\<repo-id>`
@@ -156,13 +156,10 @@ impl ShadowWorkspace {
 
     /// Writes a validated repository-relative file inside the shadow workspace only.
     pub fn write_file(&self, rel_path: &str, content: &str) -> Result<()> {
-        match PolicyGate::check_path_in_repo(&self.repo_root, Path::new(rel_path)) {
-            GateDecision::AllowAuto => {}
-            GateDecision::Deny(msg) | GateDecision::RequireHumanApproval(msg) => {
-                bail!("Shadow workspace blocked write to `{}`: {}", rel_path, msg);
-            }
-        }
-        let abs = self.workdir.join(rel_path);
+        let _ = PolicyGate::resolve_safe_write_path(&self.repo_root, Path::new(rel_path))
+            .map_err(|e| anyhow::anyhow!("Shadow workspace blocked write to `{rel_path}`: {e}"))?;
+        let abs = PolicyGate::resolve_safe_write_path(&self.workdir, Path::new(rel_path))
+            .map_err(|e| anyhow::anyhow!("Shadow workspace blocked write to `{rel_path}`: {e}"))?;
         if let Some(parent) = abs.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -172,13 +169,10 @@ impl ShadowWorkspace {
     }
 
     pub fn remove_file(&self, rel_path: &str) -> Result<()> {
-        match PolicyGate::check_path_in_repo(&self.repo_root, Path::new(rel_path)) {
-            GateDecision::AllowAuto => {}
-            GateDecision::Deny(msg) | GateDecision::RequireHumanApproval(msg) => {
-                bail!("Shadow workspace blocked remove of `{}`: {}", rel_path, msg);
-            }
-        }
-        let abs = self.workdir.join(rel_path);
+        let _ = PolicyGate::resolve_safe_write_path(&self.repo_root, Path::new(rel_path))
+            .map_err(|e| anyhow::anyhow!("Shadow workspace blocked remove of `{rel_path}`: {e}"))?;
+        let abs = PolicyGate::resolve_safe_write_path(&self.workdir, Path::new(rel_path))
+            .map_err(|e| anyhow::anyhow!("Shadow workspace blocked remove of `{rel_path}`: {e}"))?;
         if abs.exists() {
             let _ = std::fs::remove_file(&abs);
         }
@@ -317,14 +311,10 @@ pub fn atomic_apply_with_undo(
     expected_baseline_hashes: &HashMap<String, Option<String>>,
 ) -> Result<()> {
     // 1. Validate all paths & check concurrent user modifications before touching a single file
-    for (rel, _) in files {
-        match PolicyGate::check_path_in_repo(repo_root, Path::new(rel)) {
-            GateDecision::AllowAuto => {}
-            GateDecision::Deny(msg) | GateDecision::RequireHumanApproval(msg) => {
-                bail!("Blocked applying patch to `{}`: {}", rel, msg);
-            }
-        }
-        let abs = repo_root.join(rel);
+    let mut validated: Vec<(String, PathBuf, String)> = Vec::with_capacity(files.len());
+    for (rel, new_content) in files {
+        let abs = PolicyGate::resolve_safe_write_path(repo_root, Path::new(rel))
+            .map_err(|e| anyhow::anyhow!("Blocked applying patch to `{rel}`: {e}"))?;
         if abs.is_dir() {
             bail!(
                 "Blocked applying patch to `{}`: the path is a directory",
@@ -345,6 +335,7 @@ pub fn atomic_apply_with_undo(
                 );
             }
         }
+        validated.push((rel.clone(), abs, new_content.clone()));
     }
 
     // 2. Save originals for `takt undo`
@@ -354,10 +345,10 @@ pub fn atomic_apply_with_undo(
     // (absolute path, original bytes or None when the file was created) for every file written.
     let mut landed: Vec<(std::path::PathBuf, Option<Vec<u8>>)> = Vec::new();
     let mut failure: Option<anyhow::Error> = None;
-    for (rel, new_content) in files {
-        match apply_one_file(repo_root, &undo_dir, rel, new_content) {
+    for (rel, abs, new_content) in &validated {
+        match apply_one_file(abs, &undo_dir, rel, new_content) {
             Ok((entry, original)) => {
-                landed.push((repo_root.join(rel), original));
+                landed.push((abs.clone(), original));
                 entries.push(entry);
             }
             Err(e) => {
@@ -395,15 +386,14 @@ pub fn atomic_apply_with_undo(
 }
 
 fn apply_one_file(
-    repo_root: &Path,
+    abs: &Path,
     undo_dir: &Path,
     rel: &str,
     new_content: &str,
 ) -> Result<(UndoFileEntry, Option<Vec<u8>>)> {
-    let abs = repo_root.join(rel);
     let existed_before = abs.exists();
     let original = if existed_before {
-        let orig_bytes = std::fs::read(&abs)?;
+        let orig_bytes = std::fs::read(abs)?;
         let backup_path = undo_dir.join("orig").join(rel);
         if let Some(p) = backup_path.parent() {
             std::fs::create_dir_all(p)?;
@@ -424,9 +414,9 @@ fn apply_one_file(
     );
     let tmp_path = abs.with_file_name(tmp_name);
     std::fs::write(&tmp_path, new_content.as_bytes())?;
-    if std::fs::rename(&tmp_path, &abs).is_err() {
+    if std::fs::rename(&tmp_path, abs).is_err() {
         // Fallback on Windows if destination exists & rename hits replace restriction
-        let copied = std::fs::copy(&tmp_path, &abs);
+        let copied = std::fs::copy(&tmp_path, abs);
         let _ = std::fs::remove_file(&tmp_path);
         copied?;
     }
@@ -519,18 +509,16 @@ pub fn undo_last_applied(repo_root: &Path) -> Result<UndoManifest> {
     let orig_root = undo_dir.join("orig");
 
     // Gate EVERY entry path and verify every snapshot file before modifying anything on disk.
+    let mut resolved_entries: Vec<(&UndoFileEntry, PathBuf)> =
+        Vec::with_capacity(manifest.files.len());
     for entry in &manifest.files {
-        if !matches!(
-            takt_sec::PolicyGate::check_path_in_repo(repo_root, Path::new(&entry.rel_path)),
-            takt_sec::GateDecision::AllowAuto
-        ) {
-            bail!(
-                "Cannot undo run `{}`: forbidden or out-of-repo path `{}` in undo manifest",
-                run_id,
-                entry.rel_path
-            );
-        }
-        let abs = repo_root.join(&entry.rel_path);
+        let abs = PolicyGate::resolve_safe_write_path(repo_root, Path::new(&entry.rel_path))
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "Cannot undo run `{run_id}`: forbidden or out-of-repo path `{}` in undo manifest: {e}",
+                    entry.rel_path
+                )
+            })?;
         if !abs.exists() {
             bail!(
                 "Cannot undo run `{}`: `{}` was deleted since it was applied",
@@ -549,11 +537,11 @@ pub fn undo_last_applied(repo_root: &Path) -> Result<UndoManifest> {
         if entry.existed_before {
             ensure_no_symlink_under(&orig_root, Path::new(&entry.rel_path))?;
         }
+        resolved_entries.push((entry, abs));
     }
 
-    // Restore originals or delete newly created files
-    for entry in &manifest.files {
-        let abs = repo_root.join(&entry.rel_path);
+    // Restore originals or delete newly created files using strictly the gate-resolved PathBuf.
+    for (entry, abs) in resolved_entries {
         if entry.existed_before {
             let orig = orig_root.join(&entry.rel_path);
             let bytes = std::fs::read(&orig)?;

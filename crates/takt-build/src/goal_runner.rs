@@ -585,24 +585,26 @@ impl GoalPhaseExecutor for LlmGoalPhaseExecutor {
             match crate::llm_builder::parse_multi_file_output(&resp.content) {
                 Ok((files, _notes)) => {
                     for (rel, body) in files {
-                        // Strictly require `GateDecision::Allow` (rejects BOTH `Deny` and
-                        // `RequireHumanApproval`, blocking `.Git`, `.Takt`, `GIT~1`, `..`, symlinks!)
-                        let decision =
-                            takt_sec::PolicyGate::check_path_in_repo(project_dir, Path::new(&rel));
-                        if !matches!(decision, takt_sec::GateDecision::AllowAuto) {
-                            let msg =
-                                format!("rejected unsafe phase write path `{rel}`: {decision:?}");
-                            let sig = blake3::hash(msg.as_bytes()).to_hex()[..12].to_string();
-                            return Ok(PhaseExecOutcome::AttemptFailed {
-                                error: msg,
-                                failure_sig: sig,
-                                prompt_tokens: resp.prompt_tokens as u64,
-                                completion_tokens: resp.completion_tokens as u64,
-                                cost_usd: call_cost,
-                                elapsed_secs: t0.elapsed().as_secs().max(1),
-                            });
-                        }
-                        let dst = project_dir.join(&rel);
+                        // Write ONLY to the PathBuf returned by PolicyGate::resolve_safe_write_path
+                        // (rejects Deny, RequireHumanApproval, whitespace tricks, `..`, symlinks).
+                        let dst = match takt_sec::PolicyGate::resolve_safe_write_path(
+                            project_dir,
+                            Path::new(&rel),
+                        ) {
+                            Ok(p) => p,
+                            Err(e) => {
+                                let msg = format!("rejected unsafe phase write path `{rel}`: {e}");
+                                let sig = blake3::hash(msg.as_bytes()).to_hex()[..12].to_string();
+                                return Ok(PhaseExecOutcome::AttemptFailed {
+                                    error: msg,
+                                    failure_sig: sig,
+                                    prompt_tokens: resp.prompt_tokens as u64,
+                                    completion_tokens: resp.completion_tokens as u64,
+                                    cost_usd: call_cost,
+                                    elapsed_secs: t0.elapsed().as_secs().max(1),
+                                });
+                            }
+                        };
                         if let Some(parent) = dst.parent() {
                             std::fs::create_dir_all(parent)?;
                         }
@@ -623,10 +625,11 @@ impl GoalPhaseExecutor for LlmGoalPhaseExecutor {
                 }
             }
 
-            // Run the pre-resolved mandatory verification oracle
+            // Run the pre-resolved mandatory verification oracle using an isolated target dir
+            // under TAKT_HOME (never `<repo>/target`, defeating `target -> $HOME` symlinks!).
             if let Some(ref oracle) = effective_oracle {
                 let pol = PolicyConfig::load_or_default(project_dir).unwrap_or_default();
-                let target_dir = project_dir.join("target");
+                let target_dir = takt_sandbox::safe_cargo_target_dir(project_dir);
                 let res =
                     takt_sandbox::run_oracle_in_dir(project_dir, &target_dir, oracle, &pol).await;
                 let ok = res.as_ref().is_ok_and(|o| o.success);

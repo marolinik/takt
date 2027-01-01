@@ -1297,3 +1297,218 @@ async fn council_r6_dotdot_toggle_submodule_subdir_and_undo_symlink() {
         }
     }
 }
+
+/// Council Round 7 security regressions:
+/// 1. Leading/trailing whitespace path-gate mismatch (`./ d/config` -> `" d/config"` symlink -> `.git`)
+/// 2. `takt-uat/1` (`--cargo` / `--program` / `probe`) runs inside OS sandbox on Linux/macOS
+/// 3. Symlinked `target -> outside/$HOME` blocked from becoming a writable sandbox bind mount
+/// 4. Live OS sandbox probe MUST be active on Linux/macOS CI and `SECURITY.md` matches actual mounts
+#[tokio::test]
+async fn council_r7_blocks_whitespace_symlink_bypass_unsandboxed_uat_target_symlink_and_enforces_ci_sandbox()
+ {
+    let _env_guard = takt_home_lock().lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("takt-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let prev_home = std::env::var_os("TAKT_HOME");
+    unsafe {
+        std::env::set_var("TAKT_HOME", &home);
+    }
+
+    // 1. Whitespace-prefixed symlink (`" d"` -> `.git`) via `./ d/config` MUST be rejected by
+    //    both `parse_multi_file_output`, `PolicyGate::check_path_in_repo`, and `resolve_safe_write_path`
+    let repo = tmp.path().join("ws-link-repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::write(repo.join(".git").join("config"), "original-git-config\n").unwrap();
+    let space_link = repo.join(" d");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(repo.join(".git"), &space_link).unwrap();
+    #[cfg(windows)]
+    let _ = std::process::Command::new("cmd")
+        .args([
+            "/C",
+            "mklink",
+            "/J",
+            &space_link.to_string_lossy(),
+            &repo.join(".git").to_string_lossy(),
+        ])
+        .output();
+    assert!(space_link.exists(), "fixture symlink ` d` must exist");
+
+    let parsed =
+        takt_build::parse_multi_file_output("=== FILE: ./ d/config ===\npwned\n=== END FILE ===\n");
+    assert!(
+        parsed.is_err(),
+        "REGRESSION: parse_multi_file_output accepted `./ d/config` leading-space bypass!"
+    );
+    for bad in [" d/config", "a/ d/config", "src/app.rs ", " src/app.rs"] {
+        assert!(
+            matches!(
+                takt_sec::PolicyGate::check_path_in_repo(&repo, Path::new(bad)),
+                takt_sec::GateDecision::Deny(_)
+            ),
+            "REGRESSION: PolicyGate::check_path_in_repo allowed whitespace path `{bad}`!"
+        );
+        assert!(
+            takt_sec::PolicyGate::resolve_safe_write_path(&repo, Path::new(bad)).is_err(),
+            "REGRESSION: PolicyGate::resolve_safe_write_path allowed `{bad}`!"
+        );
+    }
+    let ok_path = takt_sec::PolicyGate::resolve_safe_write_path(&repo, Path::new("src/main.rs"))
+        .expect("normal repo-relative path must resolve cleanly");
+    assert_eq!(ok_path, repo.join("src").join("main.rs"));
+    assert_eq!(
+        std::fs::read_to_string(repo.join(".git").join("config")).unwrap(),
+        "original-git-config\n"
+    );
+    #[cfg(windows)]
+    let _ = std::fs::remove_dir(&space_link);
+
+    // 2. Repo symlink `target -> outside_dir` MUST NEVER become a writable sandbox bind mount
+    let outside_home = tmp.path().join("fake-user-home");
+    std::fs::create_dir_all(&outside_home).unwrap();
+    let sym_repo = tmp.path().join("sym-target-repo");
+    std::fs::create_dir_all(&sym_repo).unwrap();
+    let target_link = sym_repo.join("target");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside_home, &target_link).unwrap();
+    #[cfg(windows)]
+    let _ = std::process::Command::new("cmd")
+        .args([
+            "/C",
+            "mklink",
+            "/J",
+            &target_link.to_string_lossy(),
+            &outside_home.to_string_lossy(),
+        ])
+        .output();
+    assert!(target_link.exists(), "fixture symlink `target` must exist");
+
+    assert!(
+        takt_sandbox::validate_safe_extra_write_dir(&sym_repo, &target_link).is_err(),
+        "REGRESSION: validate_safe_extra_write_dir allowed symlinked `target -> outside`!"
+    );
+    assert!(
+        takt_sandbox::try_build_linux_bwrap_args_with_target(
+            &sym_repo,
+            Some(&target_link),
+            "cargo test",
+            false
+        )
+        .is_err(),
+        "REGRESSION: bwrap args builder allowed symlinked `target` bind!"
+    );
+    assert!(
+        takt_sandbox::try_build_macos_seatbelt_profile_with_target(
+            &sym_repo,
+            Some(&target_link),
+            false
+        )
+        .is_err(),
+        "REGRESSION: Seatbelt profile builder allowed symlinked `target` write rule!"
+    );
+    let bwrap_fallback = takt_sandbox::build_linux_bwrap_args_with_target(
+        &sym_repo,
+        Some(&target_link),
+        "cargo test",
+        false,
+    );
+    let canon_outside = std::fs::canonicalize(&outside_home)
+        .unwrap_or_else(|_| outside_home.clone())
+        .to_string_lossy()
+        .to_string();
+    assert!(
+        !bwrap_fallback.iter().any(|a| a.contains(&canon_outside)),
+        "REGRESSION: infallible bwrap wrapper leaked symlinked target path into args: {bwrap_fallback:?}"
+    );
+    // Isolated safe target dir lives under TAKT_HOME, never under the untrusted repo
+    let safe_td = takt_sandbox::safe_cargo_target_dir(&sym_repo);
+    assert!(
+        !safe_td.starts_with(&sym_repo),
+        "safe_cargo_target_dir must live under TAKT_HOME outside untrusted repo, got {}",
+        safe_td.display()
+    );
+    // `takt_uat::build_cargo_binary` MUST refuse symlinked `target -> outside`
+    let build_err = takt_uat::build_cargo_binary(&sym_repo, None, None, false)
+        .expect_err("build_cargo_binary MUST fail closed when repo `target` is a symlink!");
+    assert!(
+        build_err.message.contains("unsafe cargo target directory"),
+        "expected unsafe target refusal, got: {}",
+        build_err.message
+    );
+    #[cfg(windows)]
+    let _ = std::fs::remove_dir(&target_link);
+
+    // 3. `build_sandboxed_program_command` MUST wrap execution in bwrap (Linux) / sandbox-exec (macOS)
+    let work = tmp.path().join("uat-step-cwd");
+    std::fs::create_dir_all(&work).unwrap();
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var("CI").is_ok() || std::env::var("GITHUB_ACTIONS").is_ok() {
+            assert!(
+                takt_sandbox::has_os_read_isolation(),
+                "CI FAILURE: Linux `bwrap` kernel sandbox MUST be active on Linux CI!"
+            );
+        }
+        if takt_sandbox::has_os_read_isolation() {
+            let cmd = takt_sandbox::build_sandboxed_program_command(
+                Path::new("/bin/true"),
+                &[],
+                &work,
+                None,
+                &[],
+                false,
+            )
+            .expect("Linux bwrap command must succeed when bwrap is active");
+            assert_eq!(cmd.get_program(), "bwrap");
+            let args: Vec<String> = cmd
+                .get_args()
+                .map(|a| a.to_string_lossy().to_string())
+                .collect();
+            assert!(args.contains(&"--unshare-net".to_string()));
+            assert!(args.contains(&"--tmpfs".to_string()));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if std::env::var("CI").is_ok() || std::env::var("GITHUB_ACTIONS").is_ok() {
+            assert!(
+                takt_sandbox::has_os_read_isolation(),
+                "CI FAILURE: macOS `sandbox-exec` kernel sandbox MUST be active on macOS CI!"
+            );
+        }
+        if takt_sandbox::has_os_read_isolation() {
+            let cmd = takt_sandbox::build_sandboxed_program_command(
+                Path::new("/usr/bin/true"),
+                &[],
+                &work,
+                None,
+                &[],
+                false,
+            )
+            .expect("macOS sandbox-exec command must succeed when Seatbelt is active");
+            assert_eq!(cmd.get_program(), "sandbox-exec");
+            let args: Vec<String> = cmd
+                .get_args()
+                .map(|a| a.to_string_lossy().to_string())
+                .collect();
+            assert!(args.iter().any(|a| a.contains("(deny default)")));
+            assert!(args.iter().any(|a| a.contains("(deny network-outbound)")));
+        }
+    }
+
+    // 4. `SECURITY.md` MUST accurately document fail-closed Unix sandboxing & writable mounts
+    let sec_md =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("SECURITY.md")).unwrap();
+    assert!(sec_md.contains("TAKT_ALLOW_UNSANDBOXED=1"));
+    assert!(sec_md.contains("<cargo_target_dir>"));
+    assert!(sec_md.contains(".package-cache"));
+    assert!(sec_md.contains("takt-uat/1"));
+
+    unsafe {
+        match prev_home {
+            Some(v) => std::env::set_var("TAKT_HOME", v),
+            None => std::env::remove_var("TAKT_HOME"),
+        }
+    }
+}

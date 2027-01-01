@@ -1158,9 +1158,10 @@ fn insert_parsed_file(
 ) {
     let clean = raw_path.trim().trim_start_matches("./");
     if clean.is_empty()
+        || clean != clean.trim()
         || clean.starts_with('/')
         || clean.contains(':')
-        || clean.split('/').any(|seg| seg == "..")
+        || clean.split('/').any(|seg| seg == ".." || seg != seg.trim())
         || clean == ".takt"
         || clean.starts_with(".takt/")
         || clean == ".git"
@@ -1551,13 +1552,11 @@ pub async fn build_milestone_self_healing(
         let mut written_this_round = Vec::new();
         let mut diff_preview_lines: Vec<String> = Vec::new();
         for (rel, content) in &parsed_files {
-            if !matches!(
-                takt_sec::PolicyGate::check_path_in_repo(project_dir, Path::new(rel)),
-                takt_sec::GateDecision::AllowAuto
-            ) {
+            let Ok(dst) =
+                takt_sec::PolicyGate::resolve_safe_write_path(project_dir, Path::new(rel))
+            else {
                 continue;
-            }
-            let dst = project_dir.join(rel);
+            };
             let prev = std::fs::read_to_string(&dst).unwrap_or_default();
             if let Some(parent) = dst.parent() {
                 std::fs::create_dir_all(parent)?;

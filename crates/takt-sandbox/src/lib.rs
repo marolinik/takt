@@ -6,8 +6,11 @@ pub mod shadow;
 pub mod supervisor;
 
 pub use isolation::{
-    build_linux_bwrap_args, build_linux_bwrap_args_with_target, build_macos_seatbelt_profile,
-    build_macos_seatbelt_profile_with_target,
+    allow_unsandboxed_override, build_linux_bwrap_args, build_linux_bwrap_args_with_target,
+    build_macos_seatbelt_profile, build_macos_seatbelt_profile_with_target,
+    build_sandboxed_program_command, is_symlink_or_reparse, safe_cargo_target_dir,
+    try_build_linux_bwrap_args_with_target, try_build_macos_seatbelt_profile_with_target,
+    validate_safe_extra_write_dir,
 };
 pub use preview::PreviewSlot;
 pub use shadow::{
@@ -19,11 +22,13 @@ pub use supervisor::{
     configure_tokio_process_group, scrub_std_command_env, scrub_tokio_command_env,
 };
 
-use anyhow::{Context, Result, bail};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use anyhow::bail;
+use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use takt_core::PolicyConfig;
-use takt_sec::{GateDecision, PolicyGate, SecretAirlock};
+use takt_sec::{PolicyGate, SecretAirlock};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::time::{Duration, timeout};
@@ -72,7 +77,7 @@ pub async fn run_oracle_in_dir(
 
     let mut cmd = if contains_shell_syntax(trimmed) {
         let adjusted = ensure_cargo_test_no_fail_fast_str(trimmed);
-        build_shell_command(workdir, cargo_target_dir, &adjusted, policy)
+        build_shell_command(workdir, cargo_target_dir, &adjusted, policy)?
     } else {
         let parts = split_command_args(trimmed);
         let Some((prog, args_slice)) = parts.split_first() else {
@@ -106,7 +111,7 @@ pub async fn run_oracle_in_dir(
             });
         };
 
-        build_direct_sandboxed_command(workdir, cargo_target_dir, &resolved, &args, policy)
+        build_direct_sandboxed_command(workdir, cargo_target_dir, &resolved, &args, policy)?
     };
 
     cmd.current_dir(workdir)
@@ -445,7 +450,17 @@ pub fn has_os_read_isolation() -> bool {
     }
     #[cfg(target_os = "macos")]
     {
-        has_bin("sandbox-exec")
+        static SEATBELT_USABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *SEATBELT_USABLE.get_or_init(|| {
+            has_bin("sandbox-exec")
+                && std::process::Command::new("sandbox-exec")
+                    .args(["-p", "(version 1)(allow default)", "/usr/bin/true"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+        })
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
@@ -495,43 +510,59 @@ fn build_direct_sandboxed_command(
     resolved: &Path,
     args: &[String],
     policy: &PolicyConfig,
-) -> Command {
+) -> Result<Command> {
     #[cfg(target_os = "linux")]
     {
         if !policy.sandbox.allow_network_during_verify
-            && has_os_read_isolation()
             && !is_self_takt_uat_verifier(workdir, resolved, args)
         {
-            let mut bwrap_args =
-                build_linux_bwrap_args_prefix(workdir, Some(cargo_target_dir), false);
-            bwrap_args.push("--".to_string());
-            bwrap_args.push(resolved.to_string_lossy().to_string());
-            bwrap_args.extend(args.iter().cloned());
-            let mut c = Command::new("bwrap");
-            c.args(&bwrap_args);
-            return c;
+            if has_os_read_isolation() {
+                let mut bwrap_args =
+                    build_linux_bwrap_args_prefix(workdir, Some(cargo_target_dir), false)?;
+                bwrap_args.push("--".to_string());
+                bwrap_args.push(resolved.to_string_lossy().to_string());
+                bwrap_args.extend(args.iter().cloned());
+                let mut c = Command::new("bwrap");
+                c.args(&bwrap_args);
+                return Ok(c);
+            }
+            if !allow_unsandboxed_override() {
+                bail!(
+                    "Linux OS sandbox (`bwrap`) is unavailable; refusing to execute verification command `{}` unsandboxed. Install/enable `bwrap` or set `TAKT_ALLOW_UNSANDBOXED=1` to explicitly opt out.",
+                    resolved.display()
+                );
+            }
         }
     }
     #[cfg(target_os = "macos")]
     {
         if !policy.sandbox.allow_network_during_verify
-            && has_os_read_isolation()
             && !is_self_takt_uat_verifier(workdir, resolved, args)
         {
-            let _ = std::fs::create_dir_all(cargo_target_dir);
-            let profile =
-                build_macos_seatbelt_profile_with_target(workdir, Some(cargo_target_dir), false);
-            let mut c = Command::new("sandbox-exec");
-            c.args(["-p", &profile]);
-            c.arg(resolved);
-            c.args(args);
-            return c;
+            if has_os_read_isolation() {
+                let profile = try_build_macos_seatbelt_profile_with_target(
+                    workdir,
+                    Some(cargo_target_dir),
+                    false,
+                )?;
+                let mut c = Command::new("sandbox-exec");
+                c.args(["-p", &profile]);
+                c.arg(resolved);
+                c.args(args);
+                return Ok(c);
+            }
+            if !allow_unsandboxed_override() {
+                bail!(
+                    "macOS OS sandbox (`sandbox-exec`) is unavailable; refusing to execute verification command `{}` unsandboxed. Set `TAKT_ALLOW_UNSANDBOXED=1` to explicitly opt out.",
+                    resolved.display()
+                );
+            }
         }
     }
     let _ = (workdir, cargo_target_dir, policy);
     let mut c = Command::new(resolved);
     c.args(args);
-    c
+    Ok(c)
 }
 
 #[cfg(target_os = "linux")]
@@ -539,11 +570,11 @@ fn build_linux_bwrap_args_prefix(
     workdir: &Path,
     extra_write_dir: Option<&Path>,
     allow_net: bool,
-) -> Vec<String> {
-    let full = build_linux_bwrap_args_with_target(workdir, extra_write_dir, "", allow_net);
+) -> Result<Vec<String>> {
+    let full = try_build_linux_bwrap_args_with_target(workdir, extra_write_dir, "", allow_net)?;
     // Strip trailing `-- sh -c ""` so callers append `-- <prog> <args...>` cleanly (never `-- --`!)
     let cut = full.iter().rposition(|a| a == "--").unwrap_or(full.len());
-    full[..cut].to_vec()
+    Ok(full[..cut].to_vec())
 }
 
 fn build_shell_command(
@@ -551,7 +582,7 @@ fn build_shell_command(
     cargo_target_dir: &Path,
     cmd_str: &str,
     policy: &PolicyConfig,
-) -> Command {
+) -> Result<Command> {
     #[cfg(target_os = "windows")]
     {
         let _ = (workdir, cargo_target_dir, policy);
@@ -560,46 +591,60 @@ fn build_shell_command(
         if let Some(deduped) = dedup_windows_path() {
             c.env("PATH", deduped);
         }
-        c
+        Ok(c)
     }
     #[cfg(target_os = "linux")]
     {
-        if !policy.sandbox.allow_network_during_verify && has_os_read_isolation() {
-            let mut c = Command::new("bwrap");
-            c.args(build_linux_bwrap_args_with_target(
-                workdir,
-                Some(cargo_target_dir),
-                cmd_str,
-                false,
-            ));
-            c
-        } else {
-            let mut c = Command::new("sh");
-            c.args(["-c", cmd_str]);
-            c
+        if !policy.sandbox.allow_network_during_verify {
+            if has_os_read_isolation() {
+                let mut c = Command::new("bwrap");
+                c.args(try_build_linux_bwrap_args_with_target(
+                    workdir,
+                    Some(cargo_target_dir),
+                    cmd_str,
+                    false,
+                )?);
+                return Ok(c);
+            }
+            if !allow_unsandboxed_override() {
+                bail!(
+                    "Linux OS sandbox (`bwrap`) is unavailable; refusing to execute shell verification command unsandboxed. Install/enable `bwrap` or set `TAKT_ALLOW_UNSANDBOXED=1` to explicitly opt out."
+                );
+            }
         }
+        let mut c = Command::new("sh");
+        c.args(["-c", cmd_str]);
+        Ok(c)
     }
     #[cfg(target_os = "macos")]
     {
-        if !policy.sandbox.allow_network_during_verify && has_os_read_isolation() {
-            let _ = std::fs::create_dir_all(cargo_target_dir);
-            let profile =
-                build_macos_seatbelt_profile_with_target(workdir, Some(cargo_target_dir), false);
-            let mut c = Command::new("sandbox-exec");
-            c.args(["-p", &profile, "sh", "-c", cmd_str]);
-            c
-        } else {
-            let mut c = Command::new("sh");
-            c.args(["-c", cmd_str]);
-            c
+        if !policy.sandbox.allow_network_during_verify {
+            if has_os_read_isolation() {
+                let profile = try_build_macos_seatbelt_profile_with_target(
+                    workdir,
+                    Some(cargo_target_dir),
+                    false,
+                )?;
+                let mut c = Command::new("sandbox-exec");
+                c.args(["-p", &profile, "sh", "-c", cmd_str]);
+                return Ok(c);
+            }
+            if !allow_unsandboxed_override() {
+                bail!(
+                    "macOS OS sandbox (`sandbox-exec`) is unavailable; refusing to execute shell verification command unsandboxed. Set `TAKT_ALLOW_UNSANDBOXED=1` to explicitly opt out."
+                );
+            }
         }
+        let mut c = Command::new("sh");
+        c.args(["-c", cmd_str]);
+        Ok(c)
     }
     #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         let _ = (workdir, cargo_target_dir, policy);
         let mut c = Command::new("sh");
         c.args(["-c", cmd_str]);
-        c
+        Ok(c)
     }
 }
 
@@ -654,14 +699,8 @@ impl CoWSandbox {
     }
 
     pub async fn write_candidate(&self, rel_path: &str, content: &str) -> Result<()> {
-        let rel = Path::new(rel_path);
-        match PolicyGate::check_path_in_repo(&self.workdir, rel) {
-            GateDecision::AllowAuto => {}
-            GateDecision::Deny(msg) | GateDecision::RequireHumanApproval(msg) => {
-                bail!("Sandbox blocked candidate write: {}", msg);
-            }
-        }
-        let abs = self.workdir.join(rel);
+        let abs = PolicyGate::resolve_safe_write_path(&self.workdir, Path::new(rel_path))
+            .map_err(|e| anyhow::anyhow!("Sandbox blocked candidate write: {e}"))?;
         if let Some(parent) = abs.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }

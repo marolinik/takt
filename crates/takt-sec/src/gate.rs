@@ -1,5 +1,5 @@
 use anyhow::{Result, bail};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use takt_core::PolicyConfig;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,54 +61,108 @@ impl PolicyGate {
     /// - parent traversal (`..`) escaping the repository root
     /// - control paths `.git/...`, `.takt/...` (case-insensitive)
     pub fn check_path_in_repo(repo_root: &Path, candidate: &Path) -> GateDecision {
+        match Self::validate_and_collect_segments(repo_root, candidate) {
+            Ok(_) => GateDecision::AllowAuto,
+            Err(dec) => dec,
+        }
+    }
+
+    /// Validates `candidate` against `check_path_in_repo` and returns the exact canonicalized
+    /// target `PathBuf` constructed strictly from the validated path segments.
+    /// Writers MUST use the returned `PathBuf` directly so the written path can never diverge
+    /// from the path checked by the gate.
+    pub fn resolve_safe_write_path(repo_root: &Path, candidate: &Path) -> Result<PathBuf> {
+        match Self::validate_and_collect_segments(repo_root, candidate) {
+            Ok(path) => Ok(path),
+            Err(GateDecision::Deny(msg)) | Err(GateDecision::RequireHumanApproval(msg)) => {
+                bail!("{}", msg)
+            }
+            Err(GateDecision::AllowAuto) => unreachable!(),
+        }
+    }
+
+    fn validate_and_collect_segments(
+        repo_root: &Path,
+        candidate: &Path,
+    ) -> std::result::Result<PathBuf, GateDecision> {
         let Some(raw) = candidate.to_str() else {
-            return GateDecision::Deny("Non-UTF-8 candidate path blocked".into());
+            return Err(GateDecision::Deny(
+                "Non-UTF-8 candidate path blocked".into(),
+            ));
         };
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || raw.contains('\0') {
-            return GateDecision::Deny(format!("Empty or invalid path blocked: {:?}", raw));
+        if raw.is_empty() || raw.contains('\0') {
+            return Err(GateDecision::Deny(format!(
+                "Empty or invalid path blocked: {:?}",
+                raw
+            )));
+        }
+        // Never silently trim `raw` before checking: a leading/trailing space (e.g. `" d/config"`
+        // from `"./ d/config"`) would check `"d/config"` while a naive writer opens `" d/config"`.
+        if raw != raw.trim() {
+            return Err(GateDecision::Deny(format!(
+                "Leading or trailing whitespace blocked in path: {:?}",
+                raw
+            )));
         }
 
         // Reject rooted paths (`/`, `\`) and UNC (`//`, `\\`) on every OS.
-        if trimmed.starts_with('/') || trimmed.starts_with('\\') {
-            return GateDecision::Deny(format!("Rooted or UNC path blocked: {}", raw));
+        if raw.starts_with('/') || raw.starts_with('\\') {
+            return Err(GateDecision::Deny(format!(
+                "Rooted or UNC path blocked: {}",
+                raw
+            )));
         }
 
         // Reject Windows drive prefixes (`C:\...`, `C:/...`, and drive-relative `C:foo.rs`) on every OS.
-        let bytes = trimmed.as_bytes();
+        let bytes = raw.as_bytes();
         if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-            return GateDecision::Deny(format!(
+            return Err(GateDecision::Deny(format!(
                 "Drive-prefixed or drive-relative path blocked: {}",
                 raw
-            ));
+            )));
         }
 
         if candidate.is_absolute() {
-            return GateDecision::Deny(format!("Absolute path blocked: {}", raw));
+            return Err(GateDecision::Deny(format!(
+                "Absolute path blocked: {}",
+                raw
+            )));
         }
 
-        // Normalize both `/` and `\` uniformly on every OS and walk segments.
+        // Normalize both `/` and `\` uniformly on every OS and walk segments without trimming.
         let mut stack: Vec<&str> = Vec::new();
-        for seg in trimmed.split(['/', '\\']) {
+        for seg in raw.split(['/', '\\']) {
             if seg.is_empty() || seg == "." {
                 continue;
             }
+            if seg != seg.trim() {
+                return Err(GateDecision::Deny(format!(
+                    "Segment with leading or trailing whitespace blocked in path: {:?}",
+                    raw
+                )));
+            }
             if seg == ".." {
-                return GateDecision::Deny(format!(
+                return Err(GateDecision::Deny(format!(
                     "Parent traversal `..` blocked in path: {}",
                     raw
-                ));
+                )));
             }
             // Reject stray drive colons inside segments on Windows/cross-platform
             if seg.contains(':') {
-                return GateDecision::Deny(format!("Illegal colon in path segment: {}", raw));
+                return Err(GateDecision::Deny(format!(
+                    "Illegal colon in path segment: {}",
+                    raw
+                )));
             }
             stack.push(seg);
         }
 
         // Reject `.`, `./`, or paths resolving back to repository root itself
         if stack.is_empty() {
-            return GateDecision::Deny(format!("Path does not name a file target: {:?}", raw));
+            return Err(GateDecision::Deny(format!(
+                "Path does not name a file target: {:?}",
+                raw
+            )));
         }
 
         // Control directories `.takt` and `.git` are never auto-allowed (case-insensitive).
@@ -117,7 +171,10 @@ impl PolicyGate {
             let lower = seg.to_ascii_lowercase();
             let trimmed_lower = lower.trim_end_matches(['.', ' ']);
             if trimmed_lower == ".git" || lower == "git~1" {
-                return GateDecision::Deny(format!("Control path `{}` blocked", raw));
+                return Err(GateDecision::Deny(format!(
+                    "Control path `{}` blocked",
+                    raw
+                )));
             }
         }
 
@@ -125,10 +182,10 @@ impl PolicyGate {
         let first_lower = stack[0].to_ascii_lowercase();
         let first_trimmed = first_lower.trim_end_matches(['.', ' ']);
         if first_trimmed == ".takt" || first_lower == "takt~1" {
-            return GateDecision::RequireHumanApproval(format!(
+            return Err(GateDecision::RequireHumanApproval(format!(
                 "Modifying control path `{}` is not auto-allowed",
                 raw
-            ));
+            )));
         }
 
         // Filesystem symlink & canonical containment defense: block any symlink/junction
@@ -150,10 +207,10 @@ impl PolicyGate {
                     }
                 };
                 if is_link {
-                    return GateDecision::Deny(format!(
+                    return Err(GateDecision::Deny(format!(
                         "Symlink path component blocked in `{}`",
                         raw
-                    ));
+                    )));
                 }
             }
         }
@@ -172,25 +229,25 @@ impl PolicyGate {
                 && let Ok(canon_anc) = std::fs::canonicalize(probe)
             {
                 let Ok(rel_canon) = canon_anc.strip_prefix(&canon_root) else {
-                    return GateDecision::Deny(format!(
+                    return Err(GateDecision::Deny(format!(
                         "Path `{}` resolves outside repository root",
                         raw
-                    ));
+                    )));
                 };
                 for comp in rel_canon.components() {
                     let s = comp.as_os_str().to_string_lossy().to_ascii_lowercase();
                     let st = s.trim_end_matches(['.', ' ']);
                     if st == ".git" || s == "git~1" || st == ".takt" || s == "takt~1" {
-                        return GateDecision::Deny(format!(
+                        return Err(GateDecision::Deny(format!(
                             "Path `{}` resolves into protected control directory",
                             raw
-                        ));
+                        )));
                     }
                 }
             }
         }
 
-        GateDecision::AllowAuto
+        Ok(cur)
     }
 
     /// Resolves `.` and `..` segments, collapses doubled separators, and returns a clean

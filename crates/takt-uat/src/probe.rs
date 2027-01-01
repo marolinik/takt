@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -282,10 +282,12 @@ fn run_step_discard(
     stdin_bytes: &[u8],
     timeout_s: u64,
 ) {
-    let mut cmd = Command::new(program);
-    cmd.args(args)
-        .current_dir(cwd)
-        .env_clear()
+    let Ok(mut cmd) =
+        takt_sandbox::build_sandboxed_program_command(program, args, cwd, None, &[], false)
+    else {
+        return;
+    };
+    cmd.env_clear()
         .envs(clean_env.iter().map(|(k, v)| (k, v)))
         .env("NO_COLOR", "1")
         .env("RUST_BACKTRACE", "0")
@@ -359,10 +361,18 @@ fn run_one_call(
             .unwrap_or(&[]),
     };
 
-    let mut cmd = Command::new(program);
-    cmd.args(&call.args)
-        .current_dir(cwd)
-        .env_clear()
+    let mut cmd = match takt_sandbox::build_sandboxed_program_command(
+        program,
+        &call.args,
+        cwd,
+        None,
+        &[],
+        false,
+    ) {
+        Ok(c) => c,
+        Err(e) => return Some(("killed".into(), e.to_string())),
+    };
+    cmd.env_clear()
         .envs(clean_env.iter().map(|(k, v)| (k, v)))
         .env("NO_COLOR", "1")
         .env("RUST_BACKTRACE", "0")

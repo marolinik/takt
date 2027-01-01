@@ -865,12 +865,19 @@ fn build_isolated_target_command(
     stage_dir: &Path,
     bind_dir: &Path,
     project_dir: &Path,
-) -> Command {
+) -> Result<Command, String> {
     #[cfg(target_os = "linux")]
     {
-        if takt_sandbox::has_os_read_isolation() {
+        if !takt_sandbox::has_os_read_isolation() {
+            if !takt_sandbox::allow_unsandboxed_override() {
+                return Err(format!(
+                    "Linux OS sandbox (`bwrap`) is unavailable; refusing to run untrusted target `{program}` unsandboxed. Install/enable `bwrap` or set `TAKT_ALLOW_UNSANDBOXED=1` to explicitly opt out."
+                ));
+            }
+        } else {
             let mut c = Command::new("bwrap");
             c.args([
+                "--die-with-parent",
                 "--ro-bind",
                 "/",
                 "/",
@@ -899,10 +906,10 @@ fn build_isolated_target_command(
             {
                 c.args(["--tmpfs", &custom_home]);
             }
-            // Expose read-only dependency dirs if present (without exposing `.takt/`)
+            // Expose non-symlink read-only dependency dirs if present (without exposing `.takt/`)
             for dep in ["node_modules", "target", ".venv", "venv", ".next"] {
                 let dp = canon_proj.join(dep);
-                if dp.is_dir() {
+                if dp.is_dir() && !takt_sandbox::is_symlink_or_reparse(&dp) {
                     c.args(["--ro-bind", &dp.to_string_lossy(), &dp.to_string_lossy()]);
                 }
             }
@@ -926,13 +933,19 @@ fn build_isolated_target_command(
             }
             c.args(["--chdir", &canon_stage.to_string_lossy(), "--", program]);
             c.args(args);
-            return c;
+            return Ok(c);
         }
     }
     #[cfg(target_os = "macos")]
     {
         let _ = bind_dir;
-        if takt_sandbox::has_os_read_isolation() {
+        if !takt_sandbox::has_os_read_isolation() {
+            if !takt_sandbox::allow_unsandboxed_override() {
+                return Err(format!(
+                    "macOS OS sandbox (`sandbox-exec`) is unavailable; refusing to run untrusted target `{program}` unsandboxed. Set `TAKT_ALLOW_UNSANDBOXED=1` to explicitly opt out."
+                ));
+            }
+        } else {
             // Canonicalize paths so `/tmp` -> `/private/tmp` and `/var` -> `/private/var` symlinks
             // cannot bypass macOS Seatbelt `(deny file-read* (subpath ...))` vnode rules!
             let canon_proj =
@@ -964,14 +977,14 @@ fn build_isolated_target_command(
             c.args(["-p", &profile, program]);
             c.args(args);
             c.current_dir(&canon_stage);
-            return c;
+            return Ok(c);
         }
     }
     let _ = (bind_dir, project_dir);
     let mut c = Command::new(program);
     c.args(args);
     c.current_dir(stage_dir);
-    c
+    Ok(c)
 }
 
 /// Copies project files into an isolated staging directory strictly excluding `.takt/`, `.git/`,
@@ -1042,7 +1055,7 @@ fn stage_isolated_project_copy_inner(
     for dep in ["node_modules", ".next", ".venv", "venv"] {
         let src_dep = project_dir.join(dep);
         let dst_dep = stage_dir.join(dep);
-        if src_dep.is_dir() && !dst_dep.exists() {
+        if src_dep.is_dir() && !dst_dep.exists() && !takt_sandbox::is_symlink_or_reparse(&src_dep) {
             link_dir_readonly_safe(&src_dep, &dst_dep);
         }
     }
@@ -1145,7 +1158,7 @@ impl ManagedServer {
             &self.stage_dir,
             &self.workdir,
             &self.project_dir,
-        );
+        )?;
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(stderr_cfg);
@@ -1480,7 +1493,8 @@ fn run_command_step(
     let program = subst(&cmd_parts[0]);
     let args: Vec<String> = cmd_parts[1..].iter().map(|a| subst(a)).collect();
 
-    let mut command = build_isolated_target_command(&program, &args, workdir, workdir, project_dir);
+    let mut command = build_isolated_target_command(&program, &args, workdir, workdir, project_dir)
+        .map_err(|e| ("sandbox-error".to_string(), e))?;
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

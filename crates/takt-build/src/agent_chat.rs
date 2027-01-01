@@ -479,23 +479,21 @@ where
             && !full_files.is_empty()
         {
             for (rel, updated) in full_files {
-                if !matches!(
-                    takt_sec::PolicyGate::check_path_in_repo(project_dir, Path::new(&rel)),
-                    takt_sec::GateDecision::AllowAuto
-                ) {
+                let Ok(dst) =
+                    takt_sec::PolicyGate::resolve_safe_write_path(project_dir, Path::new(&rel))
+                else {
                     on_log(LiveLogEvent::new(
                         "policy",
                         format!("Blocked protected or out-of-repo Studio chat write: `{rel}`"),
                         None,
                     ));
                     continue;
-                }
+                };
                 let prev = originals.get(&rel).map(String::as_str).unwrap_or("");
                 if prev != updated {
                     let (a, r) = compute_diff_stats(prev, &updated);
                     added_lines += a;
                     removed_lines += r;
-                    let dst = project_dir.join(&rel);
                     if let Some(parent) = dst.parent() {
                         std::fs::create_dir_all(parent)?;
                     }
@@ -512,10 +510,10 @@ where
                 .unwrap_or_else(|| "app.py".into());
             let patches = apply_multi_file_output(&default_rel, &originals, &resp.content);
             for p in patches {
-                if !matches!(
-                    takt_sec::PolicyGate::check_path_in_repo(project_dir, Path::new(&p.rel_path)),
-                    takt_sec::GateDecision::AllowAuto
-                ) {
+                let Ok(dst) = takt_sec::PolicyGate::resolve_safe_write_path(
+                    project_dir,
+                    Path::new(&p.rel_path),
+                ) else {
                     on_log(LiveLogEvent::new(
                         "policy",
                         format!(
@@ -525,13 +523,12 @@ where
                         None,
                     ));
                     continue;
-                }
+                };
                 let prev = originals.get(&p.rel_path).map(String::as_str).unwrap_or("");
                 if prev != p.content {
                     let (a, r) = compute_diff_stats(prev, &p.content);
                     added_lines += a;
                     removed_lines += r;
-                    let dst = project_dir.join(&p.rel_path);
                     if let Some(parent) = dst.parent() {
                         std::fs::create_dir_all(parent)?;
                     }

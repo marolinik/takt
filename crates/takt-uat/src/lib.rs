@@ -29,7 +29,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -768,10 +768,18 @@ pub fn run_case(case: &UatCase, program: &Path) -> CaseOutcome {
             }
         };
 
-        let mut cmd = Command::new(program);
-        cmd.args(&step.args)
-            .current_dir(cwd)
-            .env_clear()
+        let mut cmd = match takt_sandbox::build_sandboxed_program_command(
+            program,
+            &step.args,
+            cwd,
+            None,
+            &[],
+            false,
+        ) {
+            Ok(c) => c,
+            Err(e) => return fail("spawn", "", &e.to_string(), None, None),
+        };
+        cmd.env_clear()
             .envs(clean_env.iter().map(|(k, v)| (k, v)))
             .env("NO_COLOR", "1")
             .env("RUST_BACKTRACE", "0")
@@ -1245,21 +1253,40 @@ pub fn build_cargo_binary(
     cargo_target_dir: Option<&Path>,
     release: bool,
 ) -> Result<PathBuf, CargoBuildError> {
-    let mut cmd = Command::new("cargo");
-    cmd.arg("build")
-        .arg("--message-format=json-render-diagnostics")
-        .current_dir(dir)
-        .env("CARGO_TERM_COLOR", "never")
+    let mut cargo_args = vec![
+        "build".to_string(),
+        "--message-format=json-render-diagnostics".to_string(),
+    ];
+    if release {
+        cargo_args.push("--release".to_string());
+    }
+    let effective_target = cargo_target_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| dir.join("target"));
+    let safe_target =
+        takt_sandbox::validate_safe_extra_write_dir(dir, &effective_target).map_err(|e| {
+            CargoBuildError {
+                message: format!("error: unsafe cargo target directory: {e}"),
+            }
+        })?;
+
+    let mut cmd = takt_sandbox::build_sandboxed_program_command(
+        Path::new("cargo"),
+        &cargo_args,
+        dir,
+        Some(&safe_target),
+        &[],
+        false,
+    )
+    .map_err(|e| CargoBuildError {
+        message: format!("error: sandbox refused cargo build: {e}"),
+    })?;
+    cmd.env("CARGO_TERM_COLOR", "never")
         .env("NO_COLOR", "1")
+        .env("CARGO_TARGET_DIR", &safe_target)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if release {
-        cmd.arg("--release");
-    }
-    if let Some(td) = cargo_target_dir {
-        cmd.env("CARGO_TARGET_DIR", td);
-    }
 
     let output = cmd.output().map_err(|e| CargoBuildError {
         message: format!("error: could not start cargo: {e}"),
