@@ -977,11 +977,12 @@ fn law5_nothing_is_written_when_the_loop_does_not_converge() {
 #[test]
 fn law5_a_timed_out_oracle_leaves_no_process_behind() {
     let repo = Repo::new("wo001_heartbeat");
+    // Write heartbeat inside CARGO_TARGET_DIR so it stays within the read-write sandbox
+    // boundary under Linux `bwrap` (`--tmpfs /tmp --bind <target>`) and macOS `sandbox-exec`.
     repo.file(
         "src/main.rs",
-        "use std::io::Write;\n\nfn main() {\n    let path = std::env::var(\"WO001_HEARTBEAT\").expect(\"WO001_HEARTBEAT\");\n    loop {\n        let mut f = std::fs::OpenOptions::new()\n            .create(true)\n            .append(true)\n            .open(&path)\n            .unwrap();\n        f.write_all(b\".\").unwrap();\n        drop(f);\n        std::thread::sleep(std::time::Duration::from_millis(50));\n    }\n}\n",
+        "use std::io::Write;\n\nfn main() {\n    let dir = std::env::var(\"CARGO_TARGET_DIR\").expect(\"CARGO_TARGET_DIR\");\n    let path = std::path::PathBuf::from(dir).join(\"wo001_heartbeat.log\");\n    loop {\n        let mut f = std::fs::OpenOptions::new()\n            .create(true)\n            .append(true)\n            .open(&path)\n            .unwrap();\n        f.write_all(b\".\").unwrap();\n        drop(f);\n        std::thread::sleep(std::time::Duration::from_millis(50));\n    }\n}\n",
     );
-    let heartbeat = repo.home.join("heartbeat.log");
     let mock = mock_model(&[""]);
 
     let run = repo.takt(
@@ -998,7 +999,7 @@ fn law5_a_timed_out_oracle_leaves_no_process_behind() {
             "--max-ticks",
             "1",
         ],
-        &[("WO001_HEARTBEAT", heartbeat.to_str().unwrap())],
+        &[],
     );
 
     assert_ne!(
@@ -1007,6 +1008,14 @@ fn law5_a_timed_out_oracle_leaves_no_process_behind() {
         "an oracle that never finishes cannot be green\n{}",
         tail(&run.out)
     );
+    let heartbeat = std::fs::read_dir(repo.home.join("t"))
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path().join("wo001_heartbeat.log"))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| repo.home.join("wo001_heartbeat.log"));
     let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
     let first = size(&heartbeat);
     assert!(

@@ -360,9 +360,10 @@ unsafe fn is_hwnd_elevated(hwnd: *mut core::ffi::c_void) -> bool {
 fn capture_platform_a11y(max_elements: usize) -> A11yObservation {
     use std::process::Command;
     let t0 = Instant::now();
-    // Never spawn `osascript` to hang against macOS TCC Accessibility prompts when
-    // Accessibility permission is not granted (e.g. headless CI or ungranted terminal).
-    if !crate::preflight::probe_os_capabilities().ready_for_live_desktop {
+    // Never spawn `osascript` to launch `System Events` on headless CI runners or when
+    // macOS TCC Accessibility permission is not granted.
+    let in_ci = std::env::var("CI").is_ok() || std::env::var("GITHUB_ACTIONS").is_ok();
+    if in_ci || !crate::preflight::probe_os_capabilities().ready_for_live_desktop {
         return A11yObservation {
             observation_id: make_obs_id("macos-ax"),
             platform: DesktopPlatform::MacOsAx,
