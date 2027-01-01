@@ -458,15 +458,35 @@ pub fn has_os_read_isolation() -> bool {
 /// `--tmpfs /tmp` and prevents `takt uat` from launching its own inner OS sandbox around the
 /// untrusted target application.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn is_self_takt_uat_verifier(resolved: &Path, args: &[String]) -> bool {
-    let is_self = std::env::current_exe().ok().is_some_and(|me| {
-        let a = std::fs::canonicalize(resolved).unwrap_or_else(|_| resolved.to_path_buf());
-        let b = std::fs::canonicalize(&me).unwrap_or(me);
-        a == b
-    });
-    is_self
-        && args.first().map(String::as_str) == Some("uat")
-        && matches!(args.get(1).map(String::as_str), Some("run" | "probe"))
+fn is_self_takt_uat_verifier(workdir: &Path, resolved: &Path, args: &[String]) -> bool {
+    if args.first().map(String::as_str) != Some("uat")
+        || !matches!(args.get(1).map(String::as_str), Some("run" | "probe"))
+    {
+        return false;
+    }
+    let canon_res = std::fs::canonicalize(resolved).unwrap_or_else(|_| resolved.to_path_buf());
+    let canon_wd = std::fs::canonicalize(workdir).unwrap_or_else(|_| workdir.to_path_buf());
+    // Never trust a binary living inside the untrusted repo/sandbox workdir.
+    if canon_res.starts_with(&canon_wd) {
+        return false;
+    }
+    let Ok(me) = std::env::current_exe() else {
+        return false;
+    };
+    let canon_me = std::fs::canonicalize(&me).unwrap_or(me);
+    if canon_res == canon_me {
+        return true;
+    }
+    // Support in-process integration tests (`target/debug/deps/<test>` or `target/debug/build/takt/...`)
+    // invoking the sibling compiled `takt` binary from the same Cargo target tree.
+    let res_name = canon_res.file_name().and_then(|s| s.to_str());
+    if res_name == Some("takt")
+        && let Some(res_dir) = canon_res.parent()
+        && canon_me.starts_with(res_dir)
+    {
+        return true;
+    }
+    false
 }
 
 fn build_direct_sandboxed_command(
@@ -480,7 +500,7 @@ fn build_direct_sandboxed_command(
     {
         if !policy.sandbox.allow_network_during_verify
             && has_os_read_isolation()
-            && !is_self_takt_uat_verifier(resolved, args)
+            && !is_self_takt_uat_verifier(workdir, resolved, args)
         {
             let mut bwrap_args =
                 build_linux_bwrap_args_prefix(workdir, Some(cargo_target_dir), false);
@@ -496,7 +516,7 @@ fn build_direct_sandboxed_command(
     {
         if !policy.sandbox.allow_network_during_verify
             && has_os_read_isolation()
-            && !is_self_takt_uat_verifier(resolved, args)
+            && !is_self_takt_uat_verifier(workdir, resolved, args)
         {
             let _ = std::fs::create_dir_all(cargo_target_dir);
             let profile =

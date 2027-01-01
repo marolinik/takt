@@ -454,7 +454,7 @@ impl CdpSession {
 
         #[cfg(all(unix, not(target_os = "macos")))]
         {
-            cmd.arg("--no-sandbox");
+            cmd.args(["--no-sandbox", "--disable-dev-shm-usage"]);
         }
 
         let mut child = SupervisedProcess::spawn(cmd, true, 0).map_err(|e| {
@@ -464,7 +464,7 @@ impl CdpSession {
             )
         })?;
 
-        let deadline = Instant::now() + Duration::from_secs(ready_timeout_s.max(10));
+        let deadline = Instant::now() + Duration::from_secs(ready_timeout_s.max(25));
         let ws_path = loop {
             if let Ok(Some(st)) = child.try_wait() {
                 return Err(format!(
