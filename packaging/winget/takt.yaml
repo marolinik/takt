@@ -21,7 +21,7 @@ Installers:
       - RelativeFilePath: takt.exe
         PortableCommandAlias: takt
     InstallerUrl: https://github.com/marolinik/takt/releases/download/v3.1.0/takt-x86_64-pc-windows-msvc.zip
-    # Release CI populates exact SHA-256 from SHA256SUMS.txt prior to winget-pkgs submission.
-    InstallerSha256: REPLACE_WITH_RELEASE_SHA256_X86_64_PC_WINDOWS_MSVC
+    # Verified SHA-256 from official v3.1.0 GitHub Release SHA256SUMS.txt
+    InstallerSha256: ED07606622BDE201B9D957C34CCA5214A1D248CC3542BC1B84C3EAFAED1C46E5
 ManifestType: singleton
 ManifestVersion: 1.6.0
