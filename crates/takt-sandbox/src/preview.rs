@@ -32,7 +32,8 @@ impl PreviewSlot {
         policy: &PolicyConfig,
     ) -> Result<Self> {
         let port = pick_free_port(preferred_port);
-        let sandbox = CoWSandbox::spawn(repo_root, &format!("preview-slot-{}", slot_index), policy).await?;
+        let sandbox =
+            CoWSandbox::spawn(repo_root, &format!("preview-slot-{}", slot_index), policy).await?;
         for (rel, content) in files {
             sandbox.write_candidate(rel, content).await?;
         }
@@ -84,10 +85,10 @@ impl PreviewSlot {
 }
 
 fn pick_free_port(preferred: Option<u16>) -> u16 {
-    if let Some(p) = preferred {
-        if TcpListener::bind(("127.0.0.1", p)).is_ok() {
-            return p;
-        }
+    if let Some(p) = preferred
+        && TcpListener::bind(("127.0.0.1", p)).is_ok()
+    {
+        return p;
     }
     TcpListener::bind(("127.0.0.1", 0))
         .and_then(|l| l.local_addr())

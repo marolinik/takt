@@ -22,6 +22,10 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+      - name: Enforce rustfmt formatting
+        run: cargo fmt --all -- --check
+      - name: Enforce Clippy lints (zero warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run full workspace unit + E2E tests
         run: cargo test --workspace
       - name: Build optimized release binary

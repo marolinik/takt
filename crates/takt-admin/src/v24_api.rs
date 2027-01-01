@@ -147,6 +147,14 @@ struct CreateGoalBody {
     max_cost_usd: Option<f64>,
     #[serde(default)]
     max_tokens: Option<u64>,
+    #[serde(default = "default_goal_auto_run")]
+    auto_run: bool,
+    #[serde(default)]
+    oracle: Option<String>,
+}
+
+fn default_goal_auto_run() -> bool {
+    true
 }
 
 pub(crate) async fn handle_post_create_goal(
@@ -189,13 +197,17 @@ pub(crate) async fn handle_post_create_goal(
             GoalPhaseSpec {
                 phase_id: "P2".into(),
                 title: "Core Implementation & Hardening".into(),
-                objective: format!("Implement core modules and pass mandatory sweep for: {objective}"),
+                objective: format!(
+                    "Implement core modules and pass mandatory sweep for: {objective}"
+                ),
                 depends_on: vec!["P1".into()],
             },
             GoalPhaseSpec {
                 phase_id: "P3".into(),
                 title: "Final Verification & Seal".into(),
-                objective: format!("Run full regression sweep & seal signed TAKT_PROOF.json for: {objective}"),
+                objective: format!(
+                    "Run full regression sweep & seal signed TAKT_PROOF.json for: {objective}"
+                ),
                 depends_on: vec!["P2".into()],
             },
         ]
@@ -215,18 +227,51 @@ pub(crate) async fn handle_post_create_goal(
     }
 
     let (dir, _, _) = resolve_target_dir_and_id(state, parsed.project_id.as_deref());
+    let dir_bg = dir.clone();
+    let auto_run = parsed.auto_run;
+    let oracle_bg = parsed.oracle.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<Value> {
         let ledger = GoalLedger::open(&dir)?;
         let goal = ledger.create_goal(title, objective, phases, budget)?;
         let replay = ledger.morning_replay(&goal.id)?;
-        Ok(json!({ "goal": goal, "replay": replay }))
+        Ok(json!({ "goal": goal, "replay": replay, "worker_spawned": auto_run }))
     })
     .await?;
     match res {
-        Ok(v) => write_json(stream, 201, "Created", &v).await,
-        Err(e) => {
-            write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await
+        Ok(v) => {
+            if auto_run && let Some(gid) = v["goal"]["id"].as_str().map(str::to_string) {
+                let events = Arc::clone(&state.events);
+                tokio::spawn(async move {
+                    let cfg = TaktConfig::load_or_default(&dir_bg).unwrap_or_default();
+                    let egress = if cfg.general.is_llm_local_only() {
+                        takt_core::LlmEgressPolicy::LocalOnly
+                    } else {
+                        takt_core::LlmEgressPolicy::CloudAllowed
+                    };
+                    let exec = takt_build::LlmGoalPhaseExecutor::new(cfg).with_oracle(oracle_bg);
+                    let opts = takt_build::GoalDriveOptions {
+                        llm_egress: egress,
+                        ..Default::default()
+                    };
+                    match takt_build::drive_goal_autonomous(&dir_bg, &gid, &exec, &opts).await {
+                        Ok(rep) => {
+                            events.publish(
+                                "goal_update",
+                                json!({ "goal": rep.goal, "replay": rep.replay }),
+                            );
+                        }
+                        Err(e) => {
+                            events.publish(
+                                "goal_error",
+                                json!({ "goal_id": gid, "error": e.to_string() }),
+                            );
+                        }
+                    }
+                });
+            }
+            write_json(stream, 201, "Created", &v).await
         }
+        Err(e) => write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await,
     }
 }
 
@@ -250,7 +295,15 @@ pub(crate) async fn handle_get_goal_detail(
     .await?;
     match res {
         Ok(Some(v)) => write_json(stream, 200, "OK", &v).await,
-        Ok(None) => write_json(stream, 404, "Not Found", &json!({"error": "goal not found"})).await,
+        Ok(None) => {
+            write_json(
+                stream,
+                404,
+                "Not Found",
+                &json!({"error": "goal not found"}),
+            )
+            .await
+        }
         Err(e) => {
             write_json(
                 stream,
@@ -279,7 +332,9 @@ pub(crate) async fn handle_post_goal_resume(
 ) -> Result<()> {
     let parsed: GoalActionBody = serde_json::from_str(body).unwrap_or_default();
     let (dir, _, _) = resolve_target_dir_and_id(state, parsed.project_id.as_deref());
+    let dir_bg = dir.clone();
     let gid = goal_id.to_string();
+    let gid_bg = gid.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<Value> {
         let ledger = GoalLedger::open(&dir)?;
         let recovery = ledger.recover_after_crash(&gid, std::process::id())?;
@@ -289,7 +344,38 @@ pub(crate) async fn handle_post_goal_resume(
     })
     .await?;
     match res {
-        Ok(v) => write_json(stream, 200, "OK", &v).await,
+        Ok(v) => {
+            let is_terminal = matches!(
+                v["goal"]["status"].as_str(),
+                Some("completed" | "cancelled" | "failed")
+            );
+            if !is_terminal {
+                let events = Arc::clone(&state.events);
+                tokio::spawn(async move {
+                    let cfg = TaktConfig::load_or_default(&dir_bg).unwrap_or_default();
+                    let egress = if cfg.general.is_llm_local_only() {
+                        takt_core::LlmEgressPolicy::LocalOnly
+                    } else {
+                        takt_core::LlmEgressPolicy::CloudAllowed
+                    };
+                    let exec = takt_build::LlmGoalPhaseExecutor::new(cfg);
+                    let opts = takt_build::GoalDriveOptions {
+                        llm_egress: egress,
+                        auto_recover: false,
+                        ..Default::default()
+                    };
+                    if let Ok(rep) =
+                        takt_build::drive_goal_autonomous(&dir_bg, &gid_bg, &exec, &opts).await
+                    {
+                        events.publish(
+                            "goal_update",
+                            json!({ "goal": rep.goal, "replay": rep.replay }),
+                        );
+                    }
+                });
+            }
+            write_json(stream, 200, "OK", &v).await
+        }
         Err(e) => write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await,
     }
 }
@@ -466,7 +552,7 @@ pub(crate) async fn handle_post_memory_export(
             &takt_memory::PortableExportOptions {
                 include_private: parsed.include_private,
                 trust_group: parsed.trust_group,
-                limit_per_store: 500,
+                limit_per_store: 0,
             },
         )?;
         Ok(json!(rep))

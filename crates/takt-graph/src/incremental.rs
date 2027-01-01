@@ -362,7 +362,11 @@ pub fn build_repo_symbol_capsule(
     // 1. Compact directory map (top 24 directories)
     let mut dir_counts: BTreeMap<String, usize> = BTreeMap::new();
     for rel in graph.files.keys() {
-        let dir = rel.rsplit_once('/').map(|(d, _)| d).unwrap_or(".").to_string();
+        let dir = rel
+            .rsplit_once('/')
+            .map(|(d, _)| d)
+            .unwrap_or(".")
+            .to_string();
         *dir_counts.entry(dir).or_insert(0) += 1;
     }
     out.push_str("### Directory Topology\n");
@@ -414,7 +418,10 @@ pub fn build_repo_symbol_capsule(
         .collect();
     // Always include SQL schema files in signatures even if not directly imported
     for node in graph.files.values() {
-        if node.language == "sql" && !selected_set.contains(&node.rel_path) && !cone.contains(&node.rel_path) {
+        if node.language == "sql"
+            && !selected_set.contains(&node.rel_path)
+            && !cone.contains(&node.rel_path)
+        {
             sig_candidates.push(node);
         }
     }
@@ -435,7 +442,12 @@ pub fn build_repo_symbol_capsule(
                 .take(12)
                 .map(|s| format!("{}:{} `{}`", s.kind, s.start_line, s.signature.trim()))
                 .collect();
-            let line = format!("- `{}` ({}) -> {}\n", node.rel_path, node.language, syms.join("; "));
+            let line = format!(
+                "- `{}` ({}) -> {}\n",
+                node.rel_path,
+                node.language,
+                syms.join("; ")
+            );
             if out.len() + line.len() <= budget_bytes {
                 out.push_str(&line);
             }
@@ -488,7 +500,10 @@ mod tests {
 
         let pol = PolicyConfig::default();
         let r1 = sync_incremental_graph(root, &pol).unwrap();
-        assert_eq!(r1.stats.total_files, 2203, "2,000-file cap must be completely removed");
+        assert_eq!(
+            r1.stats.total_files, 2203,
+            "2,000-file cap must be completely removed"
+        );
         assert_eq!(r1.stats.files_reparsed, 2203);
         assert!(r1.graph.files.contains_key("migrations/001_init.sql"));
         assert!(
@@ -515,7 +530,10 @@ mod tests {
         .unwrap();
         let r2 = sync_incremental_graph(root, &pol).unwrap();
         assert_eq!(r2.stats.total_files, 2203);
-        assert_eq!(r2.stats.files_reparsed, 1, "only the 1 edited file should be reparsed");
+        assert_eq!(
+            r2.stats.files_reparsed, 1,
+            "only the 1 edited file should be reparsed"
+        );
         assert_eq!(r2.stats.files_cached, 2202);
         assert_eq!(r2.stats.changed_files, vec!["src/core/auth.ts"]);
 

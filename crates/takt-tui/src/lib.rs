@@ -304,10 +304,16 @@ impl AppState {
             if self.tick_lines.len() >= 32 {
                 self.tick_lines.pop_front();
             }
-            self.tick_lines.push_back(format!("t{}: {}", ev.tick, ev.message));
+            self.tick_lines
+                .push_back(format!("t{}: {}", ev.tick, ev.message));
         }
 
-        self.status_banner = format!("[{} | {}] {}", ev.phase.label(), ev.gear.short(), ev.message);
+        self.status_banner = format!(
+            "[{} | {}] {}",
+            ev.phase.label(),
+            ev.gear.short(),
+            ev.message
+        );
         self.push_log(self.status_banner.clone());
     }
 
@@ -328,13 +334,8 @@ impl AppState {
         } else if res.converged {
             let (added, deleted) = count_diff_add_del(&res.unified_diff);
             let files_n = res.receipt.files_changed.len().max(res.winning_files.len());
-            let summary = format_green_summary(
-                res.receipt.elapsed_ms,
-                res.ticks,
-                files_n,
-                added,
-                deleted,
-            );
+            let summary =
+                format_green_summary(res.receipt.elapsed_ms, res.ticks, files_n, added, deleted);
             self.oracle_status = OracleWatchStatus::Green;
             self.last_green_summary = Some(summary.clone());
             self.today_receipt_summary = summarize_today_receipts(&self.repo_root);
@@ -354,10 +355,10 @@ impl AppState {
                 res.receipt.failing_after, target_file, res.ticks
             );
         }
-        if let Ok(store) = ScarStore::open(&self.repo_root) {
-            if let Ok(list) = store.list_all_active(8) {
-                self.scars = list;
-            }
+        if let Ok(store) = ScarStore::open(&self.repo_root)
+            && let Ok(list) = store.list_all_active(8)
+        {
+            self.scars = list;
         }
     }
 
@@ -380,8 +381,12 @@ pub async fn run_tui(
     crossterm::execute!(stdout, EnterAlternateScreen)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
 
-    let mut state =
-        AppState::bootstrap(repo_root.clone(), cfg.clone(), policy.clone(), initial_cards);
+    let mut state = AppState::bootstrap(
+        repo_root.clone(),
+        cfg.clone(),
+        policy.clone(),
+        initial_cards,
+    );
     if let Ok(cps) = GitConnector::list_shadow_checkpoints(&repo_root).await {
         state.checkpoints_count = cps.len();
         state.last_checkpoint = cps.first().map(|c| c.ref_name.clone());
@@ -425,166 +430,166 @@ pub async fn run_tui(
             break Err(e.into());
         }
 
-        if event::poll(Duration::from_millis(33))? {
-            if let Event::Key(key) = event::read()? {
-                if key.kind != KeyEventKind::Press {
-                    continue;
-                }
+        if event::poll(Duration::from_millis(33))?
+            && let Event::Key(key) = event::read()?
+        {
+            if key.kind != KeyEventKind::Press {
+                continue;
+            }
 
-                if state.impulse_mode {
-                    match key.code {
-                        KeyCode::Esc => {
-                            state.impulse_mode = false;
-                            state.impulse_input.clear();
-                        }
-                        KeyCode::Backspace => {
-                            state.impulse_input.pop();
-                        }
-                        KeyCode::Enter => {
-                            let prompt = state.impulse_input.trim().to_string();
-                            state.impulse_mode = false;
-                            state.impulse_input.clear();
-                            if !prompt.is_empty() {
-                                let mut router =
-                                    GearboxRouter::open_persistent(&state.repo_root, state.cfg.clone());
-                                let new_cards = router
-                                    .decompose_vibe_impulse(&prompt, &state.introspection)
-                                    .await;
-                                state.status_banner = format!(
-                                    "Decomposed impulse into {} Outcome Card(s) — press [Enter] to run",
-                                    new_cards.len()
-                                );
-                                state.cards = new_cards;
-                                state.selected_card = 0;
-                            }
-                        }
-                        KeyCode::Char(c) => state.impulse_input.push(c),
-                        _ => {}
-                    }
-                    continue;
-                }
-
+            if state.impulse_mode {
                 match key.code {
-                    KeyCode::Char('q') => break Ok(()),
-                    KeyCode::Tab => {
-                        state.altitude = match state.altitude {
-                            ActiveAltitude::Vibe => ActiveAltitude::Code,
-                            ActiveAltitude::Code => ActiveAltitude::Vibe,
-                        };
-                    }
-                    KeyCode::Char('i') | KeyCode::Char('/') => {
-                        state.impulse_mode = true;
+                    KeyCode::Esc => {
+                        state.impulse_mode = false;
                         state.impulse_input.clear();
                     }
-                    KeyCode::Char('w') => {
-                        state.show_web_panel = !state.show_web_panel;
-                        state.show_janitor_panel = false;
-                    }
-                    KeyCode::Char('g') => {
-                        state.show_janitor_panel = !state.show_janitor_panel;
-                        state.show_web_panel = false;
-                    }
-                    KeyCode::Down | KeyCode::Char('j') => {
-                        if state.show_janitor_panel && !state.janitor_proposals.is_empty() {
-                            state.selected_janitor =
-                                (state.selected_janitor + 1) % state.janitor_proposals.len();
-                        } else if state.altitude == ActiveAltitude::Vibe && !state.cards.is_empty() {
-                            state.selected_card = (state.selected_card + 1) % state.cards.len();
-                        } else if !state.triggers.is_empty() {
-                            state.selected_trigger =
-                                (state.selected_trigger + 1) % state.triggers.len();
-                        }
-                    }
-                    KeyCode::Up | KeyCode::Char('k') => {
-                        if state.show_janitor_panel && !state.janitor_proposals.is_empty() {
-                            state.selected_janitor = state
-                                .selected_janitor
-                                .checked_sub(1)
-                                .unwrap_or(state.janitor_proposals.len() - 1);
-                        } else if state.altitude == ActiveAltitude::Vibe && !state.cards.is_empty() {
-                            state.selected_card = state
-                                .selected_card
-                                .checked_sub(1)
-                                .unwrap_or(state.cards.len() - 1);
-                        } else if !state.triggers.is_empty() {
-                            state.selected_trigger = state
-                                .selected_trigger
-                                .checked_sub(1)
-                                .unwrap_or(state.triggers.len() - 1);
-                        }
+                    KeyCode::Backspace => {
+                        state.impulse_input.pop();
                     }
                     KeyCode::Enter => {
-                        if let Some(variant) = state.active_variant().cloned() {
-                            match apply_winning_files(&state.repo_root, &variant.files).await {
-                                Ok(()) => {
-                                    let files_list: Vec<&str> =
-                                        variant.files.iter().map(|f| f.rel_path.as_str()).collect();
-                                    state.status_banner = format!(
-                                        "MERGED Variant #{} ({} file(s): {}) via {}",
-                                        state.selected_variant + 1,
-                                        files_list.len(),
-                                        files_list.join(", "),
-                                        variant.gear.short()
-                                    );
-                                    state.push_log(state.status_banner.clone());
-                                    state.pending_variants.clear();
-                                    state.pending_target_file = None;
-                                }
-                                Err(e) => {
-                                    state.status_banner = format!("Apply blocked: {}", e);
-                                }
-                            }
-                        } else {
-                            spawn_selected_loop(&mut state, &engine_ctx, &done_tx, false, None);
+                        let prompt = state.impulse_input.trim().to_string();
+                        state.impulse_mode = false;
+                        state.impulse_input.clear();
+                        if !prompt.is_empty() {
+                            let mut router =
+                                GearboxRouter::open_persistent(&state.repo_root, state.cfg.clone());
+                            let new_cards = router
+                                .decompose_vibe_impulse(&prompt, &state.introspection)
+                                .await;
+                            state.status_banner = format!(
+                                "Decomposed impulse into {} Outcome Card(s) — press [Enter] to run",
+                                new_cards.len()
+                            );
+                            state.cards = new_cards;
+                            state.selected_card = 0;
                         }
                     }
-                    KeyCode::Char('e') => {
-                        spawn_selected_loop(&mut state, &engine_ctx, &done_tx, true, Some(1));
+                    KeyCode::Char(c) => state.impulse_input.push(c),
+                    _ => {}
+                }
+                continue;
+            }
+
+            match key.code {
+                KeyCode::Char('q') => break Ok(()),
+                KeyCode::Tab => {
+                    state.altitude = match state.altitude {
+                        ActiveAltitude::Vibe => ActiveAltitude::Code,
+                        ActiveAltitude::Code => ActiveAltitude::Vibe,
+                    };
+                }
+                KeyCode::Char('i') | KeyCode::Char('/') => {
+                    state.impulse_mode = true;
+                    state.impulse_input.clear();
+                }
+                KeyCode::Char('w') => {
+                    state.show_web_panel = !state.show_web_panel;
+                    state.show_janitor_panel = false;
+                }
+                KeyCode::Char('g') => {
+                    state.show_janitor_panel = !state.show_janitor_panel;
+                    state.show_web_panel = false;
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if state.show_janitor_panel && !state.janitor_proposals.is_empty() {
+                        state.selected_janitor =
+                            (state.selected_janitor + 1) % state.janitor_proposals.len();
+                    } else if state.altitude == ActiveAltitude::Vibe && !state.cards.is_empty() {
+                        state.selected_card = (state.selected_card + 1) % state.cards.len();
+                    } else if !state.triggers.is_empty() {
+                        state.selected_trigger =
+                            (state.selected_trigger + 1) % state.triggers.len();
                     }
-                    KeyCode::Char('f') => {
-                        spawn_selected_loop(&mut state, &engine_ctx, &done_tx, false, Some(3));
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    if state.show_janitor_panel && !state.janitor_proposals.is_empty() {
+                        state.selected_janitor = state
+                            .selected_janitor
+                            .checked_sub(1)
+                            .unwrap_or(state.janitor_proposals.len() - 1);
+                    } else if state.altitude == ActiveAltitude::Vibe && !state.cards.is_empty() {
+                        state.selected_card = state
+                            .selected_card
+                            .checked_sub(1)
+                            .unwrap_or(state.cards.len() - 1);
+                    } else if !state.triggers.is_empty() {
+                        state.selected_trigger = state
+                            .selected_trigger
+                            .checked_sub(1)
+                            .unwrap_or(state.triggers.len() - 1);
                     }
-                    KeyCode::Char('d') => {
-                        if let Some(target_file) = state.pending_target_file.take() {
-                            state.pending_variants.clear();
-                            if let Ok(store) = ScarStore::open(&state.repo_root) {
-                                let sig = ScarStore::hash_error(&target_file, "human_rejected_diff");
-                                let _ = store.record_scar(
+                }
+                KeyCode::Enter => {
+                    if let Some(variant) = state.active_variant().cloned() {
+                        match apply_winning_files(&state.repo_root, &variant.files).await {
+                            Ok(()) => {
+                                let files_list: Vec<&str> =
+                                    variant.files.iter().map(|f| f.rel_path.as_str()).collect();
+                                state.status_banner = format!(
+                                    "MERGED Variant #{} ({} file(s): {}) via {}",
+                                    state.selected_variant + 1,
+                                    files_list.len(),
+                                    files_list.join(", "),
+                                    variant.gear.short()
+                                );
+                                state.push_log(state.status_banner.clone());
+                                state.pending_variants.clear();
+                                state.pending_target_file = None;
+                            }
+                            Err(e) => {
+                                state.status_banner = format!("Apply blocked: {}", e);
+                            }
+                        }
+                    } else {
+                        spawn_selected_loop(&mut state, &engine_ctx, &done_tx, false, None);
+                    }
+                }
+                KeyCode::Char('e') => {
+                    spawn_selected_loop(&mut state, &engine_ctx, &done_tx, true, Some(1));
+                }
+                KeyCode::Char('f') => {
+                    spawn_selected_loop(&mut state, &engine_ctx, &done_tx, false, Some(3));
+                }
+                KeyCode::Char('d') => {
+                    if let Some(target_file) = state.pending_target_file.take() {
+                        state.pending_variants.clear();
+                        if let Ok(store) = ScarStore::open(&state.repo_root) {
+                            let sig = ScarStore::hash_error(&target_file, "human_rejected_diff");
+                            let _ = store.record_scar(
                                     &target_file,
                                     &sig,
                                     "Human rejected previous candidate diff — try a simpler or cleaner approach",
                                     "human_reject",
                                 );
-                                state.scars = store.list_all_active(8).unwrap_or_default();
-                            }
-                            state.status_banner = format!(
-                                "DISCARDED candidate for {} and recorded permanent human scar",
-                                target_file
-                            );
+                            state.scars = store.list_all_active(8).unwrap_or_default();
                         }
+                        state.status_banner = format!(
+                            "DISCARDED candidate for {} and recorded permanent human scar",
+                            target_file
+                        );
                     }
-                    KeyCode::Char('r') => {
-                        if let Some(ref cp) = state.last_checkpoint.clone() {
-                            match GitConnector::rewind_to_checkpoint(&state.repo_root, cp).await {
-                                Ok(()) => {
-                                    state.pending_variants.clear();
-                                    state.pending_target_file = None;
-                                    state.status_banner =
-                                        format!("TIME-TRAVEL REWIND complete -> {}", cp);
-                                    state.push_log(state.status_banner.clone());
-                                }
-                                Err(e) => state.status_banner = format!("Rewind failed: {}", e),
-                            }
-                        } else {
-                            state.status_banner =
-                                "No Shadow Ref checkpoint available yet (run a loop first)".into();
-                        }
-                    }
-                    KeyCode::Char('1') => state.select_variant_by_key(1),
-                    KeyCode::Char('2') => state.select_variant_by_key(2),
-                    KeyCode::Char('3') => state.select_variant_by_key(3),
-                    _ => {}
                 }
+                KeyCode::Char('r') => {
+                    if let Some(ref cp) = state.last_checkpoint.clone() {
+                        match GitConnector::rewind_to_checkpoint(&state.repo_root, cp).await {
+                            Ok(()) => {
+                                state.pending_variants.clear();
+                                state.pending_target_file = None;
+                                state.status_banner =
+                                    format!("TIME-TRAVEL REWIND complete -> {}", cp);
+                                state.push_log(state.status_banner.clone());
+                            }
+                            Err(e) => state.status_banner = format!("Rewind failed: {}", e),
+                        }
+                    } else {
+                        state.status_banner =
+                            "No Shadow Ref checkpoint available yet (run a loop first)".into();
+                    }
+                }
+                KeyCode::Char('1') => state.select_variant_by_key(1),
+                KeyCode::Char('2') => state.select_variant_by_key(2),
+                KeyCode::Char('3') => state.select_variant_by_key(3),
+                _ => {}
             }
         }
     };
@@ -602,7 +607,9 @@ fn spawn_selected_loop(
     force_races: Option<usize>,
 ) {
     let contract = if state.show_janitor_panel && !state.janitor_proposals.is_empty() {
-        let prop = &state.janitor_proposals[state.selected_janitor.min(state.janitor_proposals.len() - 1)];
+        let prop = &state.janitor_proposals[state
+            .selected_janitor
+            .min(state.janitor_proposals.len() - 1)];
         let mut c = prop.to_contract(&state.introspection.suggested_oracle);
         c.force_escalate = force_escalate;
         c.force_races = force_races;
@@ -781,7 +788,11 @@ fn draw_vibe_body(f: &mut Frame<'_>, area: Rect, state: &AppState) {
                 OutcomeStatus::Failed => ("✕", Color::Red),
                 OutcomeStatus::Pending => ("○", Color::DarkGray),
             };
-            let marker = if idx == state.selected_card { "▶ " } else { "  " };
+            let marker = if idx == state.selected_card {
+                "▶ "
+            } else {
+                "  "
+            };
             let ports = if c.preview_ports.is_empty() {
                 String::new()
             } else {
@@ -801,7 +812,10 @@ fn draw_vibe_body(f: &mut Frame<'_>, area: Rect, state: &AppState) {
                     Style::default().fg(color).add_modifier(Modifier::BOLD),
                 ),
                 Span::raw(format!("{}  ", c.title)),
-                Span::styled(format!("({})", c.target_file), Style::default().fg(Color::DarkGray)),
+                Span::styled(
+                    format!("({})", c.target_file),
+                    Style::default().fg(Color::DarkGray),
+                ),
                 Span::styled(ports, Style::default().fg(Color::Cyan)),
             ]))
         })
@@ -821,7 +835,13 @@ fn draw_vibe_body(f: &mut Frame<'_>, area: Rect, state: &AppState) {
             .enumerate()
             .map(|(i, v)| {
                 let mark = if i == state.selected_variant { "*" } else { "" };
-                format!("[{}{}] fit={} ({}ms)", i + 1, mark, v.fitness_score, v.oracle_ms)
+                format!(
+                    "[{}{}] fit={} ({}ms)",
+                    i + 1,
+                    mark,
+                    v.fitness_score,
+                    v.oracle_ms
+                )
             })
             .collect::<Vec<_>>()
             .join("  ");
@@ -848,13 +868,11 @@ fn draw_vibe_body(f: &mut Frame<'_>, area: Rect, state: &AppState) {
             .cloned()
             .collect::<Vec<_>>()
             .join("\n");
-        Paragraph::new(log_lines)
-            .wrap(Wrap { trim: true })
-            .block(
-                Block::default()
-                    .title(" Zero-Nagging Sandbox Activity ")
-                    .borders(Borders::ALL),
-            )
+        Paragraph::new(log_lines).wrap(Wrap { trim: true }).block(
+            Block::default()
+                .title(" Zero-Nagging Sandbox Activity ")
+                .borders(Borders::ALL),
+        )
     };
     f.render_widget(lower, split[1]);
 }
@@ -907,19 +925,29 @@ fn draw_code_body(f: &mut Frame<'_>, area: Rect, state: &AppState) {
             .collect()
     };
     f.render_widget(
-        List::new(track_items).block(Block::default().title(" Loop Tracks ").borders(Borders::ALL)),
+        List::new(track_items).block(
+            Block::default()
+                .title(" Loop Tracks ")
+                .borders(Borders::ALL),
+        ),
         left[0],
     );
 
     let trig_items: Vec<ListItem> = if state.triggers.is_empty() {
-        vec![ListItem::new("  Add `// @loop: <invariant>` or `todo!()` in code")]
+        vec![ListItem::new(
+            "  Add `// @loop: <invariant>` or `todo!()` in code",
+        )]
     } else {
         state
             .triggers
             .iter()
             .enumerate()
             .map(|(i, t)| {
-                let prefix = if i == state.selected_trigger { "▶ " } else { "  " };
+                let prefix = if i == state.selected_trigger {
+                    "▶ "
+                } else {
+                    "  "
+                };
                 ListItem::new(format!("{}{}:L{} — {}", prefix, t.rel_path, t.line, t.goal))
             })
             .collect()
@@ -1000,14 +1028,20 @@ fn draw_code_body(f: &mut Frame<'_>, area: Rect, state: &AppState) {
 
     if state.show_janitor_panel {
         let items: Vec<ListItem> = if state.janitor_proposals.is_empty() {
-            vec![ListItem::new("  Repo is sparkling clean — 0 Background Janitor findings")]
+            vec![ListItem::new(
+                "  Repo is sparkling clean — 0 Background Janitor findings",
+            )]
         } else {
             state
                 .janitor_proposals
                 .iter()
                 .enumerate()
                 .map(|(i, p)| {
-                    let mark = if i == state.selected_janitor { "▶ " } else { "  " };
+                    let mark = if i == state.selected_janitor {
+                        "▶ "
+                    } else {
+                        "  "
+                    };
                     ListItem::new(format!(
                         "{}[{:?} | {}] {}:L{} — {}",
                         mark, p.severity, p.category, p.rel_path, p.line, p.summary
@@ -1071,10 +1105,12 @@ fn draw_code_body(f: &mut Frame<'_>, area: Rect, state: &AppState) {
         );
     } else {
         let mut lines: Vec<String> = Vec::new();
-        if let OracleWatchStatus::Red { ref failing_tests, .. } = state.oracle_status {
-            if !failing_tests.is_empty() {
-                lines.push(format!("Failing tests: {}", failing_tests.join(", ")));
-            }
+        if let OracleWatchStatus::Red {
+            ref failing_tests, ..
+        } = state.oracle_status
+            && !failing_tests.is_empty()
+        {
+            lines.push(format!("Failing tests: {}", failing_tests.join(", ")));
         }
         if !state.tick_lines.is_empty() {
             for tl in &state.tick_lines {
@@ -1136,10 +1172,10 @@ fn extract_failing_test_names(oracle_text: &str) -> Vec<String> {
     let mut names = Vec::new();
     for line in oracle_text.lines() {
         let t = line.trim();
-        if let Some(rest) = t.strip_prefix("---- ") {
-            if let Some(name) = rest.strip_suffix(" ----") {
-                names.push(name.to_string());
-            }
+        if let Some(rest) = t.strip_prefix("---- ")
+            && let Some(name) = rest.strip_suffix(" ----")
+        {
+            names.push(name.to_string());
         }
     }
     names
@@ -1178,10 +1214,10 @@ pub fn summarize_today_receipts(repo_root: &Path) -> Option<String> {
         let Ok(raw) = std::fs::read_to_string(&rpath) else {
             continue;
         };
-        if let Ok(rec) = serde_json::from_str::<RunReceipt>(&raw) {
-            if rec.outcome == LoopOutcome::Green {
-                elapsed_list.push(rec.elapsed_ms);
-            }
+        if let Ok(rec) = serde_json::from_str::<RunReceipt>(&raw)
+            && rec.outcome == LoopOutcome::Green
+        {
+            elapsed_list.push(rec.elapsed_ms);
         }
     }
 
@@ -1243,7 +1279,8 @@ mod tests {
                     rel_path: "src/lib.rs".into(),
                     content: "pub fn x() -> i32 { 2 }".into(),
                 }],
-                unified_diff: "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-1\n+2 // safe\n".into(),
+                unified_diff: "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-1\n+2 // safe\n"
+                    .into(),
             },
         ];
 
@@ -1278,15 +1315,24 @@ mod tests {
             vec![],
         );
         // No seeded fake series or preview ports!
-        assert!(state.fitness_series.is_empty(), "fitness_series must start empty (no seeded data)");
-        assert!(state.today_receipt_summary.is_none(), "no fake receipt stats when none exist");
+        assert!(
+            state.fitness_series.is_empty(),
+            "fitness_series must start empty (no seeded data)"
+        );
+        assert!(
+            state.today_receipt_summary.is_none(),
+            "no fake receipt stats when none exist"
+        );
 
         let backend = TestBackend::new(140, 34);
         let mut term = Terminal::new(backend).unwrap();
         state.altitude = ActiveAltitude::Code;
         term.draw(|f| draw_ui(f, &state)).unwrap();
         let initial = format!("{:?}", term.backend().buffer());
-        assert!(initial.contains("No measured ticks yet"), "empty series must say so honestly");
+        assert!(
+            initial.contains("No measured ticks yet"),
+            "empty series must say so honestly"
+        );
 
         // Record RED(2) with failing tests and §6.9 tick lines
         state.oracle_status = OracleWatchStatus::Red {
@@ -1315,7 +1361,10 @@ mod tests {
         let red_buf = format!("{:?}", term.backend().buffer());
         assert!(red_buf.contains("RED(2)"), "header must show RED(2)");
         assert!(red_buf.contains("one_is_one"), "must show failing tests");
-        assert!(red_buf.contains("BANKED 1 fixed"), "must show §6.9 tick line");
+        assert!(
+            red_buf.contains("BANKED 1 fixed"),
+            "must show §6.9 tick line"
+        );
 
         // Write a real green receipt for today and apply a green LoopResult
         let run_dir = tmp.path().join(".takt").join("runs").join("run-today");
@@ -1364,7 +1413,8 @@ mod tests {
                     content: "pub fn one() -> i32 { 1 }\n".into(),
                 }],
                 passing_variants: vec![],
-                unified_diff: "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-todo!()\n+1\n+2\n".into(),
+                unified_diff: "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-todo!()\n+1\n+2\n"
+                    .into(),
                 last_oracle_output: "PASS".into(),
                 checkpoint_sha: None,
                 fitness_history: vec![],

@@ -37,8 +37,14 @@ impl ThrashDetector {
         if n >= 2 && self.history[n - 1] == self.history[n - 2] {
             return ThrashState::Repeated(self.history[n - 1].clone());
         }
-        if n >= 3 && self.history[n - 1] == self.history[n - 3] && self.history[n - 1] != self.history[n - 2] {
-            return ThrashState::Oscillating(self.history[n - 1].clone(), self.history[n - 2].clone());
+        if n >= 3
+            && self.history[n - 1] == self.history[n - 3]
+            && self.history[n - 1] != self.history[n - 2]
+        {
+            return ThrashState::Oscillating(
+                self.history[n - 1].clone(),
+                self.history[n - 2].clone(),
+            );
         }
         ThrashState::Steady
     }

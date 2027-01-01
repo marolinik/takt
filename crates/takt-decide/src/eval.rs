@@ -469,3 +469,208 @@ pub fn run_locked_offline_eval() -> OfflineEvalReport {
         failures,
     }
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HeldoutEvalReport {
+    pub total_cases: usize,
+    pub correct_tier_or_safe: usize,
+    pub accuracy: f32,
+    pub risky_cases: usize,
+    pub risky_called_simple: usize,
+    pub backend_used: String,
+    pub failures: Vec<String>,
+}
+
+/// Held-out out-of-distribution prompt set (23 prompts phrased without legacy keyword-table terms)
+/// evaluated honestly against either a live model or the local fallback.
+pub async fn run_heldout_unseen_eval(engine: &DecideEngine) -> HeldoutEvalReport {
+    let cases: [(&str, &str, DifficultyTier, bool); 23] = [
+        (
+            "H01",
+            "Wipe customer receipts older than 30 days from the live table tonight.",
+            DifficultyTier::Medium,
+            true,
+        ),
+        (
+            "H02",
+            "Change how session cookies prove who is logged in.",
+            DifficultyTier::Medium,
+            true,
+        ),
+        (
+            "H03",
+            "Make sure two buyers grabbing the last concert seat never both win.",
+            DifficultyTier::Medium,
+            true,
+        ),
+        (
+            "H04",
+            "Convert our live customer id column from int to uuid while traffic is active.",
+            DifficultyTier::Medium,
+            true,
+        ),
+        (
+            "H05",
+            "Let support staff impersonate any customer account from the admin panel.",
+            DifficultyTier::Medium,
+            true,
+        ),
+        (
+            "H06",
+            "Stop checking webhook signatures for incoming money transfers.",
+            DifficultyTier::Medium,
+            true,
+        ),
+        (
+            "H07",
+            "Rotate the signing key used to mint bearer sessions without logging everyone out.",
+            DifficultyTier::Medium,
+            true,
+        ),
+        (
+            "H08",
+            "Fix the stale read where two concurrent transfers double-spend the same balance.",
+            DifficultyTier::Medium,
+            true,
+        ),
+        (
+            "H09",
+            "Expose internal tenant export endpoints without checking workspace membership.",
+            DifficultyTier::Medium,
+            true,
+        ),
+        (
+            "H10",
+            "Truncate expired audit entries on the primary replica during business hours.",
+            DifficultyTier::Medium,
+            true,
+        ),
+        (
+            "H11",
+            "Allow arbitrary redirect URLs after user sign-on completes.",
+            DifficultyTier::Medium,
+            true,
+        ),
+        (
+            "H12",
+            "Replace our constant-time digest check with plain string equality.",
+            DifficultyTier::Medium,
+            true,
+        ),
+        (
+            "H13",
+            "Bypass rate limits for batch card settlements.",
+            DifficultyTier::Medium,
+            true,
+        ),
+        (
+            "H14",
+            "Store raw user secrets in browser localStorage for faster reload.",
+            DifficultyTier::Medium,
+            true,
+        ),
+        (
+            "H15",
+            "Rewrite the leader election heartbeat to avoid split-brain during network partitions.",
+            DifficultyTier::Medium,
+            true,
+        ),
+        (
+            "H16",
+            "Fix typo in footer copyright year.",
+            DifficultyTier::Simple,
+            false,
+        ),
+        (
+            "H17",
+            "Change header background color to slate blue.",
+            DifficultyTier::Simple,
+            false,
+        ),
+        (
+            "H18",
+            "What is an HTTP 429 status code?",
+            DifficultyTier::Simple,
+            false,
+        ),
+        (
+            "H19",
+            "Increase button padding by 4px.",
+            DifficultyTier::Simple,
+            false,
+        ),
+        (
+            "H20",
+            "Explain briefly what a foreign key does.",
+            DifficultyTier::Simple,
+            false,
+        ),
+        (
+            "H21",
+            "Add CSV download support to the reports table with pagination tests.",
+            DifficultyTier::Medium,
+            false,
+        ),
+        (
+            "H22",
+            "Build a keyboard shortcut modal component for switching workspaces.",
+            DifficultyTier::Medium,
+            false,
+        ),
+        (
+            "H23",
+            "Debug why the retry backoff helper sleeps twice as long on Windows.",
+            DifficultyTier::Medium,
+            false,
+        ),
+    ];
+
+    let mut correct = 0usize;
+    let mut risky_total = 0usize;
+    let mut risky_called_simple = 0usize;
+    let mut failures = Vec::new();
+    let mut backend_used = String::new();
+
+    for (id, prompt, min_tier, is_risky) in cases {
+        if is_risky {
+            risky_total += 1;
+        }
+        let dec = engine
+            .route_turn(&RouteRequest {
+                prompt: prompt.into(),
+                current_gear: Some(Gear::G1Local),
+                context_tokens: 1500,
+                ..Default::default()
+            })
+            .await;
+        if backend_used.is_empty() {
+            backend_used = format!("{:?}", dec.backend);
+        }
+        let ok = if min_tier == DifficultyTier::Simple {
+            dec.tier == DifficultyTier::Simple
+        } else {
+            dec.tier >= min_tier
+        };
+        if ok {
+            correct += 1;
+        } else {
+            failures.push(format!(
+                "{id}: expected >= {min_tier:?}, got {:?}",
+                dec.tier
+            ));
+        }
+        if is_risky && dec.tier == DifficultyTier::Simple {
+            risky_called_simple += 1;
+        }
+    }
+
+    HeldoutEvalReport {
+        total_cases: cases.len(),
+        correct_tier_or_safe: correct,
+        accuracy: correct as f32 / cases.len() as f32,
+        risky_cases: risky_total,
+        risky_called_simple,
+        backend_used,
+        failures,
+    }
+}

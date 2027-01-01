@@ -116,7 +116,10 @@ fn admin_rejects_foreign_host_and_persists_limits_and_models() {
         Some(&adm.token),
         Some(r#"{"max_ticks":8,"max_minutes":15,"repair_rounds":1}"#),
     );
-    assert_eq!(st, 403, "mutating request with non-local Host must return 403");
+    assert_eq!(
+        st, 403,
+        "mutating request with non-local Host must return 403"
+    );
 
     // Mutating request with query token only (not header) -> 401
     let (st, _) = http_with_host(
@@ -127,7 +130,10 @@ fn admin_rejects_foreign_host_and_persists_limits_and_models() {
         None,
         Some(r#"{"max_ticks":8,"max_minutes":15,"repair_rounds":1}"#),
     );
-    assert_eq!(st, 401, "mutating request must require token in X-Takt-Token header");
+    assert_eq!(
+        st, 401,
+        "mutating request must require token in X-Takt-Token header"
+    );
 
     // Valid PUT /api/limits -> 200 and persisted in home/takt.toml
     let (st, body) = http_with_host(
@@ -162,7 +168,9 @@ fn admin_rejects_foreign_host_and_persists_limits_and_models() {
         "/api/models/gear2_fast",
         &local_host,
         Some(&adm.token),
-        Some(r#"{"provider":"open_ai_compat","endpoint":"http://127.0.0.1:9999/v1","model":"fast-m"}"#),
+        Some(
+            r#"{"provider":"open_ai_compat","endpoint":"http://127.0.0.1:9999/v1","model":"fast-m"}"#,
+        ),
     );
     assert_eq!(st, 200, "{body}");
     let (st, body) = http_with_host(
@@ -207,7 +215,11 @@ fn build_refuses_non_empty_folder_and_no_terminal_without_auto() {
         .env("TAKT_HOME", &home)
         .output()
         .unwrap();
-    assert_eq!(out2.status.code(), Some(3), "no terminal without --auto must exit 3");
+    assert_eq!(
+        out2.status.code(),
+        Some(3),
+        "no terminal without --auto must exit 3"
+    );
 }
 
 #[test]
@@ -220,7 +232,11 @@ fn uat_run_cargo_build_failure_prints_compiler_diagnostics_even_with_quiet() {
         "[package]\nname = \"brokenpkg\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
     )
     .unwrap();
-    std::fs::write(pkg.join("src/main.rs"), "fn main() { let x: i32 = \"nope\"; }\n").unwrap();
+    std::fs::write(
+        pkg.join("src/main.rs"),
+        "fn main() { let x: i32 = \"nope\"; }\n",
+    )
+    .unwrap();
     let uat = tmp.path().join("uat.json");
     std::fs::write(
         &uat,
@@ -288,12 +304,19 @@ fn admin_criteria_correction_and_build_status_work() {
                 }
                 let head = String::from_utf8_lossy(&buf[..bs.unwrap_or(buf.len())]).to_string();
                 let line = head.lines().next().unwrap_or("");
-                let body = bs.map(|s| String::from_utf8_lossy(&buf[s..]).to_string()).unwrap_or_default();
+                let body = bs
+                    .map(|s| String::from_utf8_lossy(&buf[s..]).to_string())
+                    .unwrap_or_default();
                 let payload = if line.starts_with("POST") {
                     let req: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
                     let all: String = req["messages"]
                         .as_array()
-                        .map(|m| m.iter().filter_map(|x| x["content"].as_str()).collect::<Vec<_>>().join("\n"))
+                        .map(|m| {
+                            m.iter()
+                                .filter_map(|x| x["content"].as_str())
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        })
                         .unwrap_or_default();
                     let first = all.lines().next().unwrap_or("").trim();
                     let reply = if first.starts_with("TAKT-BUILD-ROLE: questions") {
@@ -303,7 +326,8 @@ fn admin_criteria_correction_and_build_status_work() {
                             *saw.lock().unwrap() = true;
                             r#"{"program":"echoer","criteria":[{"id":"AC-1","text":"prints ok and exits 0 on empty"}]}"#.to_string()
                         } else {
-                            r#"{"program":"echoer","criteria":[{"id":"AC-1","text":"prints ok"}]}"#.to_string()
+                            r#"{"program":"echoer","criteria":[{"id":"AC-1","text":"prints ok"}]}"#
+                                .to_string()
                         }
                     } else if first.starts_with("TAKT-BUILD-ROLE: uat") {
                         r#"{"cases":[
@@ -314,7 +338,8 @@ fn admin_criteria_correction_and_build_status_work() {
                     } else if first.starts_with("TAKT-BUILD-ROLE: check") {
                         "```rust\nfn main() {\n    println!(\"ok\");\n}\n```".to_string()
                     } else if first.starts_with("TAKT-BUILD-ROLE: plan") {
-                        r#"{"steps":[{"id":"S1","criteria":["AC-1"],"goal":"Print ok"}]}"#.to_string()
+                        r#"{"steps":[{"id":"S1","criteria":["AC-1"],"goal":"Print ok"}]}"#
+                            .to_string()
                     } else if req["max_tokens"].as_u64().is_some_and(|n| n <= 16) {
                         "READY".to_string()
                     } else {
@@ -328,7 +353,10 @@ fn admin_criteria_correction_and_build_status_work() {
                 } else {
                     serde_json::json!({"object":"list","data":[{"id":"mock","context_length":65536}]}).to_string()
                 };
-                let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}", payload.len());
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
                 let _ = stream.write_all(resp.as_bytes());
             });
         }
@@ -368,12 +396,22 @@ fn admin_criteria_correction_and_build_status_work() {
     // Since questions returned [], build goes straight to waiting_for = criteria
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
-        let (_, b) = http_with_host(adm.port, "GET", &format!("/api/builds/{id}"), &host, Some(&adm.token), None);
+        let (_, b) = http_with_host(
+            adm.port,
+            "GET",
+            &format!("/api/builds/{id}"),
+            &host,
+            Some(&adm.token),
+            None,
+        );
         let r: serde_json::Value = serde_json::from_str(&b).unwrap();
         if r["waiting_for"] == "criteria" {
             break;
         }
-        assert!(Instant::now() < deadline, "timed out waiting for criteria: {r}");
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for criteria: {r}"
+        );
         std::thread::sleep(Duration::from_millis(150));
     }
 
@@ -391,13 +429,28 @@ fn admin_criteria_correction_and_build_status_work() {
     // Wait for revised criteria
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
-        let (_, b) = http_with_host(adm.port, "GET", &format!("/api/builds/{id}"), &host, Some(&adm.token), None);
+        let (_, b) = http_with_host(
+            adm.port,
+            "GET",
+            &format!("/api/builds/{id}"),
+            &host,
+            Some(&adm.token),
+            None,
+        );
         let r: serde_json::Value = serde_json::from_str(&b).unwrap();
         if r["waiting_for"] == "criteria" && r["correction_rounds"] == 1 {
-            assert!(r["criteria"][0]["text"].as_str().unwrap().contains("exits 0 on empty"));
+            assert!(
+                r["criteria"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("exits 0 on empty")
+            );
             break;
         }
-        assert!(Instant::now() < deadline, "timed out waiting for revised criteria: {r}");
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for revised criteria: {r}"
+        );
         std::thread::sleep(Duration::from_millis(150));
     }
     assert!(*saw_correction.lock().unwrap());
@@ -415,12 +468,22 @@ fn admin_criteria_correction_and_build_status_work() {
 
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {
-        let (_, b) = http_with_host(adm.port, "GET", &format!("/api/builds/{id}"), &host, Some(&adm.token), None);
+        let (_, b) = http_with_host(
+            adm.port,
+            "GET",
+            &format!("/api/builds/{id}"),
+            &host,
+            Some(&adm.token),
+            None,
+        );
         let r: serde_json::Value = serde_json::from_str(&b).unwrap();
         if r["phase"] == "accepted" {
             break;
         }
-        assert!(Instant::now() < deadline, "timed out waiting for accepted: {r}");
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for accepted: {r}"
+        );
         std::thread::sleep(Duration::from_millis(200));
     }
 
@@ -433,7 +496,10 @@ fn admin_criteria_correction_and_build_status_work() {
         .unwrap();
     assert_eq!(status_out.status.code(), Some(0));
     let stxt = String::from_utf8_lossy(&status_out.stdout);
-    assert!(stxt.contains("echoer") && stxt.contains("accepted"), "status:\n{stxt}");
+    assert!(
+        stxt.contains("echoer") && stxt.contains("accepted"),
+        "status:\n{stxt}"
+    );
 }
 
 #[test]
@@ -472,12 +538,19 @@ fn build_succeeds_when_nested_inside_parent_cargo_workspace() {
                 }
                 let head = String::from_utf8_lossy(&buf[..bs.unwrap_or(buf.len())]).to_string();
                 let line = head.lines().next().unwrap_or("");
-                let body = bs.map(|s| String::from_utf8_lossy(&buf[s..]).to_string()).unwrap_or_default();
+                let body = bs
+                    .map(|s| String::from_utf8_lossy(&buf[s..]).to_string())
+                    .unwrap_or_default();
                 let payload = if line.starts_with("POST") {
                     let req: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
                     let all: String = req["messages"]
                         .as_array()
-                        .map(|m| m.iter().filter_map(|x| x["content"].as_str()).collect::<Vec<_>>().join("\n"))
+                        .map(|m| {
+                            m.iter()
+                                .filter_map(|x| x["content"].as_str())
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        })
                         .unwrap_or_default();
                     let first = all.lines().next().unwrap_or("").trim();
                     let reply = if first.starts_with("TAKT-BUILD-ROLE: questions") {
@@ -507,7 +580,10 @@ fn build_succeeds_when_nested_inside_parent_cargo_workspace() {
                 } else {
                     serde_json::json!({"object":"list","data":[{"id":"mock","context_length":65536}]}).to_string()
                 };
-                let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}", payload.len());
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
                 let _ = stream.write_all(resp.as_bytes());
             });
         }
@@ -590,12 +666,19 @@ fn admin_set_aside_and_interrupted_resume_and_uat_show_invalid() {
                 }
                 let head = String::from_utf8_lossy(&buf[..bs.unwrap_or(buf.len())]).to_string();
                 let line = head.lines().next().unwrap_or("");
-                let body = bs.map(|s| String::from_utf8_lossy(&buf[s..]).to_string()).unwrap_or_default();
+                let body = bs
+                    .map(|s| String::from_utf8_lossy(&buf[s..]).to_string())
+                    .unwrap_or_default();
                 let payload = if line.starts_with("POST") {
                     let req: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
                     let all: String = req["messages"]
                         .as_array()
-                        .map(|m| m.iter().filter_map(|x| x["content"].as_str()).collect::<Vec<_>>().join("\n"))
+                        .map(|m| {
+                            m.iter()
+                                .filter_map(|x| x["content"].as_str())
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        })
                         .unwrap_or_default();
                     let first = all.lines().next().unwrap_or("").trim();
                     let reply = if first.starts_with("TAKT-BUILD-ROLE: questions") {
@@ -626,7 +709,10 @@ fn admin_set_aside_and_interrupted_resume_and_uat_show_invalid() {
                 } else {
                     serde_json::json!({"object":"list","data":[{"id":"mock","context_length":65536}]}).to_string()
                 };
-                let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}", payload.len());
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
                 let _ = stream.write_all(resp.as_bytes());
             });
         }
@@ -683,34 +769,93 @@ fn admin_set_aside_and_interrupted_resume_and_uat_show_invalid() {
     let id = "20261211-000000-abcdef";
 
     // Build is detected as interrupted, and /set-aside is 409 before verdict.
-    let (st, b) = http_with_host(adm.port, "GET", &format!("/api/builds/{id}"), &host, Some(&adm.token), None);
+    let (st, b) = http_with_host(
+        adm.port,
+        "GET",
+        &format!("/api/builds/{id}"),
+        &host,
+        Some(&adm.token),
+        None,
+    );
     assert_eq!(st, 200);
     let rv: serde_json::Value = serde_json::from_str(&b).unwrap();
     assert_eq!(rv["interrupted"], true);
-    let (st, _) = http_with_host(adm.port, "GET", &format!("/api/builds/{id}/set-aside"), &host, Some(&adm.token), None);
+    let (st, _) = http_with_host(
+        adm.port,
+        "GET",
+        &format!("/api/builds/{id}/set-aside"),
+        &host,
+        Some(&adm.token),
+        None,
+    );
     assert_eq!(st, 409, "set-aside must return 409 before verdict");
 
     // Resume via POST /api/builds/{id}/resume and wait for accepted.
-    let (st, body) = http_with_host(adm.port, "POST", &format!("/api/builds/{id}/resume"), &host, Some(&adm.token), Some("{}"));
+    let (st, body) = http_with_host(
+        adm.port,
+        "POST",
+        &format!("/api/builds/{id}/resume"),
+        &host,
+        Some(&adm.token),
+        Some("{}"),
+    );
     assert_eq!(st, 200, "{body}");
 
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {
-        let (_, b) = http_with_host(adm.port, "GET", &format!("/api/builds/{id}"), &host, Some(&adm.token), None);
+        let (_, b) = http_with_host(
+            adm.port,
+            "GET",
+            &format!("/api/builds/{id}"),
+            &host,
+            Some(&adm.token),
+            None,
+        );
         let r: serde_json::Value = serde_json::from_str(&b).unwrap();
         if r["phase"] == "accepted" {
-            assert_eq!(r["uat"]["confirmation"]["disputed"].as_array().unwrap().len(), 1);
-            assert_eq!(r["uat"]["confirmation"]["set_aside"].as_array().unwrap().len(), 1);
-            assert_eq!(r["uat"]["confirmation"]["upheld"].as_array().unwrap().len(), 0);
-            assert_eq!(r["uat"]["confirmation"]["undecided"].as_array().unwrap().len(), 0);
+            assert_eq!(
+                r["uat"]["confirmation"]["disputed"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
+            assert_eq!(
+                r["uat"]["confirmation"]["set_aside"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
+            assert_eq!(
+                r["uat"]["confirmation"]["upheld"].as_array().unwrap().len(),
+                0
+            );
+            assert_eq!(
+                r["uat"]["confirmation"]["undecided"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                0
+            );
             break;
         }
-        assert!(Instant::now() < deadline, "timed out waiting for resumed build: {r}");
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for resumed build: {r}"
+        );
         std::thread::sleep(Duration::from_millis(200));
     }
 
     // After verdict, /set-aside returns 200 with plain sentence + three voices side by side!
-    let (st, b) = http_with_host(adm.port, "GET", &format!("/api/builds/{id}/set-aside"), &host, Some(&adm.token), None);
+    let (st, b) = http_with_host(
+        adm.port,
+        "GET",
+        &format!("/api/builds/{id}/set-aside"),
+        &host,
+        Some(&adm.token),
+        None,
+    );
     assert_eq!(st, 200, "{b}");
     let av: serde_json::Value = serde_json::from_str(&b).unwrap();
     let arr = av["cases"].as_array().unwrap();

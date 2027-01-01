@@ -338,7 +338,10 @@ impl BuildRecord {
     pub fn refused_because_program_dies(&self) -> bool {
         self.phase == BuildPhase::NotAccepted
             && self.probe.as_ref().is_some_and(|p| p.died > 0)
-            && self.stop_reason.as_deref().is_some_and(|r| r.contains("dies"))
+            && self
+                .stop_reason
+                .as_deref()
+                .is_some_and(|r| r.contains("dies"))
     }
 
     pub fn final_verdict_line(&self) -> String {
@@ -414,7 +417,10 @@ pub fn load_record(project_dir: &Path, id: Option<&str>) -> Result<(PathBuf, Bui
 
 pub fn render_report_md(rec: &BuildRecord) -> String {
     let mut out = String::new();
-    out.push_str(&format!("# Build Report: `{}` (`{}`)\n\n", rec.name, rec.id));
+    out.push_str(&format!(
+        "# Build Report: `{}` (`{}`)\n\n",
+        rec.name, rec.id
+    ));
     out.push_str(&format!("- **Verdict:** `{}`\n", rec.final_verdict_line()));
     out.push_str(&format!("- **Phase:** `{}`\n", rec.phase.as_str()));
     out.push_str(&format!(
@@ -529,7 +535,9 @@ pub fn render_report_md(rec: &BuildRecord) -> String {
     if rec.steps.is_empty() {
         out.push_str("_No steps executed._\n\n");
     } else {
-        out.push_str("| Step | Criteria | Result | Started | Ended |\n| --- | --- | --- | --- | --- |\n");
+        out.push_str(
+            "| Step | Criteria | Result | Started | Ended |\n| --- | --- | --- | --- | --- |\n",
+        );
         for s in &rec.steps {
             out.push_str(&format!(
                 "| {} | {} | {} | {} | {} |\n",
@@ -609,8 +617,11 @@ pub fn render_report_md(rec: &BuildRecord) -> String {
         }
     }
 
-    let failed_criteria: Vec<&CriterionRecord> =
-        rec.criteria.iter().filter(|c| c.status != "passed").collect();
+    let failed_criteria: Vec<&CriterionRecord> = rec
+        .criteria
+        .iter()
+        .filter(|c| c.status != "passed")
+        .collect();
     if !failed_criteria.is_empty() || rec.stop_reason.is_some() {
         out.push_str("## What Was Not Done\n\n");
         if let Some(ref reason) = rec.stop_reason {
@@ -757,8 +768,14 @@ mod tests {
         rec.phase = BuildPhase::NotAccepted;
         rec.verdict = Some(VerdictRecord {
             accepted: false,
-            visible: Counts { passed: 2, failed: 0 },
-            sealed: Counts { passed: 4, failed: 0 },
+            visible: Counts {
+                passed: 2,
+                failed: 0,
+            },
+            sealed: Counts {
+                passed: 4,
+                failed: 0,
+            },
         });
         rec.probe = Some(ProbeRecord {
             planned: 48,

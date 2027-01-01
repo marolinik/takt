@@ -39,7 +39,10 @@ impl JanitorProposal {
 /// Detects real hygiene & reliability issues across the repo (non-test `.unwrap()` calls,
 /// oversized functions > 150 lines, `FIXME`/`HACK` technical debt, and untested public modules)
 /// and stages micro-loop proposals for 1-keystroke approval.
-pub fn scan_janitor_proposals(repo_root: &Path, policy: &PolicyConfig) -> Result<Vec<JanitorProposal>> {
+pub fn scan_janitor_proposals(
+    repo_root: &Path,
+    policy: &PolicyConfig,
+) -> Result<Vec<JanitorProposal>> {
     let graph = RepoGraph::build(repo_root, policy)?;
     let mut proposals = Vec::new();
     let mut seq = 1usize;
@@ -81,7 +84,9 @@ pub fn scan_janitor_proposals(repo_root: &Path, policy: &PolicyConfig) -> Result
         }
         let path = entry.path();
         let rel_obj = path.strip_prefix(repo_root).unwrap_or(path);
-        if SecretAirlock::is_blocked_path(rel_obj, policy) || SupportedLang::from_path(path).is_none() {
+        if SecretAirlock::is_blocked_path(rel_obj, policy)
+            || SupportedLang::from_path(path).is_none()
+        {
             continue;
         }
         let rel = rel_obj.to_string_lossy().replace('\\', "/");
@@ -116,15 +121,25 @@ pub fn scan_janitor_proposals(repo_root: &Path, policy: &PolicyConfig) -> Result
                 }
                 continue;
             }
-            if (t.starts_with("// FIXME") || t.starts_with("// HACK") || t.starts_with("# FIXME")) && proposals.len() < 25 {
+            if (t.starts_with("// FIXME") || t.starts_with("// HACK") || t.starts_with("# FIXME"))
+                && proposals.len() < 25
+            {
                 proposals.push(JanitorProposal {
                     id: format!("janitor-{}", seq),
                     rel_path: rel.clone(),
                     line: idx + 1,
                     category: "tech_debt".into(),
                     severity: JanitorSeverity::Medium,
-                    summary: format!("Debt marker at L{}: {}", idx + 1, t.chars().take(80).collect::<String>()),
-                    suggested_goal: format!("Resolve debt marker at {}:L{} cleanly without regressions", rel, idx + 1),
+                    summary: format!(
+                        "Debt marker at L{}: {}",
+                        idx + 1,
+                        t.chars().take(80).collect::<String>()
+                    ),
+                    suggested_goal: format!(
+                        "Resolve debt marker at {}:L{} cleanly without regressions",
+                        rel,
+                        idx + 1
+                    ),
                 });
                 seq += 1;
             }

@@ -6,7 +6,8 @@
 
 use takt_core::LoopContract;
 
-const MINIMAL: &str = r#"{"id":"c-1","target_file":"src/lib.rs","goal":"make it pass","oracle_cmd":"cargo test"}"#;
+const MINIMAL: &str =
+    r#"{"id":"c-1","target_file":"src/lib.rs","goal":"make it pass","oracle_cmd":"cargo test"}"#;
 
 #[test]
 fn a_loaded_contract_without_patience_gets_the_default() {
@@ -30,8 +31,18 @@ fn loading_and_building_agree_on_every_default() {
 fn an_explicit_patience_is_kept_even_when_it_is_zero() {
     let zero = MINIMAL.replace("\"goal\"", "\"patience\":0,\"goal\"");
     let seven = MINIMAL.replace("\"goal\"", "\"patience\":7,\"goal\"");
-    assert_eq!(serde_json::from_str::<LoopContract>(&zero).unwrap().patience, 0);
-    assert_eq!(serde_json::from_str::<LoopContract>(&seven).unwrap().patience, 7);
+    assert_eq!(
+        serde_json::from_str::<LoopContract>(&zero)
+            .unwrap()
+            .patience,
+        0
+    );
+    assert_eq!(
+        serde_json::from_str::<LoopContract>(&seven)
+            .unwrap()
+            .patience,
+        7
+    );
 }
 
 #[test]

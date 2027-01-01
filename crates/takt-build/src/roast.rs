@@ -28,7 +28,8 @@ use takt_core::{Gear, TaktConfig};
 use takt_router::{ChatMessage, GearboxRouter, apply_multi_file_output};
 use takt_uat::{
     HttpRequestV2, ProbeStreamEvent, SetFilter, TargetV2, UatCaseV2, UatDocV2, UatStepV2,
-    UiSmokeAuditReport, load_and_validate_v2, run_http_probe_with_events, run_ui_smoke_audit,
+    UiSmokeAuditReport, load_and_validate_v2, run_http_probe_with_events,
+    run_ui_smoke_audit_if_html,
 };
 use walkdir::WalkDir;
 
@@ -121,29 +122,40 @@ pub fn discover_roast_target(dir: &Path) -> Result<DiscoveredRoastTarget> {
         }
     }
 
-    // 2. Zero-config auto-detection for ANY vibe-coded repo (Python / Node / Rust)
+    // 2. Zero-config auto-detection for ANY vibe-coded repo (Vite/Next/TanStack/Express/FastAPI/Flask/Rust)
     let py_bin = detect_working_python3(dir);
+    let mut is_frontend_framework = false;
+    let mut is_fastapi_app = false;
+    if start_cmd.is_none()
+        && let Some(pkg) = read_package_json(dir)
+        && let Some((stk, cmd, extra_env, frontend)) = detect_node_framework(dir, &pkg)
+    {
+        stack = stk;
+        start_cmd = Some(cmd);
+        env.extend(extra_env);
+        is_frontend_framework = frontend;
+    }
     if start_cmd.is_none() {
-        if dir.join("app.py").is_file() {
-            stack = "python-fastapi".into();
-            start_cmd = Some(vec![py_bin, "app.py".into(), "${PORT}".into()]);
-        } else if dir.join("main.py").is_file() {
-            stack = "python-fastapi".into();
-            start_cmd = Some(vec![py_bin, "main.py".into(), "${PORT}".into()]);
-        } else if dir.join("server.py").is_file() {
-            stack = "python-fastapi".into();
-            start_cmd = Some(vec![py_bin, "server.py".into(), "${PORT}".into()]);
+        if let Some((stk, cmd, extra_env, fastapi)) = detect_python_framework(dir, &py_bin) {
+            stack = stk;
+            start_cmd = Some(cmd);
+            env.extend(extra_env);
+            is_fastapi_app = fastapi;
         } else if dir.join("server.mjs").is_file() {
             stack = "node-ts-sqlite".into();
+            env.insert("PORT".into(), "${PORT}".into());
             start_cmd = Some(vec!["node".into(), "server.mjs".into(), "${PORT}".into()]);
         } else if dir.join("server.js").is_file() {
             stack = "node-ts-sqlite".into();
+            env.insert("PORT".into(), "${PORT}".into());
             start_cmd = Some(vec!["node".into(), "server.js".into(), "${PORT}".into()]);
         } else if dir.join("index.js").is_file() {
             stack = "node-ts-sqlite".into();
+            env.insert("PORT".into(), "${PORT}".into());
             start_cmd = Some(vec!["node".into(), "index.js".into(), "${PORT}".into()]);
         } else if dir.join("Cargo.toml").is_file() {
             stack = "rust-axum-sqlite".into();
+            env.insert("PORT".into(), "${PORT}".into());
             start_cmd = Some(vec![
                 "cargo".into(),
                 "run".into(),
@@ -153,31 +165,44 @@ pub fn discover_roast_target(dir: &Path) -> Result<DiscoveredRoastTarget> {
             ]);
         } else {
             bail!(
-                "could not auto-detect a runnable HTTP entrypoint in `{}` (expected app.py, main.py, server.py, server.mjs, server.js, index.js, or Cargo.toml)",
+                "could not auto-detect a runnable HTTP entrypoint in `{}` (expected package.json [Vite/Next/TanStack/Express], app.py/main.py/server.py [FastAPI/Flask/HTTP], server.js/index.js, or Cargo.toml)",
                 dir.display()
             );
         }
     }
 
-    // 3. Scan source files for routes (`@app.get/post`, `app.get/post`, `path == "/..."`, Axum `.route(...)`)
+    // 3. Scan source files for routes (`@app.get/post/route`, Express, Next.js App/Pages API, TanStack, Axum)
     scan_routes_in_dir(dir, &mut discovered_routes, &mut seen_routes);
+    scan_nextjs_and_tanstack_routes(dir, &mut discovered_routes, &mut seen_routes);
+
+    // Determine whether this app genuinely serves HTML UI BEFORE adding fallback routes!
+    let has_static_html = dir.join("index.html").is_file()
+        || dir.join("static").join("index.html").is_file()
+        || dir.join("public").join("index.html").is_file()
+        || dir.join("templates").join("index.html").is_file();
+    let source_serves_html = directory_serves_html_pages(dir);
+    let has_explicit_root_get = discovered_routes
+        .iter()
+        .any(|(m, p)| m == "GET" && (p == "/" || p == "/index.html"));
+    let has_ui =
+        is_frontend_framework || has_static_html || (has_explicit_root_get && source_serves_html);
 
     if discovered_routes.iter().any(|(_, p)| p == "/health") {
         health_path = "/health".into();
     } else if discovered_routes.iter().any(|(_, p)| p == "/api/health") {
         health_path = "/api/health".into();
+    } else if is_fastapi_app && !has_ui {
+        health_path = "/openapi.json".into();
+    } else if let Some((_, first_get)) = discovered_routes.iter().find(|(m, _)| m == "GET") {
+        health_path = first_get.clone();
     }
 
-    if seen_routes.insert(("GET".into(), "/".into())) {
+    if has_ui && seen_routes.insert(("GET".into(), "/".into())) {
         discovered_routes.insert(0, ("GET".into(), "/".into()));
+    } else if discovered_routes.is_empty() {
+        discovered_routes.push(("GET".into(), health_path.clone()));
     }
     discovered_routes.truncate(14);
-
-    let has_ui = discovered_routes
-        .iter()
-        .any(|(m, p)| m == "GET" && (p == "/" || p == "/index.html"))
-        || dir.join("index.html").is_file()
-        || dir.join("static").join("index.html").is_file();
 
     Ok(DiscoveredRoastTarget {
         project_name,
@@ -188,6 +213,437 @@ pub fn discover_roast_target(dir: &Path) -> Result<DiscoveredRoastTarget> {
         discovered_routes,
         env,
     })
+}
+
+fn read_package_json(dir: &Path) -> Option<serde_json::Value> {
+    let raw = std::fs::read_to_string(dir.join("package.json")).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn pkg_has_dep(pkg: &serde_json::Value, name: &str) -> bool {
+    pkg.get("dependencies").and_then(|d| d.get(name)).is_some()
+        || pkg
+            .get("devDependencies")
+            .and_then(|d| d.get(name))
+            .is_some()
+}
+
+fn local_node_bin(dir: &Path, bin: &str) -> Option<String> {
+    let bin_dir = dir.join("node_modules").join(".bin");
+    #[cfg(windows)]
+    {
+        for ext in [".cmd", ".exe", ""] {
+            let p = bin_dir.join(format!("{bin}{ext}"));
+            if p.is_file() {
+                return Some(p.to_string_lossy().to_string());
+            }
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        let p = bin_dir.join(bin);
+        if p.is_file() {
+            Some(p.to_string_lossy().to_string())
+        } else {
+            None
+        }
+    }
+}
+
+type DetectedFramework = (String, Vec<String>, BTreeMap<String, String>, bool);
+
+fn detect_node_framework(dir: &Path, pkg: &serde_json::Value) -> Option<DetectedFramework> {
+    let mut env = BTreeMap::new();
+    env.insert("PORT".into(), "${PORT}".into());
+    env.insert("HOST".into(), "127.0.0.1".into());
+
+    // 1. TanStack Start (used by Lovable and modern React SSR projects)
+    if pkg_has_dep(pkg, "@tanstack/react-start")
+        || pkg_has_dep(pkg, "@tanstack/start")
+        || dir.join("app.config.ts").is_file()
+        || dir.join("app.config.js").is_file()
+    {
+        env.insert("NITRO_PORT".into(), "${PORT}".into());
+        env.insert("NITRO_HOST".into(), "127.0.0.1".into());
+        let cmd = if dir.join(".output/server/index.mjs").is_file() {
+            vec!["node".into(), ".output/server/index.mjs".into()]
+        } else if let Some(vinxi) = local_node_bin(dir, "vinxi") {
+            vec![vinxi, "dev".into(), "--port".into(), "${PORT}".into()]
+        } else if let Some(vite) = local_node_bin(dir, "vite") {
+            vec![
+                vite,
+                "dev".into(),
+                "--host".into(),
+                "127.0.0.1".into(),
+                "--port".into(),
+                "${PORT}".into(),
+                "--strictPort".into(),
+            ]
+        } else {
+            vec![
+                "npm".into(),
+                "run".into(),
+                "dev".into(),
+                "--".into(),
+                "--host".into(),
+                "127.0.0.1".into(),
+                "--port".into(),
+                "${PORT}".into(),
+            ]
+        };
+        return Some(("tanstack-start".into(), cmd, env, true));
+    }
+
+    // 2. Next.js
+    if pkg_has_dep(pkg, "next")
+        || dir.join("next.config.js").is_file()
+        || dir.join("next.config.mjs").is_file()
+        || dir.join("next.config.ts").is_file()
+    {
+        let sub = if dir.join(".next").is_dir() {
+            "start"
+        } else {
+            "dev"
+        };
+        let cmd = if let Some(next_bin) = local_node_bin(dir, "next") {
+            vec![
+                next_bin,
+                sub.into(),
+                "-H".into(),
+                "127.0.0.1".into(),
+                "-p".into(),
+                "${PORT}".into(),
+            ]
+        } else {
+            vec![
+                "npm".into(),
+                "run".into(),
+                sub.into(),
+                "--".into(),
+                "-H".into(),
+                "127.0.0.1".into(),
+                "-p".into(),
+                "${PORT}".into(),
+            ]
+        };
+        let has_pages = dir.join("app").join("page.tsx").is_file()
+            || dir.join("app").join("page.jsx").is_file()
+            || dir.join("app").join("page.js").is_file()
+            || dir.join("src").join("app").join("page.tsx").is_file()
+            || dir.join("src").join("app").join("page.jsx").is_file()
+            || dir.join("src").join("app").join("page.js").is_file()
+            || dir.join("pages").join("index.tsx").is_file()
+            || dir.join("pages").join("index.jsx").is_file()
+            || dir.join("pages").join("index.js").is_file()
+            || dir.join("src").join("pages").join("index.tsx").is_file()
+            || dir.join("src").join("pages").join("index.jsx").is_file()
+            || dir.join("src").join("pages").join("index.js").is_file();
+        return Some(("nextjs".into(), cmd, env, has_pages));
+    }
+
+    // 3. Vite + React / Vue / Svelte SPA
+    if pkg_has_dep(pkg, "vite")
+        || dir.join("vite.config.ts").is_file()
+        || dir.join("vite.config.js").is_file()
+        || dir.join("vite.config.mjs").is_file()
+    {
+        let use_preview = dir.join("dist").join("index.html").is_file();
+        let cmd = if let Some(vite_bin) = local_node_bin(dir, "vite") {
+            if use_preview {
+                vec![
+                    vite_bin,
+                    "preview".into(),
+                    "--host".into(),
+                    "127.0.0.1".into(),
+                    "--port".into(),
+                    "${PORT}".into(),
+                    "--strictPort".into(),
+                ]
+            } else {
+                vec![
+                    vite_bin,
+                    "--host".into(),
+                    "127.0.0.1".into(),
+                    "--port".into(),
+                    "${PORT}".into(),
+                    "--strictPort".into(),
+                ]
+            }
+        } else if use_preview {
+            vec![
+                "npm".into(),
+                "run".into(),
+                "preview".into(),
+                "--".into(),
+                "--host".into(),
+                "127.0.0.1".into(),
+                "--port".into(),
+                "${PORT}".into(),
+            ]
+        } else {
+            vec![
+                "npm".into(),
+                "run".into(),
+                "dev".into(),
+                "--".into(),
+                "--host".into(),
+                "127.0.0.1".into(),
+                "--port".into(),
+                "${PORT}".into(),
+            ]
+        };
+        return Some(("vite-react".into(), cmd, env, true));
+    }
+
+    // 4. Express / Node API server
+    let main_entry = pkg
+        .get("main")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && dir.join(s).is_file())
+        .map(str::to_string)
+        .or_else(|| {
+            for cand in [
+                "server.mjs",
+                "server.js",
+                "index.mjs",
+                "index.js",
+                "app.js",
+                "dist/index.js",
+                "src/index.js",
+            ] {
+                if dir.join(cand).is_file() {
+                    return Some(cand.to_string());
+                }
+            }
+            None
+        });
+    if let Some(entry) = main_entry {
+        let stk = if pkg_has_dep(pkg, "express") {
+            "node-express"
+        } else {
+            "node-ts-sqlite"
+        };
+        return Some((
+            stk.into(),
+            vec!["node".into(), entry, "${PORT}".into()],
+            env,
+            false,
+        ));
+    }
+
+    None
+}
+
+fn detect_python_framework(dir: &Path, default_py: &str) -> Option<DetectedFramework> {
+    // Prefer project virtualenv python if present
+    let py_bin = {
+        let venv_cands = [
+            dir.join(".venv/Scripts/python.exe"),
+            dir.join("venv/Scripts/python.exe"),
+            dir.join(".venv/bin/python"),
+            dir.join("venv/bin/python"),
+        ];
+        venv_cands
+            .into_iter()
+            .find(|p| p.is_file())
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| default_py.to_string())
+    };
+
+    let py_entry = ["app.py", "main.py", "server.py", "wsgi.py", "app/main.py"]
+        .into_iter()
+        .find(|rel| dir.join(rel).is_file())?;
+    let src = std::fs::read_to_string(dir.join(py_entry)).unwrap_or_default();
+    let module_name = py_entry.trim_end_matches(".py").replace(['/', '\\'], ".");
+
+    let mut env = BTreeMap::new();
+    env.insert("PORT".into(), "${PORT}".into());
+
+    // FastAPI / Starlette without `uvicorn.run`
+    let has_fastapi =
+        src.contains("FastAPI") || src.contains("from fastapi") || src.contains("import fastapi");
+    if has_fastapi {
+        let has_uvicorn_run = src.contains("uvicorn.run(");
+        if !has_uvicorn_run {
+            let app_var = extract_python_app_var(&src, "FastAPI").unwrap_or_else(|| "app".into());
+            return Some((
+                "python-fastapi".into(),
+                vec![
+                    py_bin,
+                    "-m".into(),
+                    "uvicorn".into(),
+                    format!("{module_name}:{app_var}"),
+                    "--host".into(),
+                    "127.0.0.1".into(),
+                    "--port".into(),
+                    "${PORT}".into(),
+                ],
+                env,
+                true,
+            ));
+        }
+        return Some((
+            "python-fastapi".into(),
+            vec![py_bin, py_entry.into(), "${PORT}".into()],
+            env,
+            true,
+        ));
+    }
+
+    // Flask (handle default-port `app.run()` cleanly via `flask --app ... run --port ${PORT}`)
+    let has_flask =
+        src.contains("Flask(") || src.contains("from flask") || src.contains("import flask");
+    if has_flask {
+        let app_var = extract_python_app_var(&src, "Flask").unwrap_or_else(|| "app".into());
+        env.insert("FLASK_RUN_PORT".into(), "${PORT}".into());
+        env.insert("FLASK_APP".into(), format!("{module_name}:{app_var}"));
+        return Some((
+            "python-flask".into(),
+            vec![
+                py_bin,
+                "-m".into(),
+                "flask".into(),
+                "--app".into(),
+                format!("{module_name}:{app_var}"),
+                "run".into(),
+                "--host".into(),
+                "127.0.0.1".into(),
+                "--port".into(),
+                "${PORT}".into(),
+                "--no-reload".into(),
+                "--no-debugger".into(),
+            ],
+            env,
+            false,
+        ));
+    }
+
+    // Standard Python HTTP server script
+    Some((
+        "python-fastapi".into(),
+        vec![py_bin, py_entry.into(), "${PORT}".into()],
+        env,
+        false,
+    ))
+}
+
+fn extract_python_app_var(src: &str, ctor: &str) -> Option<String> {
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if let Some((lhs, rhs)) = trimmed.split_once('=')
+            && rhs.trim().starts_with(ctor)
+        {
+            let var = lhs.trim();
+            if !var.is_empty() && var.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return Some(var.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn directory_serves_html_pages(dir: &Path) -> bool {
+    for entry in WalkDir::new(dir)
+        .max_depth(3)
+        .into_iter()
+        .filter_entry(|e| {
+            let n = e.file_name().to_string_lossy();
+            !matches!(
+                n.as_ref(),
+                ".git"
+                    | ".takt"
+                    | "target"
+                    | "node_modules"
+                    | "__pycache__"
+                    | ".venv"
+                    | "venv"
+                    | ".next"
+                    | ".output"
+            )
+        })
+        .flatten()
+    {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let ext = entry
+            .path()
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if ext == "html" || ext == "tsx" || ext == "jsx" {
+            return true;
+        }
+        if matches!(ext.as_str(), "py" | "js" | "mjs" | "ts" | "rs")
+            && let Ok(src) = std::fs::read_to_string(entry.path())
+        {
+            let low = src.to_ascii_lowercase();
+            if low.contains("text/html")
+                || low.contains("<!doctype html")
+                || low.contains("<html")
+                || low.contains("htmlresponse")
+                || low.contains("render_template")
+                || low.contains("templateresponse")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn scan_nextjs_and_tanstack_routes(
+    dir: &Path,
+    routes: &mut Vec<(String, String)>,
+    seen: &mut BTreeSet<(String, String)>,
+) {
+    // Next.js App Router API routes: app/**/route.{ts,js,mts,mjs} and src/app/**/route.*
+    for root in [dir.join("app"), dir.join("src/app")] {
+        if !root.is_dir() {
+            continue;
+        }
+        for entry in WalkDir::new(&root).max_depth(6).into_iter().flatten() {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let fname = entry.file_name().to_string_lossy();
+            if !matches!(
+                fname.as_ref(),
+                "route.ts" | "route.js" | "route.mts" | "route.mjs"
+            ) {
+                continue;
+            }
+            let Ok(rel_dir) = entry.path().parent().unwrap_or(&root).strip_prefix(&root) else {
+                continue;
+            };
+            let rel_s = rel_dir.to_string_lossy().replace('\\', "/");
+            let route_path = if rel_s.is_empty() {
+                "/".to_string()
+            } else {
+                format!("/{}", sanitize_route_param(&rel_s))
+            };
+            let src = std::fs::read_to_string(entry.path()).unwrap_or_default();
+            let mut found_method = false;
+            for m in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+                if src.contains(&format!("function {m}")) || src.contains(&format!("const {m}")) {
+                    found_method = true;
+                    let pair = (m.to_string(), route_path.clone());
+                    if seen.insert(pair.clone()) {
+                        routes.push(pair);
+                    }
+                }
+            }
+            if !found_method {
+                let pair = ("GET".to_string(), route_path);
+                if seen.insert(pair.clone()) {
+                    routes.push(pair);
+                }
+            }
+        }
+    }
 }
 
 /// Resolves a working Python 3 executable across macOS, Linux, and Windows (skipping
@@ -247,6 +703,7 @@ fn scan_routes_in_dir(
     seen: &mut BTreeSet<(String, String)>,
 ) {
     static PY_DECORATOR_RE: OnceLock<Regex> = OnceLock::new();
+    static FLASK_ROUTE_RE: OnceLock<Regex> = OnceLock::new();
     static JS_EXPRESS_RE: OnceLock<Regex> = OnceLock::new();
     static PATH_EQ_RE: OnceLock<Regex> = OnceLock::new();
     static AXUM_ROUTE_RE: OnceLock<Regex> = OnceLock::new();
@@ -256,6 +713,9 @@ fn scan_routes_in_dir(
         Regex::new(r#"(?i)@(?:app|router)\.(get|post|put|patch|delete)\(\s*["'](/[^"'\s]*)["']"#)
             .unwrap()
     });
+    let flask_re = FLASK_ROUTE_RE.get_or_init(|| {
+        Regex::new(r#"(?i)@(?:app|bp|blueprint)\.route\(\s*["'](/[^"'\s]*)["'](?:\s*,\s*methods\s*=\s*[\[\(]([^\]\)]*)[\]\)])?"#).unwrap()
+    });
     let js_re = JS_EXPRESS_RE.get_or_init(|| {
         Regex::new(r#"(?i)\b(?:app|router)\.(get|post|put|patch|delete)\(\s*["'](/[^"'\s]*)["']"#)
             .unwrap()
@@ -263,10 +723,10 @@ fn scan_routes_in_dir(
     let eq_re = PATH_EQ_RE.get_or_init(|| {
         Regex::new(r#"(?i)\b[a-z_][a-z0-9_.]*\s*==+\s*["'](/[^"'\s]*)["']"#).unwrap()
     });
-    let axum_re = AXUM_ROUTE_RE
-        .get_or_init(|| Regex::new(r#"\.route\(\s*["'](/[^"'\s]*)["']"#).unwrap());
-    let api_lit_re = API_LITERAL_RE
-        .get_or_init(|| Regex::new(r#"["'](/api/[a-zA-Z0-9_/\-{}:]+)["']"#).unwrap());
+    let axum_re =
+        AXUM_ROUTE_RE.get_or_init(|| Regex::new(r#"\.route\(\s*["'](/[^"'\s]*)["']"#).unwrap());
+    let api_lit_re =
+        API_LITERAL_RE.get_or_init(|| Regex::new(r#"["'](/api/[a-zA-Z0-9_/\-{}:]+)["']"#).unwrap());
 
     for entry in WalkDir::new(dir)
         .max_depth(3)
@@ -275,7 +735,15 @@ fn scan_routes_in_dir(
             let n = e.file_name().to_string_lossy();
             !matches!(
                 n.as_ref(),
-                ".git" | ".takt" | "target" | "node_modules" | "__pycache__" | ".venv" | "venv"
+                ".git"
+                    | ".takt"
+                    | "target"
+                    | "node_modules"
+                    | "__pycache__"
+                    | ".venv"
+                    | "venv"
+                    | ".next"
+                    | ".output"
             )
         })
         .flatten()
@@ -305,6 +773,30 @@ fn scan_routes_in_dir(
             let pair = (cap[1].to_ascii_uppercase(), sanitize_route_param(&cap[2]));
             if seen.insert(pair.clone()) {
                 routes.push(pair);
+            }
+        }
+        for cap in flask_re.captures_iter(src) {
+            let path = sanitize_route_param(&cap[1]);
+            let mut methods: Vec<String> = Vec::new();
+            if let Some(m_raw) = cap.get(2) {
+                for tok in m_raw.as_str().split(',') {
+                    let m = tok
+                        .trim()
+                        .trim_matches(|c| c == '"' || c == '\'')
+                        .to_ascii_uppercase();
+                    if matches!(m.as_str(), "GET" | "POST" | "PUT" | "PATCH" | "DELETE") {
+                        methods.push(m);
+                    }
+                }
+            }
+            if methods.is_empty() {
+                methods.push("GET".to_string());
+            }
+            for m in methods {
+                let pair = (m, path.clone());
+                if seen.insert(pair.clone()) {
+                    routes.push(pair);
+                }
             }
         }
         for cap in js_re.captures_iter(src) {
@@ -416,7 +908,16 @@ fn synthesize_roast_uat(target: &DiscoveredRoastTarget) -> UatDocV2 {
             kind: "http".into(),
             start_cmd: target.start_cmd.clone(),
             health_path: target.health_path.clone(),
-            ready_timeout_s: if target.stack.starts_with("rust") { 30 } else { 20 },
+            ready_timeout_s: if target.stack.starts_with("rust")
+                || target.stack == "nextjs"
+                || target.stack == "tanstack-start"
+            {
+                60
+            } else if target.stack == "vite-react" {
+                45
+            } else {
+                25
+            },
             env: target.env.clone(),
             base_url: None,
         },
@@ -437,7 +938,9 @@ fn synthesize_roast_uat(target: &DiscoveredRoastTarget) -> UatDocV2 {
 /// Computes a deterministic BLAKE3 digest over all source files in `dir` + roast verification verdict.
 pub fn compute_roast_proof_hash(dir: &Path, attacks_ran: usize, browser_verdict: &str) -> String {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(format!("takt-roast-proof/v2.1|ran={attacks_ran}|ui={browser_verdict}\n").as_bytes());
+    hasher.update(
+        format!("takt-roast-proof/v2.1|ran={attacks_ran}|ui={browser_verdict}\n").as_bytes(),
+    );
     for entry in WalkDir::new(dir)
         .min_depth(1)
         .sort_by_file_name()
@@ -446,7 +949,15 @@ pub fn compute_roast_proof_hash(dir: &Path, attacks_ran: usize, browser_verdict:
             let n = e.file_name().to_string_lossy();
             !matches!(
                 n.as_ref(),
-                ".git" | ".takt" | "target" | "node_modules" | "__pycache__" | ".venv" | "venv"
+                ".git"
+                    | ".takt"
+                    | "target"
+                    | "node_modules"
+                    | "__pycache__"
+                    | ".venv"
+                    | "venv"
+                    | ".next"
+                    | ".output"
             )
         })
         .flatten()
@@ -470,11 +981,7 @@ pub fn compute_roast_proof_hash(dir: &Path, attacks_ran: usize, browser_verdict:
 }
 
 /// Runs zero-config `⚡ Break It / Roast` on ANY existing directory, streaming live attack events.
-pub fn roast_directory<F, P>(
-    dir: &Path,
-    mut on_log: F,
-    mut on_probe: P,
-) -> Result<RoastReport>
+pub fn roast_directory<F, P>(dir: &Path, mut on_log: F, mut on_probe: P) -> Result<RoastReport>
 where
     F: FnMut(LiveLogEvent),
     P: FnMut(ProbeStreamEvent),
@@ -526,7 +1033,15 @@ where
     for died in &probe_rep.calls {
         let ep = died.args.join(" ");
         let label = died.stdin.as_deref().unwrap_or("hostile payload");
-        let cat = if died.how.starts_with("http-") {
+        let cat = if died.how.starts_with("xss") {
+            "xss"
+        } else if died.how == "path-traversal" {
+            "path_traversal"
+        } else if died.how.starts_with("sqli") {
+            "sqli"
+        } else if died.how == "unauth-admin" || died.how == "auth-bypass" {
+            "unauth_admin"
+        } else if died.how.starts_with("http-") {
             "http_5xx"
         } else if died.how == "timeout" {
             "timeout"
@@ -546,7 +1061,7 @@ where
     let mut browser_warning = None;
     let mut mobile_overflow_px = None;
     if let Some(ref ui_path) = target.ui_path {
-        match run_ui_smoke_audit(&doc, dir, ui_path) {
+        match run_ui_smoke_audit_if_html(&doc, dir, ui_path) {
             Ok(ui_rep) => {
                 apply_ui_roast_findings(&ui_rep, &mut escapes, &mut highlights);
                 browser_verdict = ui_rep.verdict;
@@ -571,9 +1086,11 @@ where
             probe_rep.ran, probe_rep.ran
         ));
         if browser_verdict == "PASSED" {
-            highlights.push("Headless Chrome CDP: 0 JS console/page errors, live DOM verified".into());
+            highlights
+                .push("Headless Chrome CDP: 0 JS console/page errors, live DOM verified".into());
         } else if browser_verdict == "DEGRADED_NO_BROWSER" {
-            highlights.push("DEGRADED_NO_BROWSER: install Chrome/Edge for full live DOM audit".into());
+            highlights
+                .push("DEGRADED_NO_BROWSER: install Chrome/Edge for full live DOM audit".into());
         }
     }
 
@@ -610,7 +1127,12 @@ where
         let _ = db.save_roast_run(RoastRunRecord {
             id: rep.id.clone(),
             project_id: rep.project_name.clone(),
-            status: if escapes_found == 0 { "clean" } else { "escapes_found" }.into(),
+            status: if escapes_found == 0 {
+                "clean"
+            } else {
+                "escapes_found"
+            }
+            .into(),
             escapes_found,
             attacks_ran: rep.attacks_ran,
             report_json: serde_json::to_value(&rep).unwrap_or_else(|_| json!({})),
@@ -676,7 +1198,10 @@ where
     {
         on_log(LiveLogEvent::new(
             "checkpoint",
-            format!("Saved Undo checkpoint `{}` ({} files)", chk.id, chk.file_count),
+            format!(
+                "Saved Undo checkpoint `{}` ({} files)",
+                chk.id, chk.file_count
+            ),
             None,
         ));
     }
@@ -745,6 +1270,12 @@ where
             && !full_files.is_empty()
         {
             for (rel, body) in full_files {
+                if !matches!(
+                    takt_sec::PolicyGate::check_path_in_repo(dir, Path::new(&rel)),
+                    takt_sec::GateDecision::AllowAuto
+                ) {
+                    continue;
+                }
                 let dst = dir.join(&rel);
                 if let Some(parent) = dst.parent() {
                     let _ = std::fs::create_dir_all(parent);
@@ -761,6 +1292,12 @@ where
                 .unwrap_or_else(|| "app.py".into());
             let patches = apply_multi_file_output(&default_rel, &originals, &resp.content);
             for p in patches {
+                if !matches!(
+                    takt_sec::PolicyGate::check_path_in_repo(dir, Path::new(&p.rel_path)),
+                    takt_sec::GateDecision::AllowAuto
+                ) {
+                    continue;
+                }
                 let prev = originals.get(&p.rel_path).map(String::as_str).unwrap_or("");
                 if prev != p.content {
                     let dst = dir.join(&p.rel_path);
@@ -826,7 +1363,10 @@ where
     Ok(report)
 }
 
-fn collect_small_source_files(dir: &Path, budget_bytes: usize) -> std::collections::HashMap<String, String> {
+fn collect_small_source_files(
+    dir: &Path,
+    budget_bytes: usize,
+) -> std::collections::HashMap<String, String> {
     let mut out = std::collections::HashMap::new();
     let mut used = 0usize;
     for entry in WalkDir::new(dir)
@@ -837,7 +1377,15 @@ fn collect_small_source_files(dir: &Path, budget_bytes: usize) -> std::collectio
             let n = e.file_name().to_string_lossy();
             !matches!(
                 n.as_ref(),
-                ".git" | ".takt" | "target" | "node_modules" | "__pycache__" | ".venv" | "venv"
+                ".git"
+                    | ".takt"
+                    | "target"
+                    | "node_modules"
+                    | "__pycache__"
+                    | ".venv"
+                    | "venv"
+                    | ".next"
+                    | ".output"
             )
         })
         .flatten()
@@ -942,6 +1490,9 @@ server.listen(port, '127.0.0.1');
             rep.escapes_found > 0,
             "Roast MUST catch the unhandled malformed-JSON 500 on POST /api/items! report: {rep:?}"
         );
-        assert!(rep.proof_hash.is_none(), "unhealed repo must not get a clean proof hash");
+        assert!(
+            rep.proof_hash.is_none(),
+            "unhealed repo must not get a clean proof hash"
+        );
     }
 }

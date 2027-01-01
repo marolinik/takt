@@ -95,10 +95,17 @@ mod tests {
     #[test]
     fn similar_texts_score_higher_than_unrelated_texts() {
         let q = embed_text("sqlite wal busy timeout database locking");
-        let a = encode_vec_blob(&embed_text("SQLite WAL mode with busy_timeout avoids database lock errors"));
-        let b = encode_vec_blob(&embed_text("rainbow pastel typography css gradients animation"));
+        let a = encode_vec_blob(&embed_text(
+            "SQLite WAL mode with busy_timeout avoids database lock errors",
+        ));
+        let b = encode_vec_blob(&embed_text(
+            "rainbow pastel typography css gradients animation",
+        ));
         let sa = dot_blob(&q, &a);
         let sb = dot_blob(&q, &b);
-        assert!(sa > sb + 0.15, "expected semantic match {sa} >> unrelated {sb}");
+        assert!(
+            sa > sb + 0.15,
+            "expected semantic match {sa} >> unrelated {sb}"
+        );
     }
 }

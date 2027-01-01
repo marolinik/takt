@@ -139,7 +139,10 @@ fn ux_and_addiction_benchmark_meets_velocity_zero_friction_and_flow_targets() {
     let (doc_st, doc_body, _) = http_req(adm.port, "GET", "/api/doctor", Some(&adm.token), None);
     assert_eq!(doc_st, 200, "GET /api/doctor: {doc_body}");
     let (legacy_flow_st, _, _) = http_req(adm.port, "GET", "/api/flow", Some(&adm.token), None);
-    assert_eq!(legacy_flow_st, 404, "legacy /api/flow must be retired in v2.1");
+    assert_eq!(
+        legacy_flow_st, 404,
+        "legacy /api/flow must be retired in v2.1"
+    );
 
     api_times.sort_unstable();
     let p95_api = api_times[(api_times.len() * 95 / 100).min(api_times.len() - 1)];
@@ -155,7 +158,13 @@ fn ux_and_addiction_benchmark_meets_velocity_zero_friction_and_flow_targets() {
         "goal": "Fast team CRM"
     })
     .to_string();
-    let (st, body, _) = http_req(adm.port, "POST", "/api/projects", Some(&adm.token), Some(&create));
+    let (st, body, _) = http_req(
+        adm.port,
+        "POST",
+        "/api/projects",
+        Some(&adm.token),
+        Some(&create),
+    );
     assert_eq!(st, 201, "{body}");
 
     let feat = serde_json::json!({
@@ -199,22 +208,33 @@ fn ux_and_addiction_benchmark_meets_velocity_zero_friction_and_flow_targets() {
 
         // Measure Skills & MCP Drawer open speed
         let drawer_t0 = Instant::now();
-        sess.click("#btn-skills-drawer", Duration::from_secs(3)).unwrap();
-        sess.wait_for_selector("#skills-drawer:not([hidden]) #paste-cap-input", Duration::from_secs(3))
+        sess.click("#btn-skills-drawer", Duration::from_secs(3))
             .unwrap();
+        sess.wait_for_selector(
+            "#skills-drawer:not([hidden]) #paste-cap-input",
+            Duration::from_secs(3),
+        )
+        .unwrap();
         let drawer_ms = drawer_t0.elapsed().as_millis();
-        sess.click("#btn-skills-close", Duration::from_secs(3)).unwrap();
+        sess.click("#btn-skills-close", Duration::from_secs(3))
+            .unwrap();
 
         // Enter active workspace and confirm sticky chat composer + live stage tabs
-        sess.click("#rail-project-list .rail-item", Duration::from_secs(3)).unwrap();
-        sess.wait_for_selector("#chat-input", Duration::from_secs(4)).unwrap();
+        sess.click("#rail-project-list .rail-item", Duration::from_secs(3))
+            .unwrap();
+        sess.wait_for_selector("#chat-input", Duration::from_secs(4))
+            .unwrap();
         let composer_visible = sess
             .eval_value(
                 "(() => { const r = document.getElementById('chat-input').getBoundingClientRect(); return r.bottom <= window.innerHeight + 2 && r.height > 10; })()",
                 Duration::from_secs(3),
             )
             .unwrap();
-        assert_eq!(composer_visible, serde_json::json!(true), "sticky chat composer must stay within viewport!");
+        assert_eq!(
+            composer_visible,
+            serde_json::json!(true),
+            "sticky chat composer must stay within viewport!"
+        );
 
         // Verify zero horizontal page overflow & zero runtime/console/5xx errors
         let overflow = sess
@@ -223,7 +243,11 @@ fn ux_and_addiction_benchmark_meets_velocity_zero_friction_and_flow_targets() {
                 Duration::from_secs(3),
             )
             .unwrap();
-        assert_eq!(overflow, serde_json::json!(false), "horizontal overflow detected!");
+        assert_eq!(
+            overflow,
+            serde_json::json!(false),
+            "horizontal overflow detected!"
+        );
 
         sess.drain_events(Duration::from_millis(150));
         assert!(

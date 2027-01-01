@@ -499,7 +499,11 @@ mod tests {
         let repo = tmp.path();
         std::fs::create_dir_all(repo.join("src/deep")).unwrap();
         std::fs::create_dir_all(repo.join("target")).unwrap();
-        std::fs::write(repo.join("src/deep/place.rs"), "a\nb\nconst X = \"NEEDLE-88\";\n").unwrap();
+        std::fs::write(
+            repo.join("src/deep/place.rs"),
+            "a\nb\nconst X = \"NEEDLE-88\";\n",
+        )
+        .unwrap();
         std::fs::write(repo.join("src/lower.rs"), "needle-88\n").unwrap();
         std::fs::write(repo.join("target/out.txt"), "NEEDLE-88\n").unwrap();
         std::fs::write(repo.join(".env"), "KEY=NEEDLE-88\n").unwrap();
@@ -514,7 +518,10 @@ mod tests {
             "src/deep/place.rs",
             "NEEDLE-88",
         );
-        assert!(res.contains("src/deep/place.rs:3: const X = \"NEEDLE-88\";"), "{res}");
+        assert!(
+            res.contains("src/deep/place.rs:3: const X = \"NEEDLE-88\";"),
+            "{res}"
+        );
         assert!(!res.contains("lower.rs"), "{res}");
         assert!(!res.contains("target/"), "{res}");
         assert!(!res.contains(".env"), "{res}");
@@ -542,7 +549,8 @@ mod tests {
             );
         }
 
-        let quoted = parse_look_requests("LOOK: find \"RULE-MARKER-5512\"\nLOOK: find 'single_tok'");
+        let quoted =
+            parse_look_requests("LOOK: find \"RULE-MARKER-5512\"\nLOOK: find 'single_tok'");
         assert_eq!(
             quoted,
             vec![

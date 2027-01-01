@@ -133,9 +133,8 @@ impl GoalPhaseExecutor for ChaosSoakExecutor {
                             ctx.authoritative_resume_context
                         );
                         // Also prove Chaos 1's broken calc.py was rolled back cleanly!
-                        let calc = std::fs::read_to_string(
-                            project_dir.join("services/billing/calc.py"),
-                        )?;
+                        let calc =
+                            std::fs::read_to_string(project_dir.join("services/billing/calc.py"))?;
                         assert!(
                             calc.contains("net + (net * 20) // 100"),
                             "blob checkpoint rollback failed: {calc}"
@@ -226,7 +225,8 @@ async fn accelerated_72h_goal_chaos_soak_crash_recovery_outage_sql_migration_and
     )
     .unwrap();
 
-    let mut proj = init_project(root, "soak-monorepo", StackProfile::Repo, "72h soak test").unwrap();
+    let mut proj =
+        init_project(root, "soak-monorepo", StackProfile::Repo, "72h soak test").unwrap();
     let g1 = write_billing_guard(root);
     proj.milestones.push(MilestoneRecord {
         id: "M1".into(),

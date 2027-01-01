@@ -280,9 +280,7 @@ pub fn validate_v2_value(doc: &Value, lenient: bool) -> Vec<String> {
     // Target validation
     match parsed.target.kind.as_str() {
         "http" => {
-            if parsed.target.start_cmd.is_empty()
-                || parsed.target.start_cmd[0].trim().is_empty()
-            {
+            if parsed.target.start_cmd.is_empty() || parsed.target.start_cmd[0].trim().is_empty() {
                 out.push("target.start_cmd must be non-empty for http target".into());
             }
             if !parsed.target.health_path.starts_with('/') {
@@ -298,9 +296,7 @@ pub fn validate_v2_value(doc: &Value, lenient: bool) -> Vec<String> {
                     "browser target requires either target.start_cmd or target.base_url".into(),
                 );
             }
-            if !parsed.target.start_cmd.is_empty()
-                && parsed.target.start_cmd[0].trim().is_empty()
-            {
+            if !parsed.target.start_cmd.is_empty() && parsed.target.start_cmd[0].trim().is_empty() {
                 out.push("target.start_cmd[0] cannot be empty".into());
             }
             if !parsed.target.health_path.starts_with('/') {
@@ -325,7 +321,10 @@ pub fn validate_v2_value(doc: &Value, lenient: bool) -> Vec<String> {
     let mut crit_ids = HashSet::new();
     for c in &parsed.criteria {
         if !valid_id(&c.id) || c.text.trim().is_empty() || !crit_ids.insert(c.id.as_str()) {
-            out.push(format!("criterion `{}` must have unique valid id and text", c.id));
+            out.push(format!(
+                "criterion `{}` must have unique valid id and text",
+                c.id
+            ));
         }
     }
 
@@ -436,7 +435,10 @@ pub fn validate_v2_value(doc: &Value, lenient: bool) -> Vec<String> {
             }
             for (var, src) in &step.extract {
                 if var.trim().is_empty() {
-                    out.push(format!("{} step {snum}: empty extract variable name", case.id));
+                    out.push(format!(
+                        "{} step {snum}: empty extract variable name",
+                        case.id
+                    ));
                 }
                 if !src.starts_with("$.") && !src.starts_with("header:") {
                     out.push(format!(
@@ -658,8 +660,8 @@ pub(crate) fn http_roundtrip_raw(
     timeout: Duration,
 ) -> Result<HttpResponseRaw, HttpError> {
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    let mut stream =
-        TcpStream::connect_timeout(&addr, timeout).map_err(|e| HttpError::Connection(e.to_string()))?;
+    let mut stream = TcpStream::connect_timeout(&addr, timeout)
+        .map_err(|e| HttpError::Connection(e.to_string()))?;
     let _ = stream.set_read_timeout(Some(timeout));
     let _ = stream.set_write_timeout(Some(timeout));
 
@@ -703,9 +705,16 @@ pub(crate) fn http_roundtrip_raw(
     let mut reader = BufReader::new(stream);
     let mut status_line = String::new();
     match reader.read_line(&mut status_line) {
-        Ok(0) => return Err(HttpError::Connection("server closed connection without response".into())),
+        Ok(0) => {
+            return Err(HttpError::Connection(
+                "server closed connection without response".into(),
+            ));
+        }
         Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::TimedOut || e.kind() == std::io::ErrorKind::WouldBlock => {
+        Err(e)
+            if e.kind() == std::io::ErrorKind::TimedOut
+                || e.kind() == std::io::ErrorKind::WouldBlock =>
+        {
             return Err(HttpError::Timeout);
         }
         Err(e) => return Err(HttpError::Connection(e.to_string())),
@@ -715,7 +724,9 @@ pub(crate) fn http_roundtrip_raw(
         .split_whitespace()
         .nth(1)
         .and_then(|s| s.parse().ok())
-        .ok_or_else(|| HttpError::Malformed(format!("bad HTTP status line: {}", status_line.trim())))?;
+        .ok_or_else(|| {
+            HttpError::Malformed(format!("bad HTTP status line: {}", status_line.trim()))
+        })?;
 
     let mut resp_headers = BTreeMap::new();
     let mut content_length: Option<usize> = None;
@@ -848,9 +859,214 @@ fn reserve_free_port() -> Result<u16, String> {
     Ok(port)
 }
 
+fn build_isolated_target_command(
+    program: &str,
+    args: &[String],
+    stage_dir: &Path,
+    project_dir: &Path,
+) -> Command {
+    #[cfg(target_os = "linux")]
+    {
+        if takt_sandbox::has_os_read_isolation() {
+            let mut c = Command::new("bwrap");
+            c.args([
+                "--ro-bind",
+                "/",
+                "/",
+                "--dev",
+                "/dev",
+                "--proc",
+                "/proc",
+                "--tmpfs",
+                "/tmp",
+            ]);
+            // Mask the real project_dir (containing `.takt/`) and TAKT home dirs with empty tmpfs
+            let canon_proj =
+                std::fs::canonicalize(project_dir).unwrap_or_else(|_| project_dir.to_path_buf());
+            c.args(["--tmpfs", &canon_proj.to_string_lossy()]);
+            if let Ok(home) = std::env::var("HOME") {
+                for sub in [".takt", ".cache/takt"] {
+                    let th = PathBuf::from(&home).join(sub);
+                    if th.exists() {
+                        c.args(["--tmpfs", &th.to_string_lossy()]);
+                    }
+                }
+            }
+            if let Ok(custom_home) = std::env::var("TAKT_HOME")
+                && !custom_home.trim().is_empty()
+                && Path::new(&custom_home).exists()
+            {
+                c.args(["--tmpfs", &custom_home]);
+            }
+            // Expose read-only dependency dirs if present (without exposing `.takt/`)
+            for dep in ["node_modules", "target", ".venv", "venv", ".next"] {
+                let dp = canon_proj.join(dep);
+                if dp.is_dir() {
+                    c.args(["--ro-bind", &dp.to_string_lossy(), &dp.to_string_lossy()]);
+                }
+            }
+            c.args([
+                "--bind",
+                &stage_dir.to_string_lossy(),
+                &stage_dir.to_string_lossy(),
+                "--chdir",
+                &stage_dir.to_string_lossy(),
+                "--",
+                program,
+            ]);
+            c.args(args);
+            return c;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if takt_sandbox::has_os_read_isolation() {
+            // Canonicalize paths so `/tmp` -> `/private/tmp` and `/var` -> `/private/var` symlinks
+            // cannot bypass macOS Seatbelt `(deny file-read* (subpath ...))` vnode rules!
+            let canon_proj =
+                std::fs::canonicalize(project_dir).unwrap_or_else(|_| project_dir.to_path_buf());
+            let canon_stage =
+                std::fs::canonicalize(stage_dir).unwrap_or_else(|_| stage_dir.to_path_buf());
+            let p_str = canon_proj.to_string_lossy().replace('"', "\\\"");
+            let s_str = canon_stage.to_string_lossy().replace('"', "\\\"");
+            let mut profile = format!(
+                "(version 1)\n(allow default)\n(deny file-read* (subpath \"{p_str}/.takt\"))\n(deny file-read* (subpath \"{p_str}/.git\"))\n(deny network-outbound)\n(allow network-outbound (local ip \"localhost:*\"))\n(allow file-read* file-write* (subpath \"{s_str}\"))\n"
+            );
+            if let Ok(home) = std::env::var("HOME") {
+                for sub in [".takt", ".cache/takt"] {
+                    let th = PathBuf::from(&home).join(sub);
+                    let canon_th = std::fs::canonicalize(&th).unwrap_or(th);
+                    let th_s = canon_th.to_string_lossy().replace('"', "\\\"");
+                    profile.push_str(&format!("(deny file-read* (subpath \"{th_s}\"))\n"));
+                }
+            }
+            if let Ok(custom_home) = std::env::var("TAKT_HOME")
+                && !custom_home.trim().is_empty()
+            {
+                let ch = PathBuf::from(&custom_home);
+                let canon_ch = std::fs::canonicalize(&ch).unwrap_or(ch);
+                let ch_s = canon_ch.to_string_lossy().replace('"', "\\\"");
+                profile.push_str(&format!("(deny file-read* (subpath \"{ch_s}\"))\n"));
+            }
+            let mut c = Command::new("sandbox-exec");
+            c.args(["-p", &profile, program]);
+            c.args(args);
+            c.current_dir(&canon_stage);
+            return c;
+        }
+    }
+    let _ = project_dir;
+    let mut c = Command::new(program);
+    c.args(args);
+    c.current_dir(stage_dir);
+    c
+}
+
+/// Copies project files into an isolated staging directory strictly excluding `.takt/`, `.git/`,
+/// `TAKT_PROOF.*`, and heavy build/vendor directories (`target/`, `node_modules/`, `.venv/`,
+/// `__pycache__/`). This guarantees target apps and test commands cannot read `.takt/` sealed
+/// contracts via their working directory or write side-channel logs back into `project_dir`.
+fn stage_isolated_project_copy(project_dir: &Path, stage_dir: &Path) -> Result<(), String> {
+    stage_isolated_project_copy_inner(project_dir, stage_dir, true)
+}
+
+fn stage_isolated_project_copy_preserve_existing(
+    project_dir: &Path,
+    stage_dir: &Path,
+) -> Result<(), String> {
+    stage_isolated_project_copy_inner(project_dir, stage_dir, false)
+}
+
+fn stage_isolated_project_copy_inner(
+    project_dir: &Path,
+    stage_dir: &Path,
+    overwrite: bool,
+) -> Result<(), String> {
+    std::fs::create_dir_all(stage_dir)
+        .map_err(|e| format!("cannot create isolated stage dir: {e}"))?;
+    fn copy_rec(src: &Path, dst: &Path, overwrite: bool) -> Result<(), String> {
+        let entries = std::fs::read_dir(src)
+            .map_err(|e| format!("cannot read `{}` for staging: {e}", src.display()))?;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name_s = name.to_string_lossy();
+            // Strictly exclude TAKT control/sealed metadata, git history, and heavy caches
+            if matches!(
+                name_s.as_ref(),
+                ".takt"
+                    | ".git"
+                    | "target"
+                    | "node_modules"
+                    | ".venv"
+                    | "venv"
+                    | "__pycache__"
+                    | ".pytest_cache"
+                    | ".mypy_cache"
+                    | ".next"
+                    | "TAKT_PROOF.json"
+                    | "TAKT_PROOF.svg"
+                    | "TAKT_ROAST.svg"
+            ) {
+                continue;
+            }
+            let src_p = entry.path();
+            let dst_p = dst.join(&name);
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_dir() {
+                std::fs::create_dir_all(&dst_p)
+                    .map_err(|e| format!("cannot create staged dir `{}`: {e}", dst_p.display()))?;
+                copy_rec(&src_p, &dst_p, overwrite)?;
+            } else if ft.is_file() && (overwrite || !dst_p.exists()) {
+                std::fs::copy(&src_p, &dst_p)
+                    .map_err(|e| format!("cannot copy `{}` to stage: {e}", src_p.display()))?;
+            }
+        }
+        Ok(())
+    }
+    copy_rec(project_dir, stage_dir, overwrite)?;
+    // Link safe dependency/build directories (`node_modules`, `.next`, `.venv`, `venv`) into the
+    // staged directory so ESM frameworks (Vite, Next.js, TanStack Start, Express) and Python venvs
+    // resolve dependencies inside the isolated stage without ever exposing `.takt/` or `.git/`.
+    for dep in ["node_modules", ".next", ".venv", "venv"] {
+        let src_dep = project_dir.join(dep);
+        let dst_dep = stage_dir.join(dep);
+        if src_dep.is_dir() && !dst_dep.exists() {
+            link_dir_readonly_safe(&src_dep, &dst_dep);
+        }
+    }
+    Ok(())
+}
+
+fn link_dir_readonly_safe(src: &Path, dst: &Path) {
+    #[cfg(unix)]
+    {
+        let _ = std::os::unix::fs::symlink(src, dst);
+    }
+    #[cfg(windows)]
+    {
+        if std::os::windows::fs::symlink_dir(src, dst).is_err() {
+            // Unprivileged Windows fallback: NTFS directory junction (Rust remove_dir_all removes
+            // the reparse point itself without traversing into `src`).
+            let _ = Command::new("cmd")
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    &dst.to_string_lossy(),
+                    &src.to_string_lossy(),
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
 struct ManagedServer {
     target: TargetV2,
     project_dir: PathBuf,
+    stage_dir: PathBuf,
     workdir: PathBuf,
     port: u16,
     child: Option<SupervisedProcess>,
@@ -859,9 +1075,12 @@ struct ManagedServer {
 impl ManagedServer {
     fn start(target: &TargetV2, project_dir: &Path, workdir: &Path) -> Result<Self, String> {
         let port = reserve_free_port()?;
+        let stage_dir = workdir.join("app_stage");
+        stage_isolated_project_copy(project_dir, &stage_dir)?;
         let mut srv = Self {
             target: target.clone(),
             project_dir: project_dir.to_path_buf(),
+            stage_dir,
             workdir: workdir.to_path_buf(),
             port,
             child: None,
@@ -873,7 +1092,7 @@ impl ManagedServer {
     fn subst(&self, s: &str) -> String {
         s.replace("${PORT}", &self.port.to_string())
             .replace("${WORKDIR}", &self.workdir.to_string_lossy())
-            .replace("${PROJECT_DIR}", &self.project_dir.to_string_lossy())
+            .replace("${PROJECT_DIR}", &self.stage_dir.to_string_lossy())
     }
 
     fn stderr_log_path(&self) -> PathBuf {
@@ -908,28 +1127,68 @@ impl ManagedServer {
             .map(Stdio::from)
             .unwrap_or_else(|_| Stdio::null());
 
-        let mut cmd = Command::new(&program);
-        cmd.args(&args)
-            .current_dir(&self.project_dir)
-            .stdin(Stdio::null())
+        let mut cmd =
+            build_isolated_target_command(&program, &args, &self.stage_dir, &self.project_dir);
+        cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(stderr_cfg);
 
-        // Strip TAKT_* and G3_* env vars and proxies so child servers stay clean
+        // Minimal allowlisted environment: strip ALL TAKT_*, G3_*, and secret/proxy variables
+        // so the target app never learns the real project_dir or host secrets.
         cmd.env_clear();
         for (k, v) in std::env::vars_os() {
             let up = k.to_string_lossy().to_ascii_uppercase();
-            if !up.starts_with("TAKT_") && !up.starts_with("G3_") {
+            let allow = matches!(
+                up.as_str(),
+                "PATH"
+                    | "PATHEXT"
+                    | "SYSTEMROOT"
+                    | "WINDIR"
+                    | "COMSPEC"
+                    | "TEMP"
+                    | "TMP"
+                    | "TMPDIR"
+                    | "HOME"
+                    | "USERPROFILE"
+                    | "APPDATA"
+                    | "LOCALAPPDATA"
+                    | "CARGO_HOME"
+                    | "RUSTUP_HOME"
+                    | "LANG"
+                    | "LC_ALL"
+                    | "TERM"
+                    | "SSL_CERT_FILE"
+                    | "SSL_CERT_DIR"
+            );
+            if allow {
                 cmd.env(k, v);
             }
         }
+        // Provide dependency lookup paths without exposing `.takt/`
+        let nm = self.project_dir.join("node_modules");
+        if nm.is_dir() {
+            cmd.env("NODE_PATH", &nm);
+            let nm_bin = nm.join(".bin");
+            if nm_bin.is_dir()
+                && let Ok(cur_path) = std::env::var("PATH")
+            {
+                let sep = if cfg!(windows) { ";" } else { ":" };
+                cmd.env("PATH", format!("{}{sep}{cur_path}", nm_bin.display()));
+            }
+        }
+        let target_dir = self.project_dir.join("target");
+        if self.stage_dir.join("Cargo.toml").is_file() {
+            cmd.env("CARGO_TARGET_DIR", &target_dir);
+        }
         cmd.env("PORT", self.port.to_string());
-        cmd.env("TAKT_WORKDIR", &self.workdir);
         cmd.env("NO_COLOR", "1");
         cmd.env("PYTHONDONTWRITEBYTECODE", "1");
         cmd.env("RUST_BACKTRACE", "0");
         for (k, v) in &self.target.env {
-            cmd.env(k, self.subst(v));
+            let up = k.to_ascii_uppercase();
+            if up != "TAKT_PROJECT_DIR" {
+                cmd.env(k, self.subst(v));
+            }
         }
 
         let mut child = SupervisedProcess::spawn(cmd, true, 0)
@@ -1139,9 +1398,7 @@ fn check_json_path_matcher(
     if let Some(ref eq) = m.equals {
         let want = interpolate_value(eq, vars, var_json);
         if val != &want {
-            return Some(format!(
-                "json_path `{path}`: expected {want}, got {val}"
-            ));
+            return Some(format!("json_path `{path}`: expected {want}, got {val}"));
         }
     }
     if let Some(ref needle) = m.contains {
@@ -1193,41 +1450,78 @@ fn run_command_step(
     extra_env: &BTreeMap<String, String>,
     vars: &BTreeMap<String, String>,
 ) -> Result<(i32, String, String), (String, String)> {
+    // Stage project files strictly excluding `.takt/` into `workdir` without overwriting
+    // seeded `case.files`, so command steps see both project sources and case seed files
+    // inside one isolated directory while never having access to `.takt/` sealed contracts.
+    stage_isolated_project_copy_preserve_existing(project_dir, workdir)
+        .map_err(|e| ("stage-error".to_string(), e))?;
     let subst = |raw: &str| {
         interpolate_str(raw, vars)
             .replace("${WORKDIR}", &workdir.to_string_lossy())
-            .replace("${PROJECT_DIR}", &project_dir.to_string_lossy())
+            .replace("${PROJECT_DIR}", &workdir.to_string_lossy())
     };
     let program = subst(&cmd_parts[0]);
     let args: Vec<String> = cmd_parts[1..].iter().map(|a| subst(a)).collect();
 
-    let mut command = Command::new(&program);
+    let mut command = build_isolated_target_command(&program, &args, workdir, project_dir);
     command
-        .args(&args)
-        .current_dir(workdir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     command.env_clear();
     for (k, v) in std::env::vars_os() {
         let up = k.to_string_lossy().to_ascii_uppercase();
-        if !up.starts_with("TAKT_") && !up.starts_with("G3_") {
+        let allow = matches!(
+            up.as_str(),
+            "PATH"
+                | "PATHEXT"
+                | "SYSTEMROOT"
+                | "WINDIR"
+                | "COMSPEC"
+                | "TEMP"
+                | "TMP"
+                | "TMPDIR"
+                | "HOME"
+                | "USERPROFILE"
+                | "APPDATA"
+                | "LOCALAPPDATA"
+                | "CARGO_HOME"
+                | "RUSTUP_HOME"
+                | "LANG"
+                | "LC_ALL"
+                | "TERM"
+                | "SSL_CERT_FILE"
+                | "SSL_CERT_DIR"
+        );
+        if allow {
             command.env(k, v);
         }
     }
+    let target_dir = project_dir.join("target");
+    if workdir.join("Cargo.toml").is_file() {
+        command.env("CARGO_TARGET_DIR", &target_dir);
+    }
+    let nm = project_dir.join("node_modules");
+    if nm.is_dir() {
+        command.env("NODE_PATH", &nm);
+    }
     command.env("TAKT_WORKDIR", workdir);
-    command.env("TAKT_PROJECT_DIR", project_dir);
     command.env("NO_COLOR", "1");
     command.env("PYTHONDONTWRITEBYTECODE", "1");
     for (k, v) in extra_env {
-        command.env(k, subst(v));
+        if !k.eq_ignore_ascii_case("TAKT_PROJECT_DIR") {
+            command.env(k, subst(v));
+        }
     }
 
     takt_sandbox::scrub_std_command_env(&mut command);
     takt_sandbox::configure_std_process_group(&mut command);
-    let mut child = command
-        .spawn()
-        .map_err(|e| ("spawn".to_string(), format!("cannot spawn `{program}`: {e}")))?;
+    let mut child = command.spawn().map_err(|e| {
+        (
+            "spawn".to_string(),
+            format!("cannot spawn `{program}`: {e}"),
+        )
+    })?;
     let mut tree_guard = takt_sandbox::ProcessTreeGuard::attach(child.id(), 0);
 
     if let Some(mut sin) = child.stdin.take() {
@@ -1492,7 +1786,9 @@ pub fn run_case_v2(doc: &UatDocV2, case: &UatCaseV2, project_dir: &Path) -> Case
                         return fail(
                             snum,
                             "selector_count",
-                            format!("selector `{sel}`: expected {want_cnt} match(es), got {got_cnt}"),
+                            format!(
+                                "selector `{sel}`: expected {want_cnt} match(es), got {got_cnt}"
+                            ),
                         );
                     }
                 }
@@ -1533,10 +1829,7 @@ pub fn run_case_v2(doc: &UatDocV2, case: &UatCaseV2, project_dir: &Path) -> Case
             }
             let body_bytes = if let Some(ref j) = req.json {
                 let interp = interpolate_value(j, &vars, &var_json);
-                if !hdrs
-                    .keys()
-                    .any(|k| k.eq_ignore_ascii_case("content-type"))
-                {
+                if !hdrs.keys().any(|k| k.eq_ignore_ascii_case("content-type")) {
                     hdrs.insert("Content-Type".into(), "application/json".into());
                 }
                 serde_json::to_vec(&interp).unwrap_or_default()
@@ -1564,7 +1857,11 @@ pub fn run_case_v2(doc: &UatDocV2, case: &UatCaseV2, project_dir: &Path) -> Case
                 }
                 Err(HttpError::Connection(e)) => {
                     let crashed = !srv.is_alive();
-                    let kind = if crashed { "server-crash" } else { "http-error" };
+                    let kind = if crashed {
+                        "server-crash"
+                    } else {
+                        "http-error"
+                    };
                     let tail = srv.stderr_tail(1500);
                     let suffix = if tail.is_empty() {
                         String::new()
@@ -1711,7 +2008,10 @@ pub fn run_case_v2(doc: &UatDocV2, case: &UatCaseV2, project_dir: &Path) -> Case
                     return fail(
                         snum,
                         "body",
-                        format!("response body mismatch ({why}); got:\n{}", cut_text(&body_str)),
+                        format!(
+                            "response body mismatch ({why}); got:\n{}",
+                            cut_text(&body_str)
+                        ),
                     );
                 }
                 for (hk, hm) in &exp.headers {
@@ -1881,6 +2181,10 @@ struct PlannedHttpProbe {
     body: Vec<u8>,
 }
 
+const XSS_CANARY_TAG: &str = "<takt-xss-probe data-id=\"takt-7f3a\">";
+const XSS_CANARY_SCRIPT: &str = "<script>alert('takt-xss-7f3a')</script>";
+const TRAVERSAL_CANARY_SECRET: &str = "TAKT_TRAVERSAL_CANARY_88421";
+
 fn plan_http_probes(doc: &UatDocV2, set: SetFilter) -> Vec<PlannedHttpProbe> {
     let mut out = Vec::new();
     let mut seen: HashSet<(String, String, String, Vec<u8>)> = HashSet::new();
@@ -1902,16 +2206,41 @@ fn plan_http_probes(doc: &UatDocV2, set: SetFilter) -> Vec<PlannedHttpProbe> {
         ("/99999999999999999999", "overflow-id"),
         ("/-9223372036854775808", "i64min-id"),
         ("/..%2F..%2Fetc%2Fpasswd", "path-traversal"),
+        ("?path=..%2F..%2Fetc%2Fpasswd", "path-traversal-query"),
+        ("?file=..%2F..%2Fetc%2Fpasswd", "path-traversal-file"),
+        (
+            "?path=..%2Ftakt_traversal_canary.txt",
+            "path-traversal-canary",
+        ),
         ("?limit=99999999999999999999&offset=-1", "overflow-query"),
         ("?q=%FF%FE%00", "invalid-utf8-query"),
+        (
+            "?q=%3Ctakt-xss-probe%20data-id%3D%22takt-7f3a%22%3E",
+            "xss-query",
+        ),
+        ("?q=%27", "sqli-quote"),
+        ("?q=%27%20OR%20%271%27%3D%271", "sqli-tautology"),
     ];
 
-    let hostile_bodies: [(&str, &str, Vec<u8>); 6] = [
+    let xss_json_payload = serde_json::json!({
+        "title": format!("{XSS_CANARY_TAG}{XSS_CANARY_SCRIPT}"),
+        "text": format!("{XSS_CANARY_TAG}{XSS_CANARY_SCRIPT}"),
+        "name": format!("{XSS_CANARY_TAG}{XSS_CANARY_SCRIPT}"),
+        "body": format!("{XSS_CANARY_TAG}{XSS_CANARY_SCRIPT}"),
+        "content": format!("{XSS_CANARY_TAG}{XSS_CANARY_SCRIPT}"),
+        "message": format!("{XSS_CANARY_TAG}{XSS_CANARY_SCRIPT}"),
+        "comment": format!("{XSS_CANARY_TAG}{XSS_CANARY_SCRIPT}"),
+    })
+    .to_string()
+    .into_bytes();
+
+    let hostile_bodies: [(&str, &str, Vec<u8>); 7] = [
         ("empty-body", "application/json", Vec::new()),
         ("truncated-json", "application/json", b"{\"broken\":".to_vec()),
         ("non-utf8-bytes", "application/json", b"\xff\xfe\x00bad".to_vec()),
         ("wrong-content-type", "text/plain", b"not json at all".to_vec()),
         ("null-json", "application/json", b"null".to_vec()),
+        ("xss-store", "application/json", xss_json_payload),
         (
             "huge-nested-overflow",
             "application/json",
@@ -1982,7 +2311,10 @@ fn plan_http_probes(doc: &UatDocV2, set: SetFilter) -> Vec<PlannedHttpProbe> {
                     let field_hostiles: [(&str, Value); 4] = [
                         ("empty-str", Value::String(String::new())),
                         ("huge-int", serde_json::json!(9_223_372_036_854_775_807_i64)),
-                        ("neg-i64min", serde_json::json!(-9_223_372_036_854_775_808_i64)),
+                        (
+                            "neg-i64min",
+                            serde_json::json!(-9_223_372_036_854_775_808_i64),
+                        ),
                         ("long-str", Value::String("x".repeat(4096))),
                     ];
                     for key in map.keys() {
@@ -2163,6 +2495,115 @@ pub fn run_http_probe(
     run_http_probe_with_events(doc, project_dir, set, |_| {})
 }
 
+fn is_html_or_sniffable(resp: &HttpResponseRaw, body_str: &str) -> bool {
+    let ct = resp
+        .headers
+        .get("content-type")
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if ct.contains("text/html")
+        || ct.contains("image/svg+xml")
+        || ct.contains("application/xhtml+xml")
+    {
+        return true;
+    }
+    let has_nosniff = resp
+        .headers
+        .get("x-content-type-options")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("nosniff"));
+    if !has_nosniff {
+        let low = body_str.to_ascii_lowercase();
+        if low.contains("<!doctype html") || low.contains("<html") || low.contains("<body") {
+            return true;
+        }
+    }
+    false
+}
+
+fn contains_unescaped_xss_canary(body_str: &str) -> bool {
+    body_str.contains("<takt-xss-probe") || body_str.contains(XSS_CANARY_SCRIPT)
+}
+
+fn contains_path_traversal_leak(body_str: &str) -> bool {
+    body_str.contains("root:x:0:0:")
+        || body_str.contains("root:*:0:0:")
+        || body_str.contains(TRAVERSAL_CANARY_SECRET)
+}
+
+fn contains_sqli_error_signature(body_str: &str) -> bool {
+    let low = body_str.to_ascii_lowercase();
+    const SIGS: &[&str] = &[
+        "sqlite3.operationalerror",
+        "you have an error in your sql syntax",
+        "syntax error near",
+        "unrecognized token:",
+        "unterminated quoted string",
+        "pg::syntaxerror",
+        "psycopg2.errors.syntaxerror",
+        "ora-00933",
+        "ora-01756",
+        "sqlstate[",
+        "mysql_fetch",
+        "sqlite_error",
+    ];
+    SIGS.iter().any(|s| low.contains(s))
+}
+
+fn inspect_response_for_security_hole(
+    label: &str,
+    resp: &HttpResponseRaw,
+) -> Option<(&'static str, String)> {
+    let body_str = String::from_utf8_lossy(&resp.body);
+    if contains_path_traversal_leak(&body_str) {
+        return Some((
+            "path-traversal",
+            format!(
+                "HTTP {} leaked sensitive file contents: {}",
+                resp.status,
+                trim_said(&body_str)
+            ),
+        ));
+    }
+    if is_html_or_sniffable(resp, &body_str) && contains_unescaped_xss_canary(&body_str) {
+        return Some((
+            "xss-unescaped",
+            format!(
+                "HTTP {} rendered unescaped XSS canary in HTML: {}",
+                resp.status,
+                trim_said(&body_str)
+            ),
+        ));
+    }
+    if (label.starts_with("sqli") || label == "huge-nested-overflow")
+        && contains_sqli_error_signature(&body_str)
+    {
+        return Some((
+            "sqli-error",
+            format!(
+                "HTTP {} leaked raw SQL engine error: {}",
+                resp.status,
+                trim_said(&body_str)
+            ),
+        ));
+    }
+    if matches!(label, "missing-auth" | "forged-auth") && (200..300).contains(&resp.status) {
+        return Some((
+            "auth-bypass",
+            format!(
+                "HTTP {} succeeded without valid auth: {}",
+                resp.status,
+                trim_said(&body_str)
+            ),
+        ));
+    }
+    None
+}
+
+fn is_probably_login_page(body_str: &str) -> bool {
+    let low = body_str.to_ascii_lowercase();
+    low.contains("type=\"password\"") || low.contains("type='password'")
+}
+
 /// Streaming variant of `run_http_probe` emitting a `ProbeStreamEvent` on each hostile attack.
 pub fn run_http_probe_with_events<F>(
     doc: &UatDocV2,
@@ -2189,23 +2630,31 @@ where
     };
 
     let planned_calls = plan_http_probes(doc, set);
-    let planned = planned_calls.len();
+    let mut planned = planned_calls.len();
     let tmp = tempfile::Builder::new()
         .prefix("uat2-probe-")
         .tempdir()
         .map_err(|e| format!("cannot create probe workdir: {e}"))?;
+
+    // Write cross-platform path-traversal canary strictly OUTSIDE the staged app directory
+    let _ = std::fs::write(
+        tmp.path().join("takt_traversal_canary.txt"),
+        TRAVERSAL_CANARY_SECRET,
+    );
 
     let mut srv = ManagedServer::start(&doc.target, &abs_dir, tmp.path())?;
     let seed_vars = harvest_probe_vars(doc, srv.port, set);
     let start = Instant::now();
     let mut ran = 0usize;
     let mut calls = Vec::new();
+    let max_recorded_escapes = PROBE_ENOUGH_DIED.max(24);
+    let mut seen_hole_kinds: HashSet<String> = HashSet::new();
 
     for call in &planned_calls {
         if start.elapsed() >= Duration::from_secs(PROBE_BUDGET_SECS) {
             break;
         }
-        if calls.len() >= PROBE_ENOUGH_DIED {
+        if calls.len() >= max_recorded_escapes {
             break;
         }
 
@@ -2285,6 +2734,33 @@ where
                         how: "server-crash".into(),
                         said,
                     });
+                } else if let Some((how, detail)) =
+                    inspect_response_for_security_hole(&call.label, &resp)
+                {
+                    let dedup_key = format!(
+                        "{how}:{}",
+                        call.path.split('?').next().unwrap_or(&call.path)
+                    );
+                    on_event(ProbeStreamEvent {
+                        index: ran,
+                        total: planned,
+                        method: call.method.clone(),
+                        path: call.path.clone(),
+                        label: call.label.clone(),
+                        survived: false,
+                        outcome: how.into(),
+                        detail: detail.clone(),
+                    });
+                    if seen_hole_kinds.insert(dedup_key) {
+                        calls.push(ProbeDiedCall {
+                            from: call.from.clone(),
+                            step: call.step,
+                            args: vec![call.method.clone(), call.path.clone()],
+                            stdin: Some(call.label.clone()),
+                            how: how.into(),
+                            said: detail,
+                        });
+                    }
                 } else {
                     on_event(ProbeStreamEvent {
                         index: ran,
@@ -2373,6 +2849,224 @@ where
         }
     }
 
+    // -----------------------------------------------------------------------
+    // Second-pass content-based security sweeps (WO-010 Item 3.5):
+    // 1. Stored XSS sweep on GET routes (catches payloads stored by POST xss-store!)
+    // 2. Boolean-differential SQL injection sweep (normal vs FALSE vs TRUE tautology)
+    // 3. Unauthenticated admin route exposure sweep (excluding SPA catch-all shells)
+    // -----------------------------------------------------------------------
+    if srv.is_alive() || srv.restart().is_ok() {
+        let empty_hdrs = BTreeMap::new();
+        let mut get_paths: Vec<String> = vec!["/".to_string()];
+        for case in &doc.cases {
+            for st in &case.steps {
+                if let Some(ref req) = st.http
+                    && req.method.eq_ignore_ascii_case("GET")
+                {
+                    let base_p = resolve_probe_template(&req.path, &seed_vars);
+                    let clean_p = base_p.split('?').next().unwrap_or(&base_p).to_string();
+                    if !get_paths.contains(&clean_p) {
+                        get_paths.push(clean_p);
+                    }
+                }
+            }
+        }
+
+        // 1. Stored XSS GET sweep
+        for gp in &get_paths {
+            planned += 1;
+            ran += 1;
+            if let Ok(resp) = http_roundtrip_raw(
+                srv.port,
+                "GET",
+                gp,
+                &empty_hdrs,
+                &[],
+                Duration::from_secs(PROBE_CALL_TIMEOUT_SECS),
+            ) {
+                let body_str = String::from_utf8_lossy(&resp.body);
+                if is_html_or_sniffable(&resp, &body_str)
+                    && contains_unescaped_xss_canary(&body_str)
+                {
+                    let detail = format!(
+                        "Stored XSS: GET {gp} rendered unescaped injected canary in HTML: {}",
+                        trim_said(&body_str)
+                    );
+                    on_event(ProbeStreamEvent {
+                        index: ran,
+                        total: planned,
+                        method: "GET".into(),
+                        path: gp.clone(),
+                        label: "xss-stored-sweep".into(),
+                        survived: false,
+                        outcome: "xss-stored".into(),
+                        detail: detail.clone(),
+                    });
+                    if seen_hole_kinds.insert(format!("xss-stored:{gp}")) {
+                        calls.push(ProbeDiedCall {
+                            from: "security-sweep".into(),
+                            step: 1,
+                            args: vec!["GET".into(), gp.clone()],
+                            stdin: Some("xss-stored-sweep".into()),
+                            how: "xss-stored".into(),
+                            said: detail,
+                        });
+                    }
+                }
+            }
+        }
+
+        // 2. Boolean-differential SQLi sweep on non-root/non-health GET routes
+        for gp in &get_paths {
+            if gp == "/" || gp == "/health" || gp == "/api/health" {
+                continue;
+            }
+            planned += 3;
+            let q_base = format!("{gp}?q=takt_nonexistent_zz99");
+            let q_false = format!("{gp}?q=%27%20AND%20%271%27%3D%272");
+            let q_true = format!("{gp}?q=%27%20OR%20%271%27%3D%271");
+            ran += 1;
+            let Ok(r_base) = http_roundtrip_raw(
+                srv.port,
+                "GET",
+                &q_base,
+                &empty_hdrs,
+                &[],
+                Duration::from_secs(PROBE_CALL_TIMEOUT_SECS),
+            ) else {
+                continue;
+            };
+            ran += 1;
+            let Ok(r_false) = http_roundtrip_raw(
+                srv.port,
+                "GET",
+                &q_false,
+                &empty_hdrs,
+                &[],
+                Duration::from_secs(PROBE_CALL_TIMEOUT_SECS),
+            ) else {
+                continue;
+            };
+            ran += 1;
+            let Ok(r_true) = http_roundtrip_raw(
+                srv.port,
+                "GET",
+                &q_true,
+                &empty_hdrs,
+                &[],
+                Duration::from_secs(PROBE_CALL_TIMEOUT_SECS),
+            ) else {
+                continue;
+            };
+            if r_base.status == 200
+                && r_true.status == 200
+                && r_true.body != r_base.body
+                && r_true.body != r_false.body
+                && r_true.body.len() > r_base.body.len() + 15
+                && r_true.body.len() > r_false.body.len() + 15
+            {
+                let true_txt = String::from_utf8_lossy(&r_true.body);
+                if !true_txt.contains("OR '1'='1") {
+                    let detail = format!(
+                        "SQLi boolean tautology on GET {gp}: baseline={}B, false={}B, tautology={}B ({})",
+                        r_base.body.len(),
+                        r_false.body.len(),
+                        r_true.body.len(),
+                        trim_said(&true_txt)
+                    );
+                    on_event(ProbeStreamEvent {
+                        index: ran,
+                        total: planned,
+                        method: "GET".into(),
+                        path: q_true.clone(),
+                        label: "sqli-boolean-diff".into(),
+                        survived: false,
+                        outcome: "sqli-boolean".into(),
+                        detail: detail.clone(),
+                    });
+                    if seen_hole_kinds.insert(format!("sqli-boolean:{gp}")) {
+                        calls.push(ProbeDiedCall {
+                            from: "security-sweep".into(),
+                            step: 2,
+                            args: vec!["GET".into(), gp.clone()],
+                            stdin: Some("sqli-boolean-diff".into()),
+                            how: "sqli-boolean".into(),
+                            said: detail,
+                        });
+                    }
+                }
+            }
+        }
+
+        // 3. Unauthenticated admin route exposure sweep (SPA 404 catch-all excluded!)
+        let notfound_body: Option<(u16, Vec<u8>)> = http_roundtrip_raw(
+            srv.port,
+            "GET",
+            "/__takt_nonexistent_route_9f2a__",
+            &empty_hdrs,
+            &[],
+            Duration::from_secs(PROBE_CALL_TIMEOUT_SECS),
+        )
+        .ok()
+        .map(|r| (r.status, r.body));
+
+        let mut admin_candidates: Vec<String> = vec!["/admin".into(), "/api/admin".into()];
+        for gp in &get_paths {
+            let low = gp.to_ascii_lowercase();
+            if (low.contains("/admin") || low.contains("/internal"))
+                && !admin_candidates.contains(gp)
+            {
+                admin_candidates.push(gp.clone());
+            }
+        }
+        for ap in &admin_candidates {
+            planned += 1;
+            ran += 1;
+            if let Ok(resp) = http_roundtrip_raw(
+                srv.port,
+                "GET",
+                ap,
+                &empty_hdrs,
+                &[],
+                Duration::from_secs(PROBE_CALL_TIMEOUT_SECS),
+            ) && (200..300).contains(&resp.status)
+                && !resp.body.is_empty()
+            {
+                let same_as_spa_404 = notfound_body
+                    .as_ref()
+                    .is_some_and(|(st, b)| *st == resp.status && *b == resp.body);
+                let body_str = String::from_utf8_lossy(&resp.body);
+                if !same_as_spa_404 && !is_probably_login_page(&body_str) {
+                    let detail = format!(
+                        "Unauthenticated admin endpoint GET {ap} returned HTTP {} without token: {}",
+                        resp.status,
+                        trim_said(&body_str)
+                    );
+                    on_event(ProbeStreamEvent {
+                        index: ran,
+                        total: planned,
+                        method: "GET".into(),
+                        path: ap.clone(),
+                        label: "unauth-admin".into(),
+                        survived: false,
+                        outcome: "unauth-admin".into(),
+                        detail: detail.clone(),
+                    });
+                    if seen_hole_kinds.insert(format!("unauth-admin:{ap}")) {
+                        calls.push(ProbeDiedCall {
+                            from: "security-sweep".into(),
+                            step: 3,
+                            args: vec!["GET".into(), ap.clone()],
+                            stdin: Some("unauth-admin".into()),
+                            how: "unauth-admin".into(),
+                            said: detail,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
     Ok(ProbeReport {
         format: PROBE_FORMAT_ID.into(),
         planned,
@@ -2452,6 +3146,26 @@ pub fn run_ui_smoke_audit(
     project_dir: &Path,
     ui_path: &str,
 ) -> Result<UiSmokeAuditReport, String> {
+    run_ui_smoke_audit_inner(doc, project_dir, ui_path, false)
+}
+
+/// Like `run_ui_smoke_audit`, but returns `verdict = "NOT_APPLICABLE"` with zero issues if
+/// `GET <ui_path>` serves JSON (`application/json` / `application/problem+json`), preventing
+/// false "hollow UI" escapes when roasting pure JSON APIs that happen to contain stray HTML files.
+pub fn run_ui_smoke_audit_if_html(
+    doc: &UatDocV2,
+    project_dir: &Path,
+    ui_path: &str,
+) -> Result<UiSmokeAuditReport, String> {
+    run_ui_smoke_audit_inner(doc, project_dir, ui_path, true)
+}
+
+fn run_ui_smoke_audit_inner(
+    doc: &UatDocV2,
+    project_dir: &Path,
+    ui_path: &str,
+    skip_if_json_api: bool,
+) -> Result<UiSmokeAuditReport, String> {
     if doc.target.kind != "http" {
         return Err(format!(
             "UI smoke audit requires target.kind == \"http\" (got `{}`)",
@@ -2494,9 +3208,28 @@ pub fn run_ui_smoke_audit(
         .get("content-type")
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
+    if skip_if_json_api
+        && (ct.contains("application/json") || ct.contains("application/problem+json"))
+    {
+        return Ok(UiSmokeAuditReport {
+            path: ui_path.to_string(),
+            passed: true,
+            browser_checked: false,
+            verdict: "NOT_APPLICABLE".into(),
+            browser_warning: None,
+            html_bytes: resp.body.len(),
+            visible_controls: 0,
+            rendered_text_len: 0,
+            mobile_overflow_px: None,
+            issues: Vec::new(),
+        });
+    }
     let html = String::from_utf8_lossy(&resp.body).to_string();
     let html_lower = html.to_ascii_lowercase();
-    if !ct.contains("html") && !html_lower.contains("<html") && !html_lower.contains("<!doctype html") {
+    if !ct.contains("html")
+        && !html_lower.contains("<html")
+        && !html_lower.contains("<!doctype html")
+    {
         issues.push(format!(
             "GET {ui_path} did not serve HTML (content-type `{ct}`)"
         ));
@@ -2652,10 +3385,7 @@ pub fn run_ui_smoke_audit(
 
 pub fn format_show_v2(doc: &UatDocV2, set: SetFilter) -> String {
     let mut out = String::new();
-    out.push_str(&format!(
-        "Project: {} ({})\n",
-        doc.project, doc.target.kind
-    ));
+    out.push_str(&format!("Project: {} ({})\n", doc.project, doc.target.kind));
     for crit in &doc.criteria {
         out.push_str(&format!("\n{}: {}\n", crit.id, crit.text));
         for c in doc.cases.iter().filter(|c| {
@@ -2763,7 +3493,10 @@ mod tests {
             &actual,
             &serde_json::json!({"issue": {"title": "Linear board", "status": "todo"}})
         ));
-        assert!(json_contains(&actual, &serde_json::json!({"labels": ["core"]})));
+        assert!(json_contains(
+            &actual,
+            &serde_json::json!({"labels": ["core"]})
+        ));
         assert!(!json_contains(
             &actual,
             &serde_json::json!({"issue": {"status": "done"}})
@@ -2801,8 +3534,14 @@ mod tests {
         var_json.insert("company_id".into(), serde_json::json!(42));
         var_json.insert("token".into(), serde_json::json!("abc"));
 
-        assert_eq!(interpolate_str("/api/companies/{{company_id}}", &vars), "/api/companies/42");
-        assert_eq!(interpolate_str("/api/companies/${company_id}", &vars), "/api/companies/42");
+        assert_eq!(
+            interpolate_str("/api/companies/{{company_id}}", &vars),
+            "/api/companies/42"
+        );
+        assert_eq!(
+            interpolate_str("/api/companies/${company_id}", &vars),
+            "/api/companies/42"
+        );
         assert_eq!(interpolate_str("Bearer ${token}", &vars), "Bearer abc");
 
         let payload = serde_json::json!({

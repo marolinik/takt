@@ -127,6 +127,7 @@ pub fn estimate_tokens(s: &str) -> usize {
 ///   counters, or run IDs) so prompt caches restore at the exact end of the primer!
 /// - Turn 2 (`tick_user`): COMPLETE editable file(s) (NEVER truncated!), current failure text,
 ///   compact 1-line-per-tick run log, and the `--goal` line.
+///
 /// Budget shrinking order: supporting files first -> oldest run log lines -> pinned context last.
 /// If the editable file(s) alone do not fit in `prompt_budget_tokens`, returns an explicit error.
 #[allow(clippy::too_many_arguments)]
@@ -206,7 +207,8 @@ pub fn build_primed_conversation_full(
         ));
     }
 
-    let editable_tokens = estimate_tokens(&editable_section) + estimate_tokens(&system_prompt) + 256;
+    let editable_tokens =
+        estimate_tokens(&editable_section) + estimate_tokens(&system_prompt) + 256;
     if editable_tokens > budget {
         bail!(
             "Editable file(s) exceed model prompt budget ({} estimated tokens > {} token budget); cannot truncate editable code",
@@ -219,7 +221,11 @@ pub fn build_primed_conversation_full(
     let failing_test_tokens = estimate_tokens(input.failing_test_code);
     let failure_tokens_raw = estimate_tokens(input.failure_text);
     let goal_tokens = estimate_tokens(input.goal) + 64;
-    let looks_tokens_all: usize = input.look_results.iter().map(|s| estimate_tokens(s) + 8).sum();
+    let looks_tokens_all: usize = input
+        .look_results
+        .iter()
+        .map(|s| estimate_tokens(s) + 8)
+        .sum();
     let pinned_tokens_all: usize = input
         .pinned_contexts
         .iter()
@@ -255,7 +261,9 @@ pub fn build_primed_conversation_full(
         + support_tokens_all;
     let exceeded_budget = ideal_total > budget;
 
-    let mut remaining = budget.saturating_sub(editable_tokens).saturating_sub(goal_tokens);
+    let mut remaining = budget
+        .saturating_sub(editable_tokens)
+        .saturating_sub(goal_tokens);
 
     // Reserve space for failing test code (already capped to <= 400 lines per SPEC-4 §1.1)
     let failing_test_block = if input.failing_test_code.is_empty() {
@@ -495,12 +503,16 @@ pub fn collect_goal_test_files(
             search_roots.push(alt_dir);
         }
     }
-    if let Some(parent_crate) = target_rel_path.split('/').take(2).collect::<Vec<_>>().get(0..2) {
-        if parent_crate[0] == "crates" {
-            let d = repo_root.join("crates").join(parent_crate[1]).join("tests");
-            if d.is_dir() {
-                search_roots.push(d);
-            }
+    if let Some(parent_crate) = target_rel_path
+        .split('/')
+        .take(2)
+        .collect::<Vec<_>>()
+        .get(0..2)
+        && parent_crate[0] == "crates"
+    {
+        let d = repo_root.join("crates").join(parent_crate[1]).join("tests");
+        if d.is_dir() {
+            search_roots.push(d);
         }
     }
     if let Some((top, _)) = target_rel_path.split_once('/') {
@@ -541,10 +553,10 @@ pub fn collect_goal_test_files(
                 }
             }
             let rel = rel_obj.to_string_lossy().replace('\\', "/");
-            if let Ok(content) = std::fs::read_to_string(p) {
-                if content.len() <= 64 * 1024 {
-                    found.insert(rel, content);
-                }
+            if let Ok(content) = std::fs::read_to_string(p)
+                && content.len() <= 64 * 1024
+            {
+                found.insert(rel, content);
             }
         }
     }
@@ -626,10 +638,10 @@ pub fn find_supporting_files(
         if SecretAirlock::is_blocked_path(Path::new(&rel), policy) {
             continue;
         }
-        if let Ok(content) = std::fs::read_to_string(&p) {
-            if content.len() <= 48 * 1024 {
-                out.push((rel, content));
-            }
+        if let Ok(content) = std::fs::read_to_string(&p)
+            && content.len() <= 48 * 1024
+        {
+            out.push((rel, content));
         }
     }
     out
@@ -735,14 +747,20 @@ pub fn build_surgical_capsule(
     if !req.scars.is_empty() {
         tail.push_str("## 4. BITEMPORAL SCARS (DO NOT REPEAT)\n");
         for s in req.scars.iter().take(5) {
-            tail.push_str(&format!("- [{}x | {}] {}\n", s.hits, s.symbol_scope, s.lesson));
+            tail.push_str(&format!(
+                "- [{}x | {}] {}\n",
+                s.hits, s.symbol_scope, s.lesson
+            ));
         }
         tail.push('\n');
     }
     if !req.playbooks.is_empty() {
         tail.push_str("## 5. CRYSTALLIZED PLAYBOOKS\n");
         for pb in req.playbooks.iter().take(2) {
-            tail.push_str(&format!("- domain={} oracle=`{}`", pb.domain, pb.oracle_hint));
+            tail.push_str(&format!(
+                "- domain={} oracle=`{}`",
+                pb.domain, pb.oracle_hint
+            ));
             if !pb.rules.is_empty() {
                 tail.push_str(&format!(" rules=[{}]", pb.rules.join("; ")));
             }

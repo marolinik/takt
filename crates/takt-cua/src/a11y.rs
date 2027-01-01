@@ -115,7 +115,9 @@ fn capture_platform_a11y(max_elements: usize) -> A11yObservation {
         if n <= 0 {
             String::new()
         } else {
-            String::from_utf16_lossy(&buf[..n as usize]).trim().to_string()
+            String::from_utf16_lossy(&buf[..n as usize])
+                .trim()
+                .to_string()
         }
     }
 
@@ -125,7 +127,9 @@ fn capture_platform_a11y(max_elements: usize) -> A11yObservation {
         if n <= 0 {
             "window".into()
         } else {
-            String::from_utf16_lossy(&buf[..n as usize]).trim().to_string()
+            String::from_utf16_lossy(&buf[..n as usize])
+                .trim()
+                .to_string()
         }
     }
 
@@ -239,6 +243,11 @@ fn capture_platform_a11y(max_elements: usize) -> A11yObservation {
     } else {
         unsafe { read_title(fg) }
     };
+    let elevated_target = if fg.is_null() {
+        false
+    } else {
+        unsafe { is_hwnd_elevated(fg) }
+    };
     let mut collector = Collector {
         elements: Vec::with_capacity(max_elements.min(32)),
         max_elements,
@@ -250,7 +259,11 @@ fn capture_platform_a11y(max_elements: usize) -> A11yObservation {
     };
     if !fg.is_null() {
         unsafe {
-            let _ = EnumChildWindows(fg, collect_child, (&mut collector as *mut Collector) as isize);
+            let _ = EnumChildWindows(
+                fg,
+                collect_child,
+                (&mut collector as *mut Collector) as isize,
+            );
         }
     }
     if collector.elements.len() < max_elements {
@@ -264,7 +277,7 @@ fn capture_platform_a11y(max_elements: usize) -> A11yObservation {
         platform: DesktopPlatform::WindowsUia,
         focused_app: collector.parent_app,
         focused_window_title: focused_title,
-        elevated_target: false,
+        elevated_target,
         elements: collector.elements,
         visual_fallbacks: Vec::new(),
         elapsed_us: t0.elapsed().as_micros(),
@@ -272,19 +285,255 @@ fn capture_platform_a11y(max_elements: usize) -> A11yObservation {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
-fn capture_platform_a11y(_max_elements: usize) -> A11yObservation {
-    // Non-Windows platforms connect cleanly via native AXUIElement / AT-SPI2 / cua-driver MCP
-    // and never fall back to unsafe xdotool or AppleScript UI scripting.
+#[cfg(target_os = "windows")]
+unsafe fn is_hwnd_elevated(hwnd: *mut core::ffi::c_void) -> bool {
+    use core::ffi::c_void;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_ELEVATION_CLASS: u32 = 20;
+
+    #[repr(C)]
+    struct TokenElevation {
+        token_is_elevated: u32,
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetWindowThreadProcessId(hwnd: *mut c_void, lpdw_process_id: *mut u32) -> u32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> *mut c_void;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn OpenProcessToken(
+            process_handle: *mut c_void,
+            desired_access: u32,
+            token_handle: *mut *mut c_void,
+        ) -> i32;
+        fn GetTokenInformation(
+            token_handle: *mut c_void,
+            token_info_class: u32,
+            token_info: *mut c_void,
+            token_info_length: u32,
+            return_length: *mut u32,
+        ) -> i32;
+    }
+
+    let mut pid: u32 = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    if pid == 0 {
+        return false;
+    }
+    let proc_h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if proc_h.is_null() {
+        return true;
+    }
+    let mut tok_h: *mut c_void = core::ptr::null_mut();
+    let ok_tok = unsafe { OpenProcessToken(proc_h, TOKEN_QUERY, &mut tok_h) };
+    let elevated = if ok_tok != 0 && !tok_h.is_null() {
+        let mut elev = TokenElevation {
+            token_is_elevated: 0,
+        };
+        let mut ret_len: u32 = 0;
+        let ok_info = unsafe {
+            GetTokenInformation(
+                tok_h,
+                TOKEN_ELEVATION_CLASS,
+                (&mut elev as *mut TokenElevation) as *mut c_void,
+                std::mem::size_of::<TokenElevation>() as u32,
+                &mut ret_len,
+            )
+        };
+        unsafe { CloseHandle(tok_h) };
+        ok_info != 0 && elev.token_is_elevated != 0
+    } else {
+        false
+    };
+    unsafe { CloseHandle(proc_h) };
+    elevated
+}
+
+#[cfg(target_os = "macos")]
+fn capture_platform_a11y(max_elements: usize) -> A11yObservation {
+    use std::process::Command;
+    let t0 = Instant::now();
+    let script = format!(
+        r#"tell application "System Events"
+            set fp to first application process whose frontmost is true
+            set appName to name of fp
+            set winTitle to ""
+            try
+                set winTitle to name of window 1 of fp
+            end try
+            set outLines to {{appName & "|||" & winTitle}}
+            try
+                set elems to UI elements of window 1 of fp
+                set cnt to 0
+                repeat with el in elems
+                    if cnt >= {max_elements} then exit repeat
+                    try
+                        set r to role of el
+                        set nm to name of el
+                        if nm is not missing value and nm is not "" then
+                            set end of outLines to (r & "|||" & nm)
+                            set cnt to cnt + 1
+                        end if
+                    end try
+                end repeat
+            end try
+            set AppleScript's text item delimiters to linefeed
+            return outLines as text
+        end tell"#
+    );
+    let mut focused_app = String::new();
+    let mut focused_window_title = String::new();
+    let mut elements = Vec::new();
+    if let Ok(out) = Command::new("osascript").args(["-e", &script]).output()
+        && out.status.success()
+    {
+        let txt = String::from_utf8_lossy(&out.stdout);
+        for (i, line) in txt.lines().enumerate() {
+            if i == 0 {
+                if let Some((a, w)) = line.split_once("|||") {
+                    focused_app = a.trim().to_string();
+                    focused_window_title = w.trim().to_string();
+                }
+            } else if let Some((role, label)) = line.split_once("|||")
+                && !label.trim().is_empty()
+            {
+                let low_lbl = label.to_ascii_lowercase();
+                let is_pwd = low_lbl.contains("password");
+                elements.push(A11yElement {
+                    ref_id: format!("ax-{i:03}"),
+                    window_id: "ax-win-1".into(),
+                    app_name: focused_app.clone(),
+                    role: role.trim().trim_start_matches("AX").to_ascii_lowercase(),
+                    label: label.trim().to_string(),
+                    value_redacted: is_pwd,
+                    interactive: true,
+                    enabled: true,
+                    is_password_field: is_pwd,
+                    elevated_window: false,
+                    bounds: UiBounds::default(),
+                });
+            }
+        }
+    }
     A11yObservation {
-        observation_id: make_obs_id("native-a11y"),
-        platform: current_platform(),
-        focused_app: String::new(),
-        focused_window_title: String::new(),
+        observation_id: make_obs_id("macos-ax"),
+        platform: DesktopPlatform::MacOsAx,
+        focused_app,
+        focused_window_title,
         elevated_target: false,
-        elements: Vec::new(),
+        elements,
         visual_fallbacks: Vec::new(),
-        elapsed_us: 0,
+        elapsed_us: t0.elapsed().as_micros(),
+        timed_out: false,
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn capture_platform_a11y(max_elements: usize) -> A11yObservation {
+    use std::process::Command;
+    let t0 = Instant::now();
+    let mut focused_app = String::new();
+    let mut focused_window_title = String::new();
+    let mut elements = Vec::new();
+
+    let has_display = !std::env::var("DISPLAY").unwrap_or_default().is_empty()
+        || !std::env::var("WAYLAND_DISPLAY")
+            .unwrap_or_default()
+            .is_empty();
+    if has_display {
+        let py_probe = format!(
+            r#"import json, sys
+try:
+    import gi
+    gi.require_version('Atspi', '2.0')
+    from gi.repository import Atspi
+except Exception:
+    sys.exit(1)
+desk = Atspi.get_desktop(0)
+out = {{"app": "", "win": "", "elements": []}}
+for i in range(desk.get_child_count()):
+    app = desk.get_child_at_index(i)
+    if not app: continue
+    for j in range(app.get_child_count()):
+        win = app.get_child_at_index(j)
+        if not win: continue
+        st = win.get_state_set()
+        if st and st.contains(Atspi.StateType.ACTIVE):
+            out["app"] = app.get_name() or ""
+            out["win"] = win.get_name() or ""
+            q = [win]
+            while q and len(out["elements"]) < {max_elements}:
+                node = q.pop(0)
+                role = node.get_role_name() or "unknown"
+                name = (node.get_name() or "").strip()
+                if name and role in ("push button", "button", "text", "password text", "page tab", "menu item", "check box", "combo box", "toggle button"):
+                    ext = node.get_extents(Atspi.CoordType.SCREEN) if hasattr(node, "get_extents") else None
+                    out["elements"].append({{
+                        "role": role,
+                        "label": name,
+                        "x": int(ext.x) if ext else 0,
+                        "y": int(ext.y) if ext else 0,
+                        "w": int(ext.width) if ext else 0,
+                        "h": int(ext.height) if ext else 0,
+                    }})
+                for k in range(min(node.get_child_count(), 32)):
+                    ch = node.get_child_at_index(k)
+                    if ch: q.append(ch)
+            break
+    if out["app"]: break
+print(json.dumps(out))"#
+        );
+        if let Ok(out) = Command::new("python3").args(["-c", &py_probe]).output()
+            && out.status.success()
+            && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout)
+        {
+            focused_app = val["app"].as_str().unwrap_or_default().to_string();
+            focused_window_title = val["win"].as_str().unwrap_or_default().to_string();
+            if let Some(arr) = val["elements"].as_array() {
+                for (i, item) in arr.iter().enumerate() {
+                    let role = item["role"].as_str().unwrap_or("button").to_string();
+                    let label = item["label"].as_str().unwrap_or_default().to_string();
+                    let is_pwd = role.contains("password")
+                        || label.to_ascii_lowercase().contains("password");
+                    elements.push(A11yElement {
+                        ref_id: format!("atspi-{:03}", i + 1),
+                        window_id: "atspi-active".into(),
+                        app_name: focused_app.clone(),
+                        role,
+                        label,
+                        value_redacted: is_pwd,
+                        interactive: true,
+                        enabled: true,
+                        is_password_field: is_pwd,
+                        elevated_window: false,
+                        bounds: UiBounds {
+                            x: item["x"].as_i64().unwrap_or(0) as i32,
+                            y: item["y"].as_i64().unwrap_or(0) as i32,
+                            width: item["w"].as_i64().unwrap_or(0) as i32,
+                            height: item["h"].as_i64().unwrap_or(0) as i32,
+                        },
+                    });
+                }
+            }
+        }
+    }
+
+    A11yObservation {
+        observation_id: make_obs_id("linux-atspi2"),
+        platform: DesktopPlatform::LinuxAtSpi2,
+        focused_app,
+        focused_window_title,
+        elevated_target: false,
+        elements,
+        visual_fallbacks: Vec::new(),
+        elapsed_us: t0.elapsed().as_micros(),
         timed_out: false,
     }
 }

@@ -91,7 +91,10 @@ Rules:
 
 pub fn build_questions_messages(spec: &str) -> Vec<ChatMessage> {
     let user = format!("## Specification\n\n{}\n", spec.trim());
-    vec![ChatMessage::system(QUESTIONS_SYSTEM), ChatMessage::user(user)]
+    vec![
+        ChatMessage::system(QUESTIONS_SYSTEM),
+        ChatMessage::user(user),
+    ]
 }
 
 pub fn build_criteria_messages(
@@ -114,7 +117,10 @@ pub fn build_criteria_messages(
         }
         user.push_str(&format!("\n## Person's Requested Correction\n{corr}\n"));
     }
-    vec![ChatMessage::system(CRITERIA_SYSTEM), ChatMessage::user(user)]
+    vec![
+        ChatMessage::system(CRITERIA_SYSTEM),
+        ChatMessage::user(user),
+    ]
 }
 
 pub fn build_uat_messages(
@@ -138,7 +144,9 @@ pub fn build_uat_messages(
             user.push_str(&format!("- {}: {} -> {}\n", a.id, a.text, a.answer));
         }
     }
-    user.push_str("\n## All Criteria (for context only; generate cases ONLY for the CRITERION above)\n");
+    user.push_str(
+        "\n## All Criteria (for context only; generate cases ONLY for the CRITERION above)\n",
+    );
     for c in all_criteria {
         user.push_str(&format!("- {}: {}\n", c.id, c.text));
     }
@@ -189,7 +197,9 @@ Keep every test input very short and simple (e.g. 1-2 short lines or tiny values
             user.push_str(&format!("- {}: {} -> {}\n", a.id, a.text, a.answer));
         }
     }
-    user.push_str("\n## All Criteria (for context only; generate cases ONLY for the CRITERION above)\n");
+    user.push_str(
+        "\n## All Criteria (for context only; generate cases ONLY for the CRITERION above)\n",
+    );
     for c in all_criteria {
         user.push_str(&format!("- {}: {}\n", c.id, c.text));
     }
@@ -277,7 +287,9 @@ pub fn append_correction(messages: &mut Vec<ChatMessage>, role: &str, answer: &s
         answer.to_string()
     };
     messages.push(ChatMessage::assistant(shown));
-    messages.push(ChatMessage::user(build_correction_user_message(role, fault)));
+    messages.push(ChatMessage::user(build_correction_user_message(
+        role, fault,
+    )));
 }
 
 /// Renders `.takt/build/<id>/context.md` pinned into every builder loop run.
@@ -324,9 +336,7 @@ pub fn render_context_md(
     out.push('\n');
 
     out.push_str("# Visible Acceptance Cases\n\n```json\n");
-    out.push_str(
-        &serde_json::to_string_pretty(&safe_visible).unwrap_or_else(|_| "{}".into()),
-    );
+    out.push_str(&serde_json::to_string_pretty(&safe_visible).unwrap_or_else(|_| "{}".into()));
     out.push_str("\n```\n");
     out
 }

@@ -199,12 +199,7 @@ pub fn parse_oracle_run(
     }
 
     let interleaved = interleave_cargo_streams(&run.stdout, &run.stderr);
-    let mut v = parse_oracle_output(
-        &interleaved,
-        run.exit_code,
-        run.duration_ms,
-        metric_target,
-    );
+    let mut v = parse_oracle_output(&interleaved, run.exit_code, run.duration_ms, metric_target);
     v.raw_output = run.combined.clone();
     v.raw_stdout = run.stdout.clone();
     v.raw_stderr = run.stderr.clone();
@@ -298,19 +293,19 @@ pub fn parse_oracle_output(
         Regex::new(r"^Running\s+(unittests\s+)?(.+?)\s+\(.*?(?:deps|out)[/\\]([^/\\)]+?)(?:-[0-9a-f]{8,})?(?:\.exe)?\)").unwrap()
     });
     static TEST_LINE_RE: OnceLock<Regex> = OnceLock::new();
-    let test_re = TEST_LINE_RE
-        .get_or_init(|| Regex::new(r"^test\s+(\S+)(?:\s+-\s+should panic)?\s+\.\.\.\s+(ok|FAILED|ignored)\b").unwrap());
+    let test_re = TEST_LINE_RE.get_or_init(|| {
+        Regex::new(r"^test\s+(\S+)(?:\s+-\s+should panic)?\s+\.\.\.\s+(ok|FAILED|ignored)\b")
+            .unwrap()
+    });
     static SECTION_RE: OnceLock<Regex> = OnceLock::new();
-    let section_re = SECTION_RE.get_or_init(|| {
-        Regex::new(r"^----\s+(\S+?)(?:\s+stdout)?\s+----$").unwrap()
-    });
+    let section_re =
+        SECTION_RE.get_or_init(|| Regex::new(r"^----\s+(\S+?)(?:\s+stdout)?\s+----$").unwrap());
     static TAKT_METRIC_RE: OnceLock<Regex> = OnceLock::new();
-    let metric_re = TAKT_METRIC_RE.get_or_init(|| {
-        Regex::new(r"TAKT_METRIC\s+passed=(\d+)\s+total=(\d+)").unwrap()
-    });
+    let metric_re = TAKT_METRIC_RE
+        .get_or_init(|| Regex::new(r"TAKT_METRIC\s+passed=(\d+)\s+total=(\d+)").unwrap());
     static COMPILE_ERR_RE: OnceLock<Regex> = OnceLock::new();
-    let compile_err_re = COMPILE_ERR_RE
-        .get_or_init(|| Regex::new(r"^error(?:\[E\d+\])?:").unwrap());
+    let compile_err_re =
+        COMPILE_ERR_RE.get_or_init(|| Regex::new(r"^error(?:\[E\d+\])?:").unwrap());
 
     let mut current_bin = String::new();
     let mut in_doctests = false;
@@ -355,7 +350,11 @@ pub fn parse_oracle_output(
         let trimmed = line.trim();
 
         if trimmed.starts_with("Doc-tests ") {
-            flush_section(&mut active_section_key, &mut active_section_lines, &mut failure_sections);
+            flush_section(
+                &mut active_section_key,
+                &mut active_section_lines,
+                &mut failure_sections,
+            );
             in_backtrace = false;
             in_doctests = true;
             current_bin.clear();
@@ -363,7 +362,11 @@ pub fn parse_oracle_output(
         }
 
         if let Some(caps) = running_re.captures(trimmed) {
-            flush_section(&mut active_section_key, &mut active_section_lines, &mut failure_sections);
+            flush_section(
+                &mut active_section_key,
+                &mut active_section_lines,
+                &mut failure_sections,
+            );
             in_backtrace = false;
             in_doctests = false;
             let is_unittest = caps.get(1).is_some();
@@ -382,7 +385,11 @@ pub fn parse_oracle_output(
         }
 
         if let Some(caps) = section_re.captures(trimmed) {
-            flush_section(&mut active_section_key, &mut active_section_lines, &mut failure_sections);
+            flush_section(
+                &mut active_section_key,
+                &mut active_section_lines,
+                &mut failure_sections,
+            );
             in_backtrace = false;
             let raw_name = caps[1].to_string();
             let id = qualify_test(&current_bin, &raw_name);
@@ -394,7 +401,11 @@ pub fn parse_oracle_output(
             || trimmed.starts_with("test result:")
             || trimmed.starts_with("TAKT_METRIC ")
         {
-            flush_section(&mut active_section_key, &mut active_section_lines, &mut failure_sections);
+            flush_section(
+                &mut active_section_key,
+                &mut active_section_lines,
+                &mut failure_sections,
+            );
             in_backtrace = false;
             if trimmed.starts_with("test result:")
                 && !in_doctests
@@ -411,7 +422,11 @@ pub fn parse_oracle_output(
         }
 
         if let Some(caps) = test_re.captures(trimmed) {
-            flush_section(&mut active_section_key, &mut active_section_lines, &mut failure_sections);
+            flush_section(
+                &mut active_section_key,
+                &mut active_section_lines,
+                &mut failure_sections,
+            );
             in_backtrace = false;
             let raw_name = caps[1].to_string();
             if !in_doctests && let Some(b) = binaries.last_mut() {
@@ -450,7 +465,9 @@ pub fn parse_oracle_output(
         }
 
         if compile_err_re.is_match(trimmed) {
-            if trimmed.starts_with("error: could not compile") || trimmed.starts_with("error: aborting due to") {
+            if trimmed.starts_with("error: could not compile")
+                || trimmed.starts_with("error: aborting due to")
+            {
                 could_not_compile = true;
             } else if trimmed.contains("target") && trimmed.contains("failed:") {
                 // skip cargo summary lines like "error: 2 targets failed:" / "error: 1 target failed:"
@@ -466,7 +483,11 @@ pub fn parse_oracle_output(
             warning_count += 1;
         }
     }
-    flush_section(&mut active_section_key, &mut active_section_lines, &mut failure_sections);
+    flush_section(
+        &mut active_section_key,
+        &mut active_section_lines,
+        &mut failure_sections,
+    );
 
     let abnormal_binaries: Vec<String> = binaries
         .iter()
@@ -494,9 +515,8 @@ pub fn parse_oracle_output(
             if poly.could_not_compile {
                 could_not_compile = true;
             }
-            saw_any_test = !passed_tests.is_empty()
-                || !failed_tests.is_empty()
-                || !ignored_tests.is_empty();
+            saw_any_test =
+                !passed_tests.is_empty() || !failed_tests.is_empty() || !ignored_tests.is_empty();
         }
     }
 
@@ -740,7 +760,10 @@ pub fn format_failures_detailed(
         let start = (rotation_offset * detail_limit) % without_detail.len();
         for i in 0..count {
             let test_id = without_detail[(start + i) % without_detail.len()];
-            out.push_str(&format!("\n---- {} ----\n(failed without stdout detail)\n", test_id));
+            out.push_str(&format!(
+                "\n---- {} ----\n(failed without stdout detail)\n",
+                test_id
+            ));
             shown_tests.push((*test_id).clone());
         }
         count
@@ -753,7 +776,10 @@ pub fn format_failures_detailed(
         ));
         if !without_detail.is_empty() {
             let sample: Vec<&str> = without_detail.iter().take(12).map(|s| s.as_str()).collect();
-            out.push_str(&format!("Other failing tests include: {}\n", sample.join(", ")));
+            out.push_str(&format!(
+                "Other failing tests include: {}\n",
+                sample.join(", ")
+            ));
         }
     }
 
@@ -801,12 +827,8 @@ pub fn format_guard_regressions_detailed(
         let mut out = String::from(
             "Guard regression — the guard suite compiled before your edit, and failed to build now:\n",
         );
-        let inner = format_failures_detailed(
-            guard_verdict,
-            rotation_offset,
-            detail_limit,
-            line_budget,
-        );
+        let inner =
+            format_failures_detailed(guard_verdict, rotation_offset, detail_limit, line_budget);
         out.push_str(&inner.text);
         return FormattedFailures {
             text: out,
@@ -860,8 +882,7 @@ pub fn format_guard_regressions_detailed(
             let short = test_id.split_once("::").map(|(_, r)| r).unwrap_or(test_id);
             let suffix = format!("::{}", short);
             if let Some((_, detail)) = guard_verdict.failure_sections.iter().find(|(k, _)| {
-                !guard_baseline_failed.contains(*k)
-                    && (k.as_str() == short || k.ends_with(&suffix))
+                !guard_baseline_failed.contains(*k) && (k.as_str() == short || k.ends_with(&suffix))
             }) {
                 with_detail.push((test_id, detail.clone()));
             } else {
@@ -990,7 +1011,8 @@ test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out
 
     #[test]
     fn parses_takt_metric_and_build_failure() {
-        let sample = "test a ... ok\ntest b ... FAILED\nTAKT_METRIC passed=1 total=2 split=visible\n";
+        let sample =
+            "test a ... ok\ntest b ... FAILED\nTAKT_METRIC passed=1 total=2 split=visible\n";
         let v = parse_oracle_output(sample, Some(101), 100, None);
         assert_eq!(v.passed_count(), 1);
         assert_eq!(v.failed_count(), 1);
@@ -1036,7 +1058,8 @@ test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out
         let mut base_failed = std::collections::HashSet::new();
         base_failed.insert("legacy::legacy_is_known_red".to_string());
 
-        let text = format_guard_regressions_for_capsule(&gv, true, &base_passed, &base_failed, 0, 8);
+        let text =
+            format_guard_regressions_for_capsule(&gv, true, &base_passed, &base_failed, 0, 8);
         assert!(text.contains("passed before your edit"), "{text}");
         assert!(text.contains("shipping for 11 kg was 7008"), "{text}");
         assert!(!text.contains("legacy value was 1337"), "{text}");
@@ -1060,9 +1083,22 @@ test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out
         assert!(!v.built);
         let fmt = format_failures_for_capsule(&v, 0, 8);
         assert!(fmt.starts_with("BUILD FAILED"), "{fmt}");
-        assert!(fmt.contains("E0308") && fmt.contains("src/lib.rs:4:5"), "{fmt}");
-        assert!(fmt.contains("E0425") && fmt.contains("src/lib.rs:9:5"), "{fmt}");
-        assert!(!fmt.contains("unused variable"), "warnings must be dropped when errors exist:\n{fmt}");
-        assert!(fmt.lines().count() <= 41, "expected header + <=40 lines, got {}:\n{fmt}", fmt.lines().count());
+        assert!(
+            fmt.contains("E0308") && fmt.contains("src/lib.rs:4:5"),
+            "{fmt}"
+        );
+        assert!(
+            fmt.contains("E0425") && fmt.contains("src/lib.rs:9:5"),
+            "{fmt}"
+        );
+        assert!(
+            !fmt.contains("unused variable"),
+            "warnings must be dropped when errors exist:\n{fmt}"
+        );
+        assert!(
+            fmt.lines().count() <= 41,
+            "expected header + <=40 lines, got {}:\n{fmt}",
+            fmt.lines().count()
+        );
     }
 }

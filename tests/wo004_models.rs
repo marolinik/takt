@@ -67,7 +67,8 @@ fn spawn_mock(model_name: &str, builder_reply: &str) -> MockServer {
                         break;
                     }
                 }
-                let head = String::from_utf8_lossy(&buf[..body_start.unwrap_or(buf.len())]).to_string();
+                let head =
+                    String::from_utf8_lossy(&buf[..body_start.unwrap_or(buf.len())]).to_string();
                 let first_line = head.lines().next().unwrap_or("").to_string();
                 let auth = head.lines().find_map(|l| {
                     let (k, v) = l.split_once(':')?;
@@ -223,15 +224,28 @@ fn m1_each_role_routes_to_its_own_gear() {
         .collect();
 
     for r in ["questions", "criteria", "uat", "check", "plan"] {
-        assert!(a_roles.iter().any(|x| x == r), "analyst endpoint missing role {r}: {a_roles:?}");
-        assert!(!b_roles.iter().any(|x| x == r), "builder endpoint unexpectedly received analyst role {r}: {b_roles:?}");
+        assert!(
+            a_roles.iter().any(|x| x == r),
+            "analyst endpoint missing role {r}: {a_roles:?}"
+        );
+        assert!(
+            !b_roles.iter().any(|x| x == r),
+            "builder endpoint unexpectedly received analyst role {r}: {b_roles:?}"
+        );
     }
-    assert!(b_roles.iter().any(|x| x == "builder"), "builder endpoint missing builder calls: {b_roles:?}");
-    assert!(!a_roles.iter().any(|x| x == "builder"), "analyst endpoint unexpectedly received builder call: {a_roles:?}");
+    assert!(
+        b_roles.iter().any(|x| x == "builder"),
+        "builder endpoint missing builder calls: {b_roles:?}"
+    );
+    assert!(
+        !a_roles.iter().any(|x| x == "builder"),
+        "analyst endpoint unexpectedly received builder call: {a_roles:?}"
+    );
 
     let id = std::fs::read_to_string(root.join(".takt/build/latest")).unwrap();
     let rec: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(root.join(".takt/build").join(id.trim()).join("build.json")).unwrap(),
+        &std::fs::read_to_string(root.join(".takt/build").join(id.trim()).join("build.json"))
+            .unwrap(),
     )
     .unwrap();
     assert_eq!(rec["models"]["analyst"]["gear"], "gear2_fast");
@@ -257,8 +271,14 @@ fn m2_settings_precedence_folder_else_home_else_defaults_and_env_overrides() {
         .unwrap();
     assert_eq!(def_out.status.code(), Some(0));
     let def_txt = String::from_utf8_lossy(&def_out.stdout);
-    assert!(def_txt.contains("qwen2.5-coder:32b"), "expected default model, got:\n{def_txt}");
-    assert!(def_txt.contains("http://127.0.0.1:11434/v1"), "expected default endpoint, got:\n{def_txt}");
+    assert!(
+        def_txt.contains("Kvark-Sparkle-2.2-35B-A3B-UD-Q4_K_XL"),
+        "expected default model, got:\n{def_txt}"
+    );
+    assert!(
+        def_txt.contains("http://127.0.0.1:8080/v1"),
+        "expected default endpoint, got:\n{def_txt}"
+    );
 
     // 2. Home file exists, no folder file -> home file applies
     std::fs::write(
@@ -277,8 +297,14 @@ fn m2_settings_precedence_folder_else_home_else_defaults_and_env_overrides() {
         .unwrap();
     assert_eq!(home_out.status.code(), Some(0));
     let home_txt = String::from_utf8_lossy(&home_out.stdout);
-    assert!(home_txt.contains("home-model"), "expected home model, got:\n{home_txt}");
-    assert!(home_txt.contains("home-g2"), "expected home gear2, got:\n{home_txt}");
+    assert!(
+        home_txt.contains("home-model"),
+        "expected home model, got:\n{home_txt}"
+    );
+    assert!(
+        home_txt.contains("home-g2"),
+        "expected home gear2, got:\n{home_txt}"
+    );
 
     // 3. Folder file exists -> folder file ALONE applies (home gear2 does NOT leak in)
     std::fs::create_dir_all(work.join(".takt")).unwrap();
@@ -296,8 +322,14 @@ fn m2_settings_precedence_folder_else_home_else_defaults_and_env_overrides() {
         .unwrap();
     assert_eq!(folder_out.status.code(), Some(0));
     let folder_txt = String::from_utf8_lossy(&folder_out.stdout);
-    assert!(folder_txt.contains("folder-model"), "expected folder model, got:\n{folder_txt}");
-    assert!(!folder_txt.contains("home-g2"), "folder file must be used alone, got:\n{folder_txt}");
+    assert!(
+        folder_txt.contains("folder-model"),
+        "expected folder model, got:\n{folder_txt}"
+    );
+    assert!(
+        !folder_txt.contains("home-g2"),
+        "folder file must be used alone, got:\n{folder_txt}"
+    );
 
     // 4. TAKT_ENDPOINT and TAKT_MODEL override on top of folder file
     let env_out = takt_cmd()
@@ -310,8 +342,14 @@ fn m2_settings_precedence_folder_else_home_else_defaults_and_env_overrides() {
         .unwrap();
     assert_eq!(env_out.status.code(), Some(0));
     let env_txt = String::from_utf8_lossy(&env_out.stdout);
-    assert!(env_txt.contains("env-override-model"), "expected env model override, got:\n{env_txt}");
-    assert!(env_txt.contains("http://127.0.0.1:20000/v1"), "expected env endpoint override, got:\n{env_txt}");
+    assert!(
+        env_txt.contains("env-override-model"),
+        "expected env model override, got:\n{env_txt}"
+    );
+    assert!(
+        env_txt.contains("http://127.0.0.1:20000/v1"),
+        "expected env endpoint override, got:\n{env_txt}"
+    );
 }
 
 #[test]
@@ -373,10 +411,23 @@ fn m3_sovereign_private_passes_and_public_refused_for_either_role() {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
-        assert_eq!(out.status.code(), Some(3), "role={role} must exit 3:\n{combined}");
-        assert!(combined.to_lowercase().contains("sovereign"), "role={role} must mention sovereign:\n{combined}");
-        assert!(local.reqs.lock().unwrap().is_empty(), "role={role} must send nothing before refusal");
-        assert!(!root.join("Cargo.toml").exists(), "role={role} must write nothing before refusal");
+        assert_eq!(
+            out.status.code(),
+            Some(3),
+            "role={role} must exit 3:\n{combined}"
+        );
+        assert!(
+            combined.to_lowercase().contains("sovereign"),
+            "role={role} must mention sovereign:\n{combined}"
+        );
+        assert!(
+            local.reqs.lock().unwrap().is_empty(),
+            "role={role} must send nothing before refusal"
+        );
+        assert!(
+            !root.join("Cargo.toml").exists(),
+            "role={role} must write nothing before refusal"
+        );
     }
 }
 
@@ -439,7 +490,11 @@ async fn m4_standin_keystore_authenticates_and_never_leaks_to_files_or_output() 
     cfg.git.auto_mine_scars = false;
 
     // Persist config into home dir (as admin page does) and verify secret is never written.
-    std::fs::write(home.join("takt.toml"), toml::to_string_pretty(&cfg).unwrap()).unwrap();
+    std::fs::write(
+        home.join("takt.toml"),
+        toml::to_string_pretty(&cfg).unwrap(),
+    )
+    .unwrap();
 
     // 1. model list shows `set (store)` and never prints the secret
     let list_out = format_model_list(&cfg, store.as_ref());
@@ -482,8 +537,16 @@ async fn m4_standin_keystore_authenticates_and_never_leaks_to_files_or_output() 
     );
 
     // 4. Secret must appear in NO file under project folder OR takt home
-    assert_eq!(dir_contains_secret(&root, "SENTINEL"), None, "secret leaked into project folder!");
-    assert_eq!(dir_contains_secret(&home, "SENTINEL"), None, "secret leaked into takt home!");
+    assert_eq!(
+        dir_contains_secret(&root, "SENTINEL"),
+        None,
+        "secret leaked into project folder!"
+    );
+    assert_eq!(
+        dir_contains_secret(&home, "SENTINEL"),
+        None,
+        "secret leaked into takt home!"
+    );
 }
 
 #[test]
@@ -510,7 +573,11 @@ fn m5_cli_model_test_reports_model_and_latency() {
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
     assert!(stdout.contains("cli-test-model"), "stdout:\n{stdout}");
     assert!(stdout.contains("ms"), "stdout:\n{stdout}");
 }

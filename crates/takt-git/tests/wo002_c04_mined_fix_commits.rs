@@ -13,11 +13,22 @@ use takt_scars::ScarStore;
 fn git(dir: &Path, args: &[&str]) {
     let out = std::process::Command::new("git")
         .current_dir(dir)
-        .args(["-c", "user.name=TAKT", "-c", "user.email=takt@example.com", "-c", "commit.gpgsign=false"])
+        .args([
+            "-c",
+            "user.name=TAKT",
+            "-c",
+            "user.email=takt@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
         .args(args)
         .output()
         .expect("git is installed");
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 /// A repository with one commit per `(file, subject)`, oldest first.
@@ -25,7 +36,11 @@ fn history(commits: &[(&str, &str)]) -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
     git(tmp.path(), &["init", "-q", "-b", "main"]);
     for (i, (file, subject)) in commits.iter().enumerate() {
-        std::fs::write(tmp.path().join(file), format!("pub const REVISION: usize = {i};\n")).unwrap();
+        std::fs::write(
+            tmp.path().join(file),
+            format!("pub const REVISION: usize = {i};\n"),
+        )
+        .unwrap();
         git(tmp.path(), &["add", file]);
         git(tmp.path(), &["commit", "-q", "-m", subject]);
     }
@@ -36,8 +51,15 @@ fn history(commits: &[(&str, &str)]) -> tempfile::TempDir {
 async fn mine(repo: &Path) -> (usize, Vec<String>) {
     let store_dir = tempfile::tempdir().unwrap();
     let scars = ScarStore::open(store_dir.path()).unwrap();
-    let count = GitConnector::mine_historical_scars(repo, &scars, 50).await.unwrap();
-    let lessons = scars.list_all_active(100).unwrap().into_iter().map(|s| s.lesson).collect();
+    let count = GitConnector::mine_historical_scars(repo, &scars, 50)
+        .await
+        .unwrap();
+    let lessons = scars
+        .list_all_active(100)
+        .unwrap()
+        .into_iter()
+        .map(|s| s.lesson)
+        .collect();
     (count, lessons)
 }
 
@@ -76,7 +98,10 @@ async fn every_spelling_of_a_repair_is_mined() {
     let (count, lessons) = mine(repo.path()).await;
     assert_eq!(count, subjects.len(), "mined: {lessons:?}");
     for (_, subject) in subjects {
-        assert!(lessons.iter().any(|l| l.contains(subject)), "no scar for {subject:?} in {lessons:?}");
+        assert!(
+            lessons.iter().any(|l| l.contains(subject)),
+            "no scar for {subject:?} in {lessons:?}"
+        );
     }
 }
 
@@ -91,6 +116,16 @@ async fn a_mixed_history_yields_only_the_repairs() {
     ]);
     let (count, lessons) = mine(repo.path()).await;
     assert_eq!(count, 2, "mined: {lessons:?}");
-    assert!(lessons.iter().any(|l| l.contains("fix(parser): accept empty arrays")), "{lessons:?}");
-    assert!(lessons.iter().any(|l| l.contains("Revert the prefix change")), "{lessons:?}");
+    assert!(
+        lessons
+            .iter()
+            .any(|l| l.contains("fix(parser): accept empty arrays")),
+        "{lessons:?}"
+    );
+    assert!(
+        lessons
+            .iter()
+            .any(|l| l.contains("Revert the prefix change")),
+        "{lessons:?}"
+    );
 }

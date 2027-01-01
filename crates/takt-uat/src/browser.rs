@@ -200,9 +200,7 @@ impl BrowserAudit {
     }
 
     pub fn has_errors(&self) -> bool {
-        !self.page_errors.is_empty()
-            || !self.console_errors.is_empty()
-            || !self.http_5xx.is_empty()
+        !self.page_errors.is_empty() || !self.console_errors.is_empty() || !self.http_5xx.is_empty()
     }
 
     pub fn summary(&self) -> String {
@@ -583,7 +581,12 @@ impl CdpSession {
         }
     }
 
-    pub fn call(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
+    pub fn call(
+        &mut self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, String> {
         let id = self.next_id;
         self.next_id += 1;
         let payload = json!({ "id": id, "method": method, "params": params }).to_string();

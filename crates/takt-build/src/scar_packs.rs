@@ -13,7 +13,9 @@
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use takt_memory::{EgressCeiling, FrameKind, FrameType, MemoryScope, NewFrame, Provenance, SovereignMemoryHub};
+use takt_memory::{
+    EgressCeiling, FrameKind, FrameType, MemoryScope, NewFrame, Provenance, SovereignMemoryHub,
+};
 use takt_sec::SecretAirlock;
 
 pub const SCAR_PACK_FORMAT: &str = "takt-scar-pack/1";
@@ -227,7 +229,9 @@ pub fn install_scar_pack(
         .find(|p| p.id.eq_ignore_ascii_case(pack_id))
         .ok_or_else(|| anyhow!("unknown built-in scar pack `{pack_id}`"))?;
     if !verify_scar_pack(&pack) {
-        return Err(anyhow!("scar pack `{pack_id}` failed BLAKE3 integrity check"));
+        return Err(anyhow!(
+            "scar pack `{pack_id}` failed BLAKE3 integrity check"
+        ));
     }
 
     let packs_dir = project_dir.join(".takt").join("packs");

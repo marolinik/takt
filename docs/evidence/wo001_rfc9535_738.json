@@ -1,0 +1,31 @@
+{
+  "benchmark": "PROOF-001 / Rung R2 — RFC 9535 JSONPath Compliance Test Suite",
+  "takt_version": "1.0.0-rc.1",
+  "run_id": "run-1796776262226",
+  "model": "kvark-sparkle-2.0",
+  "oracle": "cargo test -p takt-proof-jsonpath --test conformance",
+  "ratchet": "net",
+  "outcome": "green",
+  "ticks": 40,
+  "elapsed_ms": 864576,
+  "frozen_digest": "857ade85b4605590ab20b7581cf504471f75bfc3e3f9978ceb238de9936fec79",
+  "files_changed": ["jsonpath/src/lib.rs"],
+  "prompt_tokens_total": 2170259,
+  "cached_tokens_total": 1541926,
+  "completion_tokens_total": 149932,
+  "refusals_by_reason": {
+    "search-miss": 7,
+    "syntax": 1
+  },
+  "takt_loop_score": {
+    "visible": { "passed": 591, "total": 591, "compiled": true, "percent": 100.0 },
+    "holdout": { "passed": 147, "total": 147, "compiled": true, "percent": 100.0 },
+    "all": { "passed": 738, "total": 738, "compiled": true, "percent": 100.0 },
+    "generalization_gap_pp": 0.0
+  },
+  "single_shot_baselines": [
+    { "run": 1, "compiled": false, "passed": 0, "total": 738, "wall_s": 51.29 },
+    { "run": 2, "compiled": false, "passed": 0, "total": 738, "wall_s": 56.28 },
+    { "run": 3, "compiled": false, "passed": 0, "total": 738, "wall_s": 42.76 }
+  ]
+}

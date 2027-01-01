@@ -355,6 +355,27 @@ impl MemoryStore {
             .map_err(|_| anyhow::anyhow!("takt-memory actor disconnected"))?
     }
 
+    /// Lists every frame matching the filter without any silent 500-row truncation.
+    /// Pass `limit == Some(n)` (with `n > 0`) to cap explicitly, or `None` for all matching frames.
+    pub fn list_all_frames(
+        &self,
+        scope_filter: Option<&MemoryScope>,
+        include_inactive: bool,
+        limit: Option<usize>,
+    ) -> Result<Vec<MemoryFrame>> {
+        let (reply, rx) = mpsc::sync_channel(1);
+        self.tx
+            .send(MemReq::ListFrames {
+                scope_filter: scope_filter.map(MemoryScope::to_key),
+                include_inactive,
+                limit: limit.unwrap_or(0),
+                reply,
+            })
+            .map_err(|_| anyhow::anyhow!("takt-memory actor closed"))?;
+        rx.recv()
+            .map_err(|_| anyhow::anyhow!("takt-memory actor disconnected"))?
+    }
+
     pub fn stats(&self) -> Result<MemoryStats> {
         let (reply, rx) = mpsc::sync_channel(1);
         self.tx
@@ -580,7 +601,12 @@ fn run_actor(mut conn: Connection, rx: mpsc::Receiver<MemReq>) {
                 provenance,
                 reply,
             } => {
-                let _ = reply.send(correct_one(&mut conn, &target_id, &corrected_content, provenance));
+                let _ = reply.send(correct_one(
+                    &mut conn,
+                    &target_id,
+                    &corrected_content,
+                    provenance,
+                ));
             }
             MemReq::SetStatus {
                 frame_id,
@@ -661,12 +687,7 @@ fn run_actor(mut conn: Connection, rx: mpsc::Receiver<MemReq>) {
                 reply,
             } => {
                 let _ = reply.send(retire_relation_tx(
-                    &mut conn,
-                    &scope_key,
-                    &subject,
-                    &predicate,
-                    &object,
-                    retired_at,
+                    &mut conn, &scope_key, &subject, &predicate, &object, retired_at,
                 ));
             }
             MemReq::RelationAsOf {
@@ -955,10 +976,7 @@ fn compact_gop_tx(
         .find(|f| !f.subject.is_empty())
         .map(|f| f.subject.clone())
         .unwrap_or_default();
-    let max_imp = active
-        .iter()
-        .map(|f| f.importance)
-        .fold(0.7f64, f64::max);
+    let max_imp = active.iter().map(|f| f.importance).fold(0.7f64, f64::max);
 
     let tx = conn.transaction()?;
     let now = Utc::now().timestamp();
@@ -1144,7 +1162,10 @@ fn query_relations_as_of(
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for rec in stmt
-        .query_map(params![scope_key, subject.trim(), predicate.trim(), as_of_ts], row_to_relation)?
+        .query_map(
+            params![scope_key, subject.trim(), predicate.trim(), as_of_ts],
+            row_to_relation,
+        )?
         .flatten()
     {
         if seen.insert((rec.object.clone(), rec.valid_from, rec.valid_to)) {
@@ -1176,7 +1197,10 @@ fn build_scope_sql_and_params(
             params_out.push(SqlValue::Text(sk));
             placeholders.push(format!("?{}", params_out.len()));
         }
-        branches.push(format!("{alias}.scope_key IN ({})", placeholders.join(", ")));
+        branches.push(format!(
+            "{alias}.scope_key IN ({})",
+            placeholders.join(", ")
+        ));
     }
 
     // Opt-in cross-workspace Trust Group branch:
@@ -1231,7 +1255,10 @@ fn search_hybrid(conn: &Connection, query: &MemoryQuery) -> Result<SearchRespons
              LIMIT ?{lim_idx}"
         );
         if let Ok(mut stmt) = conn.prepare(&sql)
-            && let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(sql_params), row_to_frame_with_emb)
+            && let Ok(rows) = stmt.query_map(
+                rusqlite::params_from_iter(sql_params),
+                row_to_frame_with_emb,
+            )
         {
             for (rank, item) in rows.flatten().enumerate() {
                 fts_ranks.insert(item.0.id.clone(), rank + 1);
@@ -1257,7 +1284,10 @@ fn search_hybrid(conn: &Connection, query: &MemoryQuery) -> Result<SearchRespons
              LIMIT ?{lim_idx}"
         );
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(sql_params), row_to_frame_with_emb)?;
+        let rows = stmt.query_map(
+            rusqlite::params_from_iter(sql_params),
+            row_to_frame_with_emb,
+        )?;
         for item in rows.flatten() {
             candidate_frames.entry(item.0.id.clone()).or_insert(item);
         }
@@ -1333,7 +1363,11 @@ fn search_hybrid(conn: &Connection, query: &MemoryQuery) -> Result<SearchRespons
             fusion_score,
             final_score,
             fts_rank: f_rank,
-            vec_rank: if v_rank < usize::MAX { Some(v_rank) } else { None },
+            vec_rank: if v_rank < usize::MAX {
+                Some(v_rank)
+            } else {
+                None
+            },
             cosine_sim: cos,
         });
     }
@@ -1398,8 +1432,13 @@ fn list_frames_db(
     } else {
         format!("WHERE {}", clauses.join(" AND "))
     };
-    sql_params.push(SqlValue::Integer(limit as i64));
-    let lim_idx = sql_params.len();
+    let limit_clause = if limit > 0 {
+        sql_params.push(SqlValue::Integer(limit as i64));
+        let lim_idx = sql_params.len();
+        format!("LIMIT ?{lim_idx}")
+    } else {
+        String::new()
+    };
     let sql = format!(
         "SELECT id, scope_key, trust_group, gop_key, frame_type, kind, status, subject, content,
                 content_hash, base_frame_id, provenance, egress_ceiling, importance, hits,
@@ -1407,7 +1446,7 @@ fn list_frames_db(
          FROM frames
          {where_sql}
          ORDER BY updated_at DESC, importance DESC
-         LIMIT ?{lim_idx}"
+         {limit_clause}"
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt
@@ -1433,10 +1472,14 @@ fn read_stats(conn: &Connection) -> Result<MemoryStats> {
         )
         .unwrap_or(0) as usize;
     let relation_history_count = conn
-        .query_row("SELECT COUNT(*) FROM relation_history", [], |r| r.get::<_, i64>(0))
+        .query_row("SELECT COUNT(*) FROM relation_history", [], |r| {
+            r.get::<_, i64>(0)
+        })
         .unwrap_or(0) as usize;
     let lineage_edges = conn
-        .query_row("SELECT COUNT(*) FROM frame_lineage", [], |r| r.get::<_, i64>(0))
+        .query_row("SELECT COUNT(*) FROM frame_lineage", [], |r| {
+            r.get::<_, i64>(0)
+        })
         .unwrap_or(0) as usize;
     let schema_version: u32 = conn
         .query_row("PRAGMA user_version;", [], |r| r.get(0))

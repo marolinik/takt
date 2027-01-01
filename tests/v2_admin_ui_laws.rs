@@ -1,11 +1,11 @@
 //! TAKT v2 Studio Admin UI & Workspace API laws:
 //! - U1: Spawns live `takt admin --port 0 --no-open`, verifies `/api/workspace`, `/api/fs/browse`,
-//!       `/api/fs/tree`, `/api/fs/file`, `/api/git/{status,init,diff,commit}`, `/api/projects`,
-//!       and live job streaming via `/api/workspace/test` + `/api/jobs/:id`.
+//!   `/api/fs/tree`, `/api/fs/file`, `/api/git/{status,init,diff,commit}`, `/api/projects`,
+//!   and live job streaming via `/api/workspace/test` + `/api/jobs/:id`.
 //! - U2: Opens the live 3-pane TAKT Studio in real Headless Chrome (`CdpSession`), verifies
-//!       zero `console.error`, zero uncaught `pageerror`, zero HTTP 5xx, opens the Disk Folder
-//!       Picker modal, inspects a real file in the Code Viewer, opens Git & Diff, and checks
-//!       the Live Activity Stream!
+//!   zero `console.error`, zero uncaught `pageerror`, zero HTTP 5xx, opens the Disk Folder
+//!   Picker modal, inspects a real file in the Code Viewer, opens Git & Diff, and checks
+//!   the Live Activity Stream!
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -73,9 +73,8 @@ fn http_req(
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
     let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
     let payload = body.unwrap_or("");
-    let mut req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n"
-    );
+    let mut req =
+        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
     if let Some(t) = token {
         req.push_str(&format!("X-Takt-Token: {t}\r\n"));
     }
@@ -115,7 +114,10 @@ fn u1_and_u2_studio_fs_git_live_jobs_and_headless_chrome_workbench() {
     let adm = spawn_admin(&ws, &home);
 
     // 1. Auth & zero external URLs across modular Studio HTML + CSS + JS assets
-    assert_eq!(http_req(adm.port, "GET", "/api/projects", None, None).0, 401);
+    assert_eq!(
+        http_req(adm.port, "GET", "/api/projects", None, None).0,
+        401
+    );
     let (st, html) = http_req(adm.port, "GET", "/", Some(&adm.token), None);
     assert_eq!(st, 200);
     assert!(html.contains("TAKT Studio v3.0"));
@@ -139,7 +141,8 @@ fn u1_and_u2_studio_fs_git_live_jobs_and_headless_chrome_workbench() {
     let (st_doc, doc_body) = http_req(adm.port, "GET", "/api/doctor", Some(&adm.token), None);
     assert_eq!(st_doc, 200, "{doc_body}");
     assert!(doc_body.contains("cpu_cores"));
-    let (st_kits, kits_body) = http_req(adm.port, "GET", "/api/design-kits", Some(&adm.token), None);
+    let (st_kits, kits_body) =
+        http_req(adm.port, "GET", "/api/design-kits", Some(&adm.token), None);
     assert_eq!(st_kits, 200, "{kits_body}");
     assert!(kits_body.contains("broadcast-bold"));
 
@@ -151,7 +154,13 @@ fn u1_and_u2_studio_fs_git_live_jobs_and_headless_chrome_workbench() {
         "egress_ceiling": "local_only"
     })
     .to_string();
-    let (st_m1, m1_body) = http_req(adm.port, "POST", "/api/memory/frames", Some(&adm.token), Some(&mem_add));
+    let (st_m1, m1_body) = http_req(
+        adm.port,
+        "POST",
+        "/api/memory/frames",
+        Some(&adm.token),
+        Some(&mem_add),
+    );
     assert_eq!(st_m1, 201, "{m1_body}");
     let m1_id = serde_json::from_str::<serde_json::Value>(&m1_body).unwrap()["frame"]["id"]
         .as_str()
@@ -166,24 +175,78 @@ fn u1_and_u2_studio_fs_git_live_jobs_and_headless_chrome_workbench() {
         None,
     );
     assert_eq!(st_m2, 200, "{m2_body}");
-    assert!(m2_body.contains("busy_timeout 5000"), "hybrid .mind search failed: {m2_body}");
+    assert!(
+        m2_body.contains("busy_timeout 5000"),
+        "hybrid .mind search failed: {m2_body}"
+    );
 
     let lock_body = serde_json::json!({ "frame_id": m1_id }).to_string();
     assert_eq!(
-        http_req(adm.port, "POST", "/api/memory/lock-private", Some(&adm.token), Some(&lock_body)).0,
+        http_req(
+            adm.port,
+            "POST",
+            "/api/memory/lock-private",
+            Some(&adm.token),
+            Some(&lock_body)
+        )
+        .0,
         200
     );
 
-    let (st_adv, adv_body) = http_req(adm.port, "GET", "/api/cocoon/advisor", Some(&adm.token), None);
+    let (st_adv, adv_body) = http_req(
+        adm.port,
+        "GET",
+        "/api/cocoon/advisor",
+        Some(&adm.token),
+        None,
+    );
     assert_eq!(st_adv, 200, "{adv_body}");
     assert!(adv_body.contains("kvark-sparkle-2.1"));
     assert!(adv_body.contains("laya-system1-int8"));
 
-    let (st_seal, seal_body) = http_req(adm.port, "POST", "/api/proof/seal", Some(&adm.token), Some("{}"));
+    // WO-010 (3.4): unexecuted workspace with 0 checks MUST be refused by POST /api/proof/seal!
+    let (st_seal_empty, seal_empty_body) = http_req(
+        adm.port,
+        "POST",
+        "/api/proof/seal",
+        Some(&adm.token),
+        Some("{}"),
+    );
+    assert_eq!(
+        st_seal_empty, 400,
+        "expected 0-check seal refusal, got: {seal_empty_body}"
+    );
+    assert!(seal_empty_body.contains("0 checks"));
+
+    // Once real executed verification checks exist (clean roast run), seal + verify succeeds.
+    {
+        let db = takt_build::StudioDb::open(&ws).unwrap();
+        db.save_roast_run(takt_build::RoastRunRecord {
+            id: "roast-admin-law".into(),
+            project_id: "admin-law".into(),
+            status: "clean".into(),
+            escapes_found: 0,
+            attacks_ran: 12,
+            report_json: serde_json::json!({ "browser_verdict": "NOT_APPLICABLE" }),
+            proof_hash: None,
+            created_at: "2026-12-31T00:00:00Z".into(),
+        })
+        .unwrap();
+    }
+    let (st_seal, seal_body) = http_req(
+        adm.port,
+        "POST",
+        "/api/proof/seal",
+        Some(&adm.token),
+        Some("{}"),
+    );
     assert_eq!(st_seal, 200, "{seal_body}");
     let (st_ver, ver_body) = http_req(adm.port, "GET", "/api/proof/verify", Some(&adm.token), None);
     assert_eq!(st_ver, 200, "{ver_body}");
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&ver_body).unwrap()["valid"], true);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&ver_body).unwrap()["valid"],
+        true
+    );
 
     let (st_gr, gr_body) = http_req(adm.port, "GET", "/api/graph/stats", Some(&adm.token), None);
     assert_eq!(st_gr, 200, "{gr_body}");
@@ -210,30 +273,70 @@ fn u1_and_u2_studio_fs_git_live_jobs_and_headless_chrome_workbench() {
     assert!(file_body.contains("hello from takt studio"));
     // Traversal blocked
     assert_eq!(
-        http_req(adm.port, "GET", "/api/fs/file?path=../secret", Some(&adm.token), None).0,
+        http_req(
+            adm.port,
+            "GET",
+            "/api/fs/file?path=../secret",
+            Some(&adm.token),
+            None
+        )
+        .0,
         400
     );
 
     // 2b. Direct Code Editor save (PUT /api/fs/file) + protected `.takt/` write blocked
     let save_ok = serde_json::json!({"path": "hello.py", "content": "print('hello from takt studio')\n# edited\n"}).to_string();
-    let (st, _) = http_req(adm.port, "PUT", "/api/fs/file", Some(&adm.token), Some(&save_ok));
+    let (st, _) = http_req(
+        adm.port,
+        "PUT",
+        "/api/fs/file",
+        Some(&adm.token),
+        Some(&save_ok),
+    );
     assert_eq!(st, 200);
-    let save_blocked = serde_json::json!({"path": ".takt/project/guards/M1.uat.json", "content": "{}"}).to_string();
+    let save_blocked =
+        serde_json::json!({"path": ".takt/project/guards/M1.uat.json", "content": "{}"})
+            .to_string();
     assert_eq!(
-        http_req(adm.port, "PUT", "/api/fs/file", Some(&adm.token), Some(&save_blocked)).0,
+        http_req(
+            adm.port,
+            "PUT",
+            "/api/fs/file",
+            Some(&adm.token),
+            Some(&save_blocked)
+        )
+        .0,
         400
     );
 
     // 3. Real Git init + status + diff
-    let (st, _) = http_req(adm.port, "POST", "/api/git/init", Some(&adm.token), Some("{}"));
+    let (st, _) = http_req(
+        adm.port,
+        "POST",
+        "/api/git/init",
+        Some(&adm.token),
+        Some("{}"),
+    );
     assert_eq!(st, 200);
     let (st, gs_body) = http_req(adm.port, "GET", "/api/git/status", Some(&adm.token), None);
     assert_eq!(st, 200, "{gs_body}");
     let gs: serde_json::Value = serde_json::from_str(&gs_body).unwrap();
     assert_eq!(gs["is_repo"], true);
-    assert!(gs["dirty_files"].as_array().unwrap().iter().any(|d| d["path"] == "hello.py"));
+    assert!(
+        gs["dirty_files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["path"] == "hello.py")
+    );
 
-    let (st, gd_body) = http_req(adm.port, "GET", "/api/git/diff?file=hello.py", Some(&adm.token), None);
+    let (st, gd_body) = http_req(
+        adm.port,
+        "GET",
+        "/api/git/diff?file=hello.py",
+        Some(&adm.token),
+        None,
+    );
     assert_eq!(st, 200, "{gd_body}");
     assert!(gd_body.contains("+print('hello from takt studio')"));
 
@@ -242,7 +345,14 @@ fn u1_and_u2_studio_fs_git_live_jobs_and_headless_chrome_workbench() {
     assert_eq!(st_gb, 200, "{gb_body}");
     let push_unconfirmed = serde_json::json!({"remote": "origin", "confirmed": false}).to_string();
     assert_eq!(
-        http_req(adm.port, "POST", "/api/git/push", Some(&adm.token), Some(&push_unconfirmed)).0,
+        http_req(
+            adm.port,
+            "POST",
+            "/api/git/push",
+            Some(&adm.token),
+            Some(&push_unconfirmed)
+        )
+        .0,
         400,
         "git push without confirmed:true must be refused"
     );
@@ -254,11 +364,23 @@ fn u1_and_u2_studio_fs_git_live_jobs_and_headless_chrome_workbench() {
         "goal": "Team issue tracker with SQLite persistence and Kanban board"
     })
     .to_string();
-    let (st, body) = http_req(adm.port, "POST", "/api/projects", Some(&adm.token), Some(&create_body));
+    let (st, body) = http_req(
+        adm.port,
+        "POST",
+        "/api/projects",
+        Some(&adm.token),
+        Some(&create_body),
+    );
     assert_eq!(st, 201, "{body}");
 
     let test_body = serde_json::json!({"cmd": "echo TAKT_LIVE_STREAM_OK"}).to_string();
-    let (st, j_body) = http_req(adm.port, "POST", "/api/workspace/test", Some(&adm.token), Some(&test_body));
+    let (st, j_body) = http_req(
+        adm.port,
+        "POST",
+        "/api/workspace/test",
+        Some(&adm.token),
+        Some(&test_body),
+    );
     assert_eq!(st, 202, "{j_body}");
     let jid = serde_json::from_str::<serde_json::Value>(&j_body).unwrap()["job_id"]
         .as_str()
@@ -267,7 +389,13 @@ fn u1_and_u2_studio_fs_git_live_jobs_and_headless_chrome_workbench() {
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut job_done = false;
     while Instant::now() < deadline {
-        let (st, jb) = http_req(adm.port, "GET", &format!("/api/jobs/{jid}"), Some(&adm.token), None);
+        let (st, jb) = http_req(
+            adm.port,
+            "GET",
+            &format!("/api/jobs/{jid}"),
+            Some(&adm.token),
+            None,
+        );
         assert_eq!(st, 200);
         let jv: serde_json::Value = serde_json::from_str(&jb).unwrap();
         if jv["status"] == "succeeded" {
@@ -322,9 +450,13 @@ fn u1_and_u2_studio_fs_git_live_jobs_and_headless_chrome_workbench() {
         // Open Sovereign Memory Drawer (.mind) and verify frame renders
         sess.click("#btn-memory-drawer", Duration::from_secs(5))
             .unwrap();
-        sess.wait_for_selector("#memory-drawer:not([hidden]) #mem-frames-list", Duration::from_secs(5))
+        sess.wait_for_selector(
+            "#memory-drawer:not([hidden]) #mem-frames-list",
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        sess.click("#btn-memory-close", Duration::from_secs(5))
             .unwrap();
-        sess.click("#btn-memory-close", Duration::from_secs(5)).unwrap();
 
         // Open Local Folder & Git Popover (Ctrl+O button)
         sess.click("#btn-folder-popover", Duration::from_secs(5))

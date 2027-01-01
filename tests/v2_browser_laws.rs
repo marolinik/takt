@@ -1,10 +1,10 @@
 //! TAKT v2 Phase 4 laws — Native Headless CDP Browser E2E Verifier (`target.kind == "browser"`):
 //! - E1: Real headless Chrome/Edge interacts with a full-stack Mini-Linear Kanban web app:
-//!       navigates, creates an issue via form input + click, moves it across columns, searches,
-//!       restarts the backend server (`restart: true`), reloads the browser (`reload: true`), and
-//!       verifies DOM persistence with 0 console errors, 0 page errors, and 0 HTTP 5xx!
+//!   navigates, creates an issue via form input + click, moves it across columns, searches,
+//!   restarts the backend server (`restart: true`), reloads the browser (`reload: true`), and
+//!   verifies DOM persistence with 0 console errors, 0 page errors, and 0 HTTP 5xx!
 //! - E2: When a buggy frontend throws an uncaught JS `TypeError` or triggers a backend HTTP `500`,
-//!       TAKT's automatic browser audit IMMEDIATELY catches and refuses the case!
+//!   TAKT's automatic browser audit IMMEDIATELY catches and refuses the case!
 
 use std::path::PathBuf;
 use std::process::Command;

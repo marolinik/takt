@@ -97,7 +97,11 @@ pub async fn detect_and_apply_set_aside(
                 if set_aside_ids.insert(qualified) {
                     newly_found = true;
                 }
-                set_aside_entries.insert((bin.bin_name.clone(), norm_src.clone(), raw_name.clone()));
+                set_aside_entries.insert((
+                    bin.bin_name.clone(),
+                    norm_src.clone(),
+                    raw_name.clone(),
+                ));
                 if !skipped_raw_names.contains(&raw_name) {
                     skipped_raw_names.push(raw_name);
                     newly_found = true;
@@ -135,7 +139,10 @@ pub async fn detect_and_apply_set_aside(
         )
         .await?;
 
-        if current_verdict.abnormal_binaries.is_empty() || !current_verdict.built || current_verdict.timed_out {
+        if current_verdict.abnormal_binaries.is_empty()
+            || !current_verdict.built
+            || current_verdict.timed_out
+        {
             break;
         }
     }
@@ -536,9 +543,7 @@ fn verdict_ended_abnormally(v: &ParsedOracleVerdict) -> bool {
     if !v.abnormal_binaries.is_empty() {
         return true;
     }
-    v.exit_code != Some(0)
-        && v.failed_tests.is_empty()
-        && !v.raw_output.contains("test result:")
+    v.exit_code != Some(0) && v.failed_tests.is_empty() && !v.raw_output.contains("test result:")
 }
 
 /// Parses `cargo test ... -- --list` stdout lines ending in `: test`.
@@ -629,7 +634,8 @@ fn parse_cargo_test_cmd(cmd: &str) -> ParsedCargoTest {
         "--config",
         "-Z",
     ];
-    const TARGET_FLAGS_WITH_VALUE: &[&str] = &["--test", "--bin", "--example", "--bench", "--exclude"];
+    const TARGET_FLAGS_WITH_VALUE: &[&str] =
+        &["--test", "--bin", "--example", "--bench", "--exclude"];
     const TARGET_BOOL_FLAGS: &[&str] = &[
         "--lib",
         "--bins",
@@ -802,7 +808,10 @@ fn infer_target_name_from_source(
     let p = Path::new(&norm);
     if !is_bin {
         if p.file_name().and_then(|f| f.to_str()) == Some("main.rs")
-            && let Some(dir_name) = p.parent().and_then(|d| d.file_name()).and_then(|f| f.to_str())
+            && let Some(dir_name) = p
+                .parent()
+                .and_then(|d| d.file_name())
+                .and_then(|f| f.to_str())
         {
             return dir_name.to_string();
         }
@@ -857,15 +866,16 @@ fn parse_cargo_array_tables(manifest_text: &str, header: &str) -> Vec<(String, S
     let mut cur_name: Option<String> = None;
     let mut cur_path: Option<String> = None;
 
-    let flush = |n: &mut Option<String>, p: &mut Option<String>, out: &mut Vec<(String, String)>| {
-        if let (Some(name), Some(path)) = (n.take(), p.take()) {
-            let norm = path.replace('\\', "/").trim_start_matches("./").to_string();
-            out.push((name, norm));
-        } else {
-            *n = None;
-            *p = None;
-        }
-    };
+    let flush =
+        |n: &mut Option<String>, p: &mut Option<String>, out: &mut Vec<(String, String)>| {
+            if let (Some(name), Some(path)) = (n.take(), p.take()) {
+                let norm = path.replace('\\', "/").trim_start_matches("./").to_string();
+                out.push((name, norm));
+            } else {
+                *n = None;
+                *p = None;
+            }
+        };
 
     for raw in manifest_text.lines() {
         let line = raw.split('#').next().unwrap_or("").trim();
@@ -895,7 +905,10 @@ fn parse_cargo_array_tables(manifest_text: &str, header: &str) -> Vec<(String, S
     out
 }
 
-fn find_nearest_cargo_toml(workdir: &Path, source_path: &str) -> Option<(std::path::PathBuf, String)> {
+fn find_nearest_cargo_toml(
+    workdir: &Path,
+    source_path: &str,
+) -> Option<(std::path::PathBuf, String)> {
     let norm = source_path.replace('\\', "/");
     let mut cur = Path::new(&norm).parent();
     while let Some(dir) = cur {
@@ -904,7 +917,9 @@ fn find_nearest_cargo_toml(workdir: &Path, source_path: &str) -> Option<(std::pa
         } else {
             workdir.join(dir).join("Cargo.toml")
         };
-        if candidate.is_file() && let Ok(text) = std::fs::read_to_string(&candidate) {
+        if candidate.is_file()
+            && let Ok(text) = std::fs::read_to_string(&candidate)
+        {
             return Some((dir.to_path_buf(), text));
         }
         if dir.as_os_str().is_empty() {
@@ -1034,7 +1049,9 @@ bench_one: benchmark
     #[test]
     fn detects_cargo_test_prefix() {
         assert!(is_cargo_test_oracle("cargo test"));
-        assert!(is_cargo_test_oracle("cargo test --test goal -- --nocapture"));
+        assert!(is_cargo_test_oracle(
+            "cargo test --test goal -- --nocapture"
+        ));
         assert!(!is_cargo_test_oracle("cargo check"));
         assert!(!is_cargo_test_oracle("pytest -q"));
     }
@@ -1064,7 +1081,9 @@ bench_one: benchmark
 
         let pol = PolicyConfig::default();
         let cmd = "cargo test";
-        let base = run_parsed_oracle(&repo, &target, cmd, None, &pol).await.unwrap();
+        let base = run_parsed_oracle(&repo, &target, cmd, None, &pol)
+            .await
+            .unwrap();
         assert!(!base.abnormal_binaries.is_empty(), "baseline should abort");
 
         let outcome =
@@ -1116,7 +1135,9 @@ bench_one: benchmark
 
         let pol = PolicyConfig::default();
         let cmd = "cargo test --test goal -- --skip slow";
-        let base = run_parsed_oracle(&repo, &target, cmd, None, &pol).await.unwrap();
+        let base = run_parsed_oracle(&repo, &target, cmd, None, &pol)
+            .await
+            .unwrap();
         assert!(!base.abnormal_binaries.is_empty(), "baseline should abort");
 
         let outcome =
@@ -1159,7 +1180,9 @@ bench_one: benchmark
         let pol = PolicyConfig::default();
         let oracle_cmd = "cargo test --test goal";
         let guard_cmd = "cargo test";
-        let base = run_parsed_oracle(&repo, &target, oracle_cmd, None, &pol).await.unwrap();
+        let base = run_parsed_oracle(&repo, &target, oracle_cmd, None, &pol)
+            .await
+            .unwrap();
         assert!(!base.abnormal_binaries.is_empty(), "baseline should abort");
 
         let outcome = detect_and_apply_set_aside(

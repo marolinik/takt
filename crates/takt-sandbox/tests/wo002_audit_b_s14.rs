@@ -22,8 +22,14 @@ fn a_result_lands_while_another_program_reads_the_target() {
         .open(&target)
         .unwrap();
 
-    let files = vec![("src/a.rs".to_string(), "pub fn a() -> i32 { 2 }\n".to_string())];
+    let files = vec![(
+        "src/a.rs".to_string(),
+        "pub fn a() -> i32 { 2 }\n".to_string(),
+    )];
     let result = atomic_apply_with_undo(tmp.path(), "run-held", &files, &HashMap::new());
     assert!(result.is_ok(), "apply failed: {:?}", result.err());
-    assert_eq!(std::fs::read_to_string(&target).unwrap(), "pub fn a() -> i32 { 2 }\n");
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "pub fn a() -> i32 { 2 }\n"
+    );
 }

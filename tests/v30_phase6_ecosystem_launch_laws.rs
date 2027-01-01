@@ -103,13 +103,17 @@ fn encrypted_portable_mind_archive_privacy_mac_tamper_and_local_only_preservatio
     let tampered_path = src_tmp.path().join("tampered.mind.enc");
     let mut env_json: serde_json::Value = serde_json::from_str(&raw_archive).unwrap();
     let ct = env_json["ciphertext_hex"].as_str().unwrap().to_string();
-    let flipped = if ct.starts_with('a') {
-        format!("b{}", &ct[1..])
+    let flipped = if let Some(rest) = ct.strip_prefix('a') {
+        format!("b{rest}")
     } else {
         format!("a{}", &ct[1..])
     };
     env_json["ciphertext_hex"] = serde_json::json!(flipped);
-    std::fs::write(&tampered_path, serde_json::to_vec_pretty(&env_json).unwrap()).unwrap();
+    std::fs::write(
+        &tampered_path,
+        serde_json::to_vec_pretty(&env_json).unwrap(),
+    )
+    .unwrap();
     assert!(
         import_encrypted_mind_archive(
             &dst_hub,
@@ -121,13 +125,9 @@ fn encrypted_portable_mind_archive_privacy_mac_tamper_and_local_only_preservatio
     );
 
     // 3. Valid passphrase imports cleanly and preserves EgressCeiling::LocalOnly!
-    let imp = import_encrypted_mind_archive(
-        &dst_hub,
-        &archive,
-        "correct-horse-battery-staple",
-        false,
-    )
-    .unwrap();
+    let imp =
+        import_encrypted_mind_archive(&dst_hub, &archive, "correct-horse-battery-staple", false)
+            .unwrap();
     assert!(imp.mac_verified);
     assert_eq!(imp.frames_imported, 1);
     assert_eq!(imp.local_only_preserved, 1);
@@ -158,15 +158,15 @@ fn scar_exchange_packs_github_pr_action_and_final_v30_security_audit() {
     assert!(tmp.path().join(".takt/packs/auth-rbac.json").is_file());
 
     let exp_path = tmp.path().join("exported-pack.json");
-    let exported = export_anonymized_scar_pack(tmp.path(), "team-scars", "Team Scars", &exp_path).unwrap();
+    let exported =
+        export_anonymized_scar_pack(tmp.path(), "team-scars", "Team Scars", &exp_path).unwrap();
     assert!(verify_scar_pack(&exported));
     assert!(!exported.contains_raw_source);
 
     // 2. Official reusable GitHub PR Proof Action exists & references `takt verify --pr-comment`
-    let action_yml = std::fs::read_to_string(
-        manifest_dir.join(".github/actions/takt-proof/action.yml"),
-    )
-    .unwrap();
+    let action_yml =
+        std::fs::read_to_string(manifest_dir.join(".github/actions/takt-proof/action.yml"))
+            .unwrap();
     assert!(action_yml.contains("takt verify"));
     assert!(action_yml.contains("--pr-comment"));
 
@@ -177,7 +177,11 @@ fn scar_exchange_packs_github_pr_action_and_final_v30_security_audit() {
         .args(["verify", tmp.path().to_str().unwrap(), "--pr-comment"])
         .output()
         .unwrap();
-    assert!(pr_out.status.success(), "verify --pr-comment failed: {:?}", pr_out);
+    assert!(
+        pr_out.status.success(),
+        "verify --pr-comment failed: {:?}",
+        pr_out
+    );
     let md = String::from_utf8_lossy(&pr_out.stdout);
     assert!(md.contains("TAKT VERIFIED · 0 ESCAPES"));
     assert!(md.contains("replay with `takt verify`"));
@@ -195,26 +199,31 @@ fn scar_exchange_packs_github_pr_action_and_final_v30_security_audit() {
     ] {
         let content = std::fs::read_to_string(manifest_dir.join(asset)).unwrap();
         assert!(
-            !content.contains("https://cdn.") && !content.contains("fonts.googleapis.com") && !content.contains("unpkg.com"),
+            !content.contains("https://cdn.")
+                && !content.contains("fonts.googleapis.com")
+                && !content.contains("unpkg.com"),
             "External CDN URL detected in Studio asset `{asset}`!"
         );
     }
-    let uat_toml = std::fs::read_to_string(manifest_dir.join("crates/takt-uat/Cargo.toml")).unwrap();
+    let uat_toml =
+        std::fs::read_to_string(manifest_dir.join("crates/takt-uat/Cargo.toml")).unwrap();
     assert!(!uat_toml.contains("takt-decide") && !uat_toml.contains("takt-cua"));
 }
 
 #[test]
 fn zero_key_30_second_interactive_demo_breaks_heals_and_seals_live() {
     let out = Command::new(env!("CARGO_BIN_EXE_takt"))
-        .args(["demo", "--json"])
+        .args(["demo", "--replay", "--json"])
         .output()
         .unwrap();
     assert!(
         out.status.success(),
-        "takt demo --json failed: {}",
+        "takt demo --replay --json failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["mode"], serde_json::json!("scripted_replay"));
+    assert_eq!(v["is_replay"], serde_json::json!(true));
     assert_eq!(v["zero_api_key"], serde_json::json!(true));
     assert!(
         v["before_escapes"].as_u64().unwrap() >= 1,

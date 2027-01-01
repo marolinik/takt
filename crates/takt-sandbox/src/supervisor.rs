@@ -145,16 +145,14 @@ pub struct SupervisedProcess {
 impl SupervisedProcess {
     /// Scrubs secrets (unless `scrub_env == false`), puts the process in its own process group,
     /// spawns it, and attaches a Win32 Job Object / Unix process-group guard.
-    pub fn spawn(
-        mut cmd: Command,
-        scrub_env: bool,
-        max_memory_mb: usize,
-    ) -> Result<Self> {
+    pub fn spawn(mut cmd: Command, scrub_env: bool, max_memory_mb: usize) -> Result<Self> {
         if scrub_env {
             scrub_std_command_env(&mut cmd);
         }
         configure_std_process_group(&mut cmd);
-        let child = cmd.spawn().context("failed spawning supervised child process")?;
+        let child = cmd
+            .spawn()
+            .context("failed spawning supervised child process")?;
         let pid = child.id();
         let guard = ProcessTreeGuard::attach(pid, max_memory_mb);
         Ok(Self { child, guard })

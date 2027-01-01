@@ -21,7 +21,7 @@
 
 use crate::backend::{format_safe_repair_feedback, strip_sealed_v2};
 use crate::capabilities::{
-    CapabilitySelection, ResolvedCapabilities, execute_resolved_connector_call,
+    CapabilitySelection, ResolvedCapabilities, execute_resolved_connector_call_for_config,
     format_connectors_prompt_section, format_skills_prompt_section, parse_connector_calls,
     resolve_capabilities,
 };
@@ -76,7 +76,7 @@ pub struct MilestoneBuildOptions {
     pub gear_override: Option<String>,
     /// Automatically escalate gear on thrashing when `sovereign == false` (default: true).
     pub auto_escalate: bool,
-    /// Allow at most one strict contract audit when stuck >= 2 times on an unlocked milestone.
+    /// Allow contract audit only when explicitly authorized by the owner (default: false — NEVER auto-rewrite contracts).
     pub allow_contract_heal: bool,
     /// Cooperative cancellation flag triggered by the UI Stop button or Ctrl-C.
     pub cancel: Option<Arc<AtomicBool>>,
@@ -92,7 +92,7 @@ impl Default for MilestoneBuildOptions {
             user_hint: None,
             gear_override: None,
             auto_escalate: true,
-            allow_contract_heal: true,
+            allow_contract_heal: false,
             cancel: None,
             capabilities: CapabilitySelection::default(),
         }
@@ -207,9 +207,13 @@ fn format_project_scars_section(project_dir: &Path) -> String {
     if scars.is_empty() {
         return String::new();
     }
-    let mut out = String::from("\n## Project Scar Memory (Lessons Already Learned — DO NOT Repeat)\n");
+    let mut out =
+        String::from("\n## Project Scar Memory (Lessons Already Learned — DO NOT Repeat)\n");
     for s in scars.iter().rev().take(8) {
-        out.push_str(&format!("- [{} / {}] {}\n", s.milestone_id, s.source, s.lesson));
+        out.push_str(&format!(
+            "- [{} / {}] {}\n",
+            s.milestone_id, s.source, s.lesson
+        ));
     }
     out
 }
@@ -258,10 +262,7 @@ pub fn capture_source_snapshot(project_dir: &Path) -> BTreeMap<String, Vec<u8>> 
     snap
 }
 
-pub fn restore_source_snapshot(
-    project_dir: &Path,
-    snap: &BTreeMap<String, Vec<u8>>,
-) -> Result<()> {
+pub fn restore_source_snapshot(project_dir: &Path, snap: &BTreeMap<String, Vec<u8>>) -> Result<()> {
     let current = capture_source_snapshot(project_dir);
     for rel in current.keys() {
         if !snap.contains_key(rel) {
@@ -382,22 +383,24 @@ fn default_target_hint(stack: StackProfile) -> String {
     let py = detect_python_bin();
     match stack {
         StackProfile::PythonFastapi => format!(
-            "Use target.kind = \"http\" with start_cmd = [\"{py}\", \"app.py\", \"${{PORT}}\"], \
-             health_path = \"/health\", env = {{ \"DB_PATH\": \"${{WORKDIR}}/app.sqlite\" }}. \
-             Implement app.py using Python stdlib (`http.server.ThreadingHTTPServer`, `sqlite3`, `json`, `urllib.parse`) so ZERO pip install is needed."
+            "Use target.kind = \"http\" with start_cmd = [\"{py}\", \"-m\", \"uvicorn\", \"app:app\", \"--host\", \"127.0.0.1\", \"--port\", \"${{PORT}}\"], \
+             health_path = \"/health\", ready_timeout_s = 25, env = {{ \"DB_PATH\": \"${{WORKDIR}}/app.sqlite\" }}. \
+             Implement a genuine FastAPI + Pydantic + SQLite (`sqlite3`) application in `app.py` (with `requirements.txt` listing `fastapi`, `uvicorn`, `pydantic`), \
+             persisting state to `DB_PATH` across process restarts and returning clean 4xx JSON on invalid payloads."
         ),
         StackProfile::NodeTsSqlite => {
-            "Use target.kind = \"http\" with start_cmd = [\"node\", \"server.mjs\", \"${PORT}\"], \
-             health_path = \"/health\", env = { \"DB_PATH\": \"${WORKDIR}/data.json\" }. \
-             Implement server.mjs using Node built-in modules (`node:http`, `node:fs`, `node:url`) so ZERO npm install is needed."
+            "Use target.kind = \"http\" with start_cmd = [\"node\", \"--experimental-strip-types\", \"src/server.ts\", \"${PORT}\"], \
+             health_path = \"/health\", ready_timeout_s = 25, env = { \"DB_PATH\": \"${WORKDIR}/app.sqlite\" }. \
+             Implement a genuine TypeScript + SQLite HTTP service (`package.json`, `tsconfig.json`, `src/server.ts`) \
+             using `node:http` and `node:sqlite` (DatabaseSync) persisting state to `DB_PATH` across restarts."
                 .to_string()
         }
         StackProfile::RustAxumSqlite => {
             "Use target.kind = \"http\" with start_cmd = [\"cargo\", \"run\", \"--quiet\", \"--\", \"${PORT}\"], \
-             health_path = \"/health\", ready_timeout_s = 30, env = { \"DB_PATH\": \"${WORKDIR}/data.json\" }. \
-             Implement a pure-Rust zero-dependency HTTP server in `Cargo.toml` (`edition = \"2021\"`, empty `[dependencies]`) \
-             and `src/main.rs` using `std::net::TcpListener`, `std::thread`, and `std::fs` so ZERO crates.io download is needed, \
-             it compiles offline in <2s, persists to `DB_PATH` across restarts, and returns orderly 4xx JSON on malformed input."
+             health_path = \"/health\", ready_timeout_s = 90, env = { \"DB_PATH\": \"${WORKDIR}/app.sqlite\" }. \
+             Implement a genuine Rust Axum + Tokio + SQLite (`rusqlite`) HTTP service in `Cargo.toml` \
+             (with `axum`, `tokio`, `serde`, `serde_json`, `rusqlite` bundled) and `src/main.rs`, \
+             persisting state to `DB_PATH` across restarts and returning orderly 4xx JSON on malformed input."
                 .to_string()
         }
         StackProfile::RustCli => {
@@ -412,8 +415,8 @@ fn default_target_hint(stack: StackProfile) -> String {
                 .to_string()
         }
         StackProfile::Custom => format!(
-            "Prefer target.kind = \"http\" with start_cmd = [\"{py}\", \"app.py\", \"${{PORT}}\"], \
-             health_path = \"/health\", env = {{ \"DB_PATH\": \"${{WORKDIR}}/app.sqlite\" }} using zero external packages."
+            "Use target.kind = \"http\" with start_cmd = [\"{py}\", \"app.py\", \"${{PORT}}\"], \
+             health_path = \"/health\", env = {{ \"DB_PATH\": \"${{WORKDIR}}/app.sqlite\" }} (stdlib/custom zero-dependency server)."
         ),
     }
 }
@@ -589,12 +592,12 @@ fn verify_uat_has_visible_and_sealed_coverage(val: &serde_json::Value) -> Result
     }
     for crit in &criteria {
         let cid = crit["id"].as_str().unwrap_or("");
-        let has_vis = cases
-            .iter()
-            .any(|c| c["criterion"].as_str() == Some(cid) && !c["sealed"].as_bool().unwrap_or(false));
-        let has_sea = cases
-            .iter()
-            .any(|c| c["criterion"].as_str() == Some(cid) && c["sealed"].as_bool().unwrap_or(false));
+        let has_vis = cases.iter().any(|c| {
+            c["criterion"].as_str() == Some(cid) && !c["sealed"].as_bool().unwrap_or(false)
+        });
+        let has_sea = cases.iter().any(|c| {
+            c["criterion"].as_str() == Some(cid) && c["sealed"].as_bool().unwrap_or(false)
+        });
         if !has_vis || !has_sea {
             bail!("criterion `{cid}` must keep at least 1 visible and 1 sealed case");
         }
@@ -662,7 +665,7 @@ pub async fn send_with_inline_connectors(
     temperature: f32,
     resolved: &ResolvedCapabilities,
     project_dir: &Path,
-    sovereign: bool,
+    general: &takt_core::GeneralConfig,
     cancel: Option<&Arc<AtomicBool>>,
     on_log: &(dyn Fn(LiveLogEvent) + Send + Sync),
 ) -> Result<takt_router::ModelResponse> {
@@ -675,7 +678,7 @@ pub async fn send_with_inline_connectors(
         temperature,
         resolved,
         project_dir,
-        sovereign,
+        general,
         cancel,
         &mut unused_cache,
         on_log,
@@ -692,7 +695,7 @@ async fn send_with_inline_connectors_cached(
     temperature: f32,
     resolved: &ResolvedCapabilities,
     project_dir: &Path,
-    sovereign: bool,
+    general: &takt_core::GeneralConfig,
     cancel: Option<&Arc<AtomicBool>>,
     cache: &mut Vec<(String, String, String)>,
     on_log: &(dyn Fn(LiveLogEvent) + Send + Sync),
@@ -712,16 +715,9 @@ async fn send_with_inline_connectors_cached(
 
     let mut conv = messages.to_vec();
     for round in 1..=3usize {
-        let resp = send_with_transient_retry(
-            router,
-            gear,
-            &conv,
-            max_tokens,
-            temperature,
-            cancel,
-            on_log,
-        )
-        .await?;
+        let resp =
+            send_with_transient_retry(router, gear, &conv, max_tokens, temperature, cancel, on_log)
+                .await?;
         let Some(calls) = parse_connector_calls(&resp.content) else {
             return Ok(resp);
         };
@@ -739,9 +735,13 @@ async fn send_with_inline_connectors_cached(
                 ),
                 Some(serde_json::to_string(&call.arguments).unwrap_or_default()),
             ));
-            let res =
-                execute_resolved_connector_call(resolved, &call, Some(project_dir), sovereign)
-                    .await;
+            let res = execute_resolved_connector_call_for_config(
+                resolved,
+                &call,
+                Some(project_dir),
+                general,
+            )
+            .await;
             let preview: String = res.output.chars().take(400).collect();
             on_log(LiveLogEvent::new(
                 "connector",
@@ -777,16 +777,7 @@ async fn send_with_inline_connectors_cached(
         conv.push(ChatMessage::user(results_block));
     }
 
-    send_with_transient_retry(
-        router,
-        gear,
-        &conv,
-        max_tokens,
-        temperature,
-        cancel,
-        on_log,
-    )
-    .await
+    send_with_transient_retry(router, gear, &conv, max_tokens, temperature, cancel, on_log).await
 }
 
 /// Formats ONLY the visible (`sealed: false`) contracts of previously accepted & guard-locked
@@ -892,8 +883,8 @@ async fn generate_milestone_uat_with_hint(
         .find(|m| m.id == milestone_id)
         .cloned()
         .ok_or_else(|| anyhow::anyhow!("milestone `{milestone_id}` not found"))?;
-    let arch_md = std::fs::read_to_string(project_dir.join(&rec.architecture_doc))
-        .unwrap_or_default();
+    let arch_md =
+        std::fs::read_to_string(project_dir.join(&rec.architecture_doc)).unwrap_or_default();
 
     // Check if an earlier accepted milestone already defines target.start_cmd so all bricks share one server!
     let existing_target_hint = rec
@@ -917,7 +908,9 @@ async fn generate_milestone_uat_with_hint(
         .unwrap_or_else(|_| cfg.build.analyst.clone());
     on_log(LiveLogEvent::new(
         "uat_gen",
-        format!("Generating visible + hidden acceptance checks for {milestone_id} using {model_name}..."),
+        format!(
+            "Generating visible + hidden acceptance checks for {milestone_id} using {model_name}..."
+        ),
         None,
     ));
 
@@ -972,7 +965,7 @@ async fn generate_milestone_uat_with_hint(
             0.2,
             &resolved_caps,
             project_dir,
-            cfg.general.is_web_air_gapped(),
+            &cfg.general,
             None,
             on_log,
         )
@@ -981,28 +974,29 @@ async fn generate_milestone_uat_with_hint(
             Ok(mut val) => {
                 normalize_generated_uat2(&mut val);
                 match verify_uat_has_visible_and_sealed_coverage(&val) {
-                Ok(()) => {
-                    let tmp = tempfile::Builder::new().prefix("uat2-gen-").tempfile()?;
-                    std::fs::write(tmp.path(), serde_json::to_string_pretty(&val)?)?;
-                    attach_milestone_uat(project_dir, milestone_id, tmp.path())?;
-                    let doc = load_and_validate_v2(tmp.path(), true)
-                        .map_err(|p| anyhow::anyhow!("{}", p.join("; ")))?;
-                    let vis = doc.cases.iter().filter(|c| !c.sealed).count();
-                    let sea = doc.cases.iter().filter(|c| c.sealed).count();
-                    on_log(LiveLogEvent::new(
-                        "uat_gen",
-                        format!(
-                            "Contract ready for {milestone_id}: {} criteria ({vis} visible + {sea} hidden checks).",
-                            doc.criteria.len()
-                        ),
-                        None,
-                    ));
-                    return Ok(());
+                    Ok(()) => {
+                        let tmp = tempfile::Builder::new().prefix("uat2-gen-").tempfile()?;
+                        std::fs::write(tmp.path(), serde_json::to_string_pretty(&val)?)?;
+                        attach_milestone_uat(project_dir, milestone_id, tmp.path())?;
+                        let doc = load_and_validate_v2(tmp.path(), true)
+                            .map_err(|p| anyhow::anyhow!("{}", p.join("; ")))?;
+                        let vis = doc.cases.iter().filter(|c| !c.sealed).count();
+                        let sea = doc.cases.iter().filter(|c| c.sealed).count();
+                        on_log(LiveLogEvent::new(
+                            "uat_gen",
+                            format!(
+                                "Contract ready for {milestone_id}: {} criteria ({vis} visible + {sea} hidden checks).",
+                                doc.criteria.len()
+                            ),
+                            None,
+                        ));
+                        return Ok(());
+                    }
+                    Err(e) => {
+                        last_err = e.to_string();
+                    }
                 }
-                Err(e) => {
-                    last_err = e.to_string();
-                }
-            }},
+            }
             Err(e) => {
                 last_err = e.to_string();
             }
@@ -1250,7 +1244,11 @@ pub async fn build_milestone_self_healing(
     validate_sovereign_and_gears(cfg).map_err(|e| anyhow::anyhow!("{e:?}"))?;
 
     if opts.is_cancelled() {
-        on_log(LiveLogEvent::new("cancelled", format!("Build cancelled before starting {milestone_id}."), None));
+        on_log(LiveLogEvent::new(
+            "cancelled",
+            format!("Build cancelled before starting {milestone_id}."),
+            None,
+        ));
         return Ok(LlmMilestoneBuildReport {
             milestone_id: milestone_id.to_string(),
             attempts: 0,
@@ -1314,8 +1312,8 @@ pub async fn build_milestone_self_healing(
         .ok_or_else(|| anyhow::anyhow!("milestone `{milestone_id}` still missing UAT contract"))?
         .to_string();
 
-    let arch_md = std::fs::read_to_string(project_dir.join(&rec.architecture_doc))
-        .unwrap_or_default();
+    let arch_md =
+        std::fs::read_to_string(project_dir.join(&rec.architecture_doc)).unwrap_or_default();
 
     let cap_corpus = format!(
         "{}\n{}\n{}\n{}",
@@ -1382,7 +1380,9 @@ pub async fn build_milestone_self_healing(
         if opts.is_cancelled() {
             on_log(LiveLogEvent::new(
                 "cancelled",
-                format!("Stopped self-healing loop on {milestone_id} before attempt {attempt}/{tries}."),
+                format!(
+                    "Stopped self-healing loop on {milestone_id} before attempt {attempt}/{tries}."
+                ),
                 None,
             ));
             return Ok(LlmMilestoneBuildReport {
@@ -1433,7 +1433,8 @@ pub async fn build_milestone_self_healing(
             }
         };
         let scars_text = format_project_scars_section(project_dir);
-        let prior_locked_vis = format_prior_locked_visible_contracts(project_dir, &rec, milestone_id);
+        let prior_locked_vis =
+            format_prior_locked_visible_contracts(project_dir, &rec, milestone_id);
         on_log(LiveLogEvent::new(
             "coding",
             format!(
@@ -1511,7 +1512,7 @@ pub async fn build_milestone_self_healing(
             temp,
             &resolved_caps,
             project_dir,
-            cfg.general.is_web_air_gapped(),
+            &cfg.general,
             opts.cancel.as_ref(),
             &mut connector_cache,
             on_log,
@@ -1524,7 +1525,9 @@ pub async fn build_milestone_self_healing(
             Err(e) => {
                 on_log(LiveLogEvent::new(
                     "repair",
-                    format!("Attempt {attempt}/{tries}: Builder output had no valid file blocks ({e}); retrying..."),
+                    format!(
+                        "Attempt {attempt}/{tries}: Builder output had no valid file blocks ({e}); retrying..."
+                    ),
                     None,
                 ));
                 feedback = Some(format!(
@@ -1537,7 +1540,10 @@ pub async fn build_milestone_self_healing(
         if !blocked.is_empty() {
             on_log(LiveLogEvent::new(
                 "guard",
-                format!("Blocked unsafe path write attempt(s): {}", blocked.join(", ")),
+                format!(
+                    "Blocked unsafe path write attempt(s): {}",
+                    blocked.join(", ")
+                ),
                 None,
             ));
         }
@@ -1545,6 +1551,12 @@ pub async fn build_milestone_self_healing(
         let mut written_this_round = Vec::new();
         let mut diff_preview_lines: Vec<String> = Vec::new();
         for (rel, content) in &parsed_files {
+            if !matches!(
+                takt_sec::PolicyGate::check_path_in_repo(project_dir, Path::new(rel)),
+                takt_sec::GateDecision::AllowAuto
+            ) {
+                continue;
+            }
             let dst = project_dir.join(rel);
             let prev = std::fs::read_to_string(&dst).unwrap_or_default();
             if let Some(parent) = dst.parent() {
@@ -1581,16 +1593,19 @@ pub async fn build_milestone_self_healing(
 
         on_log(LiveLogEvent::new(
             "verify",
-            format!("Running locked prior guards, visible + hidden checks, and hostile probe for {milestone_id}..."),
+            format!(
+                "Running locked prior guards, visible + hidden checks, and hostile probe for {milestone_id}..."
+            ),
             None,
         ));
 
         let proj_owned = project_dir.to_path_buf();
         let mid_owned = milestone_id.to_string();
         let run_probe = opts.run_probe;
-        let ver =
-            tokio::task::spawn_blocking(move || verify_milestone(&proj_owned, &mid_owned, run_probe))
-                .await??;
+        let ver = tokio::task::spawn_blocking(move || {
+            verify_milestone(&proj_owned, &mid_owned, run_probe)
+        })
+        .await??;
 
         emit_verification_log(&ver, on_log);
 
@@ -1663,7 +1678,8 @@ pub async fn build_milestone_self_healing(
         }
 
         // 2. Deterministic Thrash / Stuck-Loop Detection
-        let repeated_now = last_err_sig.as_deref() == Some(sig.as_str()) || seen_sigs.contains(&sig);
+        let repeated_now =
+            last_err_sig.as_deref() == Some(sig.as_str()) || seen_sigs.contains(&sig);
         if repeated_now {
             same_err_streak += 1;
         } else {
@@ -1735,7 +1751,9 @@ pub async fn build_milestone_self_healing(
             escalations += 1;
             on_log(LiveLogEvent::new(
                 "escalate",
-                format!("Auto-escalating builder from `{prev_name}` -> `{next_name}` to break thrash loop."),
+                format!(
+                    "Auto-escalating builder from `{prev_name}` -> `{next_name}` to break thrash loop."
+                ),
                 None,
             ));
         }
@@ -1751,29 +1769,47 @@ pub async fn build_milestone_self_healing(
         {
             on_log(LiveLogEvent::new(
                 "contract_heal",
-                format!("Auditing unlocked contract `{milestone_id}` vs ARCHITECTURE.md & locked prior guards..."),
+                format!(
+                    "Auditing visible contract `{milestone_id}` vs ARCHITECTURE.md & locked prior guards (sealed cases stripped)..."
+                ),
                 None,
             ));
-            let raw_uat = std::fs::read_to_string(project_dir.join(&uat_rel)).unwrap_or_default();
-            let prior_locked_vis = format_prior_locked_visible_contracts(project_dir, &rec, milestone_id);
-            let mut all_fails = ver.own_failures.join("\n");
+            // SECURITY (WO-010 3.6): NEVER pass raw UAT JSON containing sealed cases to ANY LLM prompt!
+            // Strip all sealed cases before constructing the audit prompt, and NEVER feed audit output
+            // verbatim back into the builder prompt.
+            let visible_only_uat = load_and_validate_v2(&project_dir.join(&uat_rel), true)
+                .ok()
+                .and_then(|doc| serde_json::to_string_pretty(&strip_sealed_v2(&doc)).ok())
+                .unwrap_or_default();
+            let prior_locked_vis =
+                format_prior_locked_visible_contracts(project_dir, &rec, milestone_id);
+            let mut all_fails = ver
+                .own_failures
+                .iter()
+                .filter(|f| !f.to_ascii_lowercase().contains("sealed"))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n");
             for g in &ver.prior_guards {
                 if !g.ok {
-                    all_fails.push_str(&format!("\nPRIOR LOCKED GUARD {} REGRESSION: {}\n", g.milestone_id, g.summary));
+                    all_fails.push_str(&format!(
+                        "\nPRIOR LOCKED GUARD {} REGRESSION: {}\n",
+                        g.milestone_id, g.summary
+                    ));
                     for vf in &g.visible_failures {
                         all_fails.push_str(&format!("  {vf}\n"));
                     }
                 }
             }
             let audit_prompt = format!(
-                "Milestone {}: {}\nGoal: {}\n\n## ARCHITECTURE.md\n{}\n{}\n\n## Current Unlocked Contract JSON for {}\n{}\n\n## Observed Verification Failures\n{}\n",
+                "Milestone {}: {}\nGoal: {}\n\n## ARCHITECTURE.md\n{}\n{}\n\n## Current Visible Contract JSON for {}\n{}\n\n## Observed Visible Verification Failures\n{}\n",
                 milestone.id,
                 milestone.title,
                 milestone.goal,
                 arch_md.chars().take(3500).collect::<String>(),
                 prior_locked_vis,
                 milestone.id,
-                raw_uat,
+                visible_only_uat,
                 all_fails
             );
             let audit_msgs = vec![
@@ -1803,7 +1839,9 @@ pub async fn build_milestone_self_healing(
                             seen_sigs.clear();
                             on_log(LiveLogEvent::new(
                                 "contract_heal",
-                                format!("Healed objective defect in unlocked contract {milestone_id} (all visible+sealed coverage preserved). Re-verifying..."),
+                                format!(
+                                    "Healed objective defect in unlocked contract {milestone_id} (all visible+sealed coverage preserved). Re-verifying..."
+                                ),
                                 Some(reason.clone()),
                             ));
                             record_project_scar(
@@ -1817,16 +1855,17 @@ pub async fn build_milestone_self_healing(
                             let p2 = project_dir.to_path_buf();
                             let m2 = milestone_id.to_string();
                             let rp2 = opts.run_probe;
-                            if let Ok(Ok(re_ver)) = tokio::task::spawn_blocking(move || {
-                                verify_milestone(&p2, &m2, rp2)
-                            })
-                            .await
+                            if let Ok(Ok(re_ver)) =
+                                tokio::task::spawn_blocking(move || verify_milestone(&p2, &m2, rp2))
+                                    .await
                             {
                                 emit_verification_log(&re_ver, on_log);
                                 if re_ver.accepted {
                                     on_log(LiveLogEvent::new(
                                         "done",
-                                        format!("Milestone {milestone_id} ACCEPTED and BLAKE3 guard locked after contract heal!"),
+                                        format!(
+                                            "Milestone {milestone_id} ACCEPTED and BLAKE3 guard locked after contract heal!"
+                                        ),
                                         None,
                                     ));
                                     return Ok(LlmMilestoneBuildReport {
@@ -1845,13 +1884,12 @@ pub async fn build_milestone_self_healing(
                             }
                         }
                     }
-                    Ok(ContractAuditDecision::CodeBug(diag)) => {
+                    Ok(ContractAuditDecision::CodeBug(_diag)) => {
                         on_log(LiveLogEvent::new(
                             "contract_heal",
-                            "Contract Audit confirmed contract is valid (code bug) — passing deep diagnosis to builder.",
-                            Some(diag.clone()),
+                            "Contract Audit confirmed contract is valid (code bug); continuing repair without exposing audit output.",
+                            None,
                         ));
-                        diagnosis_note = Some(diag);
                         contract_healed = true; // audit once per run
                     }
                     Err(e) => {
@@ -1878,7 +1916,9 @@ pub async fn build_milestone_self_healing(
 
     on_log(LiveLogEvent::new(
         "error",
-        format!("Milestone {milestone_id} was not accepted after {tries} self-healing attempt(s). Use Steer/Hint, Escalate Model, or Edit Code to unblock."),
+        format!(
+            "Milestone {milestone_id} was not accepted after {tries} self-healing attempt(s). Use Steer/Hint, Escalate Model, or Edit Code to unblock."
+        ),
         last_ver.as_ref().map(format_safe_repair_feedback),
     ));
     Ok(LlmMilestoneBuildReport {
@@ -1893,7 +1933,12 @@ pub async fn build_milestone_self_healing(
     })
 }
 
-fn summarize_unified_diff(rel: &str, old: &str, new: &str, max_lines: usize) -> (usize, usize, String) {
+fn summarize_unified_diff(
+    rel: &str,
+    old: &str,
+    new: &str,
+    max_lines: usize,
+) -> (usize, usize, String) {
     let diff = similar::TextDiff::from_lines(old, new);
     let mut added = 0usize;
     let mut removed = 0usize;
@@ -1914,7 +1959,10 @@ fn summarize_unified_diff(rel: &str, old: &str, new: &str, max_lines: usize) -> 
         unified.trim_end().to_string()
     } else {
         let mut head = lines[..max_lines].join("\n");
-        head.push_str(&format!("\n... ({} more diff lines)", lines.len() - max_lines));
+        head.push_str(&format!(
+            "\n... ({} more diff lines)",
+            lines.len() - max_lines
+        ));
         head
     };
     (added, removed, snippet)
@@ -1965,7 +2013,11 @@ pub async fn build_project_all_with_llm(
     let mut completed = Vec::new();
     loop {
         if opts.is_cancelled() {
-            on_log(LiveLogEvent::new("cancelled", "Autonomous project build stopped by user.", None));
+            on_log(LiveLogEvent::new(
+                "cancelled",
+                "Autonomous project build stopped by user.",
+                None,
+            ));
             return Ok(ProjectBuildAllReport {
                 completed,
                 all_accepted: false,
@@ -2003,7 +2055,10 @@ pub async fn build_project_all_with_llm(
 
         on_log(LiveLogEvent::new(
             "start",
-            format!("=== Autonomous Loop: Starting {} ({}) ===", next.id, next.title),
+            format!(
+                "=== Autonomous Loop: Starting {} ({}) ===",
+                next.id, next.title
+            ),
             None,
         ));
         let mut step_opts = opts.clone();
@@ -2011,7 +2066,8 @@ pub async fn build_project_all_with_llm(
         if !completed.is_empty() {
             step_opts.user_hint = None;
         }
-        let rep = build_milestone_self_healing(project_dir, &next.id, cfg, step_opts, on_log).await?;
+        let rep =
+            build_milestone_self_healing(project_dir, &next.id, cfg, step_opts, on_log).await?;
         let ok = rep.accepted;
         let cancelled = rep.cancelled;
         let mid = rep.milestone_id.clone();
@@ -2115,7 +2171,10 @@ bad
         std::fs::write(root.join("junk.py"), b"remove_me").unwrap();
 
         restore_source_snapshot(root, &snap).unwrap();
-        assert_eq!(std::fs::read_to_string(root.join("app.py")).unwrap(), "good_v1");
+        assert_eq!(
+            std::fs::read_to_string(root.join("app.py")).unwrap(),
+            "good_v1"
+        );
         assert!(!root.join("junk.py").exists());
         assert_eq!(
             std::fs::read_to_string(root.join(".takt/project/guards/M1.uat.json")).unwrap(),

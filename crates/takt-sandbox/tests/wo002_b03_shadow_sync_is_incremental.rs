@@ -17,7 +17,11 @@ fn write(root: &Path, rel: &str, content: &str) {
 
 fn sync(repo: &Path) -> (usize, usize, std::path::PathBuf) {
     let shadow = ShadowWorkspace::open_and_sync(repo, &PolicyConfig::default()).unwrap();
-    (shadow.files_copied, shadow.files_removed, shadow.workdir.clone())
+    (
+        shadow.files_copied,
+        shadow.files_removed,
+        shadow.workdir.clone(),
+    )
 }
 
 // One test per binary: it sets a process-wide environment variable.
@@ -27,7 +31,11 @@ fn only_changed_files_are_copied_again() {
     // SAFETY: this test binary has a single test, so no other thread reads the environment.
     unsafe { std::env::set_var("TAKT_HOME", tmp.path().join("takt-home")) };
     let repo = tmp.path().join("repo");
-    write(&repo, "Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    write(
+        &repo,
+        "Cargo.toml",
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
     write(&repo, "src/lib.rs", "pub fn a() -> i32 { 1 }\n");
     write(&repo, "src/util.rs", "pub fn b() -> i32 { 1 }\n");
 
@@ -35,20 +43,44 @@ fn only_changed_files_are_copied_again() {
     assert_eq!((copied, removed), (3, 0), "first sync copies everything");
 
     let (copied, removed, _) = sync(&repo);
-    assert_eq!((copied, removed), (0, 0), "nothing changed, nothing may be copied");
+    assert_eq!(
+        (copied, removed),
+        (0, 0),
+        "nothing changed, nothing may be copied"
+    );
 
-    let mtime_before = std::fs::metadata(workdir.join("src/util.rs")).unwrap().modified().unwrap();
+    let mtime_before = std::fs::metadata(workdir.join("src/util.rs"))
+        .unwrap()
+        .modified()
+        .unwrap();
 
     // Same length, different content: only the modification time and the bytes tell.
     std::thread::sleep(std::time::Duration::from_millis(1100));
     write(&repo, "src/lib.rs", "pub fn a() -> i32 { 2 }\n");
     let (copied, removed, _) = sync(&repo);
-    assert_eq!((copied, removed), (1, 0), "exactly the edited file is copied");
-    assert_eq!(std::fs::read_to_string(workdir.join("src/lib.rs")).unwrap(), "pub fn a() -> i32 { 2 }\n");
-    let mtime_after = std::fs::metadata(workdir.join("src/util.rs")).unwrap().modified().unwrap();
-    assert_eq!(mtime_before, mtime_after, "an untouched file keeps its modification time in the shadow");
+    assert_eq!(
+        (copied, removed),
+        (1, 0),
+        "exactly the edited file is copied"
+    );
+    assert_eq!(
+        std::fs::read_to_string(workdir.join("src/lib.rs")).unwrap(),
+        "pub fn a() -> i32 { 2 }\n"
+    );
+    let mtime_after = std::fs::metadata(workdir.join("src/util.rs"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    assert_eq!(
+        mtime_before, mtime_after,
+        "an untouched file keeps its modification time in the shadow"
+    );
 
     std::fs::remove_file(repo.join("src/util.rs")).unwrap();
     let (copied, removed, _) = sync(&repo);
-    assert_eq!((copied, removed), (0, 1), "a file deleted in the repository leaves the shadow");
+    assert_eq!(
+        (copied, removed),
+        (0, 1),
+        "a file deleted in the repository leaves the shadow"
+    );
 }

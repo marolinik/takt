@@ -21,6 +21,7 @@ pub enum DecideMode {
 #[serde(rename_all = "snake_case")]
 pub enum DecideBackend {
     LayaCpuSidecar,
+    LocalLlmOpenAiCompat,
     HostedJev,
     LocalCalibrated,
 }
@@ -29,9 +30,15 @@ pub enum DecideBackend {
 pub struct DecideConfig {
     #[serde(default)]
     pub mode: DecideMode,
-    /// Local CPU-pinned Laya `/v1/systemone` endpoint (100% sovereign loopback).
+    /// Local CPU-pinned Laya `/v1/systemone` (or OpenAI-compatible local LLM) endpoint.
     #[serde(default = "default_laya_endpoint")]
     pub laya_endpoint: String,
+    /// Optional model name when calling an OpenAI-compatible `/v1/chat/completions` local backend.
+    #[serde(default)]
+    pub local_model: Option<String>,
+    /// Optional bearer token for authenticated local OpenAI-compatible endpoints (e.g. Cocoon).
+    #[serde(default, skip_serializing)]
+    pub local_api_key: Option<String>,
     /// Optional hosted Jev endpoint (strictly disabled when `llm_egress == LocalOnly`).
     #[serde(default)]
     pub hosted_endpoint: Option<String>,
@@ -90,6 +97,8 @@ impl Default for DecideConfig {
         Self {
             mode: DecideMode::Auto,
             laya_endpoint: default_laya_endpoint(),
+            local_model: None,
+            local_api_key: None,
             hosted_endpoint: None,
             hosted_api_key: None,
             timeout_ms: default_timeout_ms(),

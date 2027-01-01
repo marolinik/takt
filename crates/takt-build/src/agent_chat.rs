@@ -98,10 +98,34 @@ pub fn classify_chat_intent(req: &AgentChatRequest) -> ChatIntent {
     }
     let low = req.message.trim().to_ascii_lowercase();
     let edit_verbs = [
-        "make ", "change ", "update ", "fix ", "add ", "remove ", "delete ", "rename ",
-        "style ", "color ", "resize ", "bigger", "smaller", "center ", "move ", "replace ",
-        "refactor ", "polish ", "napravi ", "promeni ", "izmeni ", "popravi ", "dodaj ",
-        "obrisi ", "uvecaj ", "smanji ", "oboji ", "sredi ",
+        "make ",
+        "change ",
+        "update ",
+        "fix ",
+        "add ",
+        "remove ",
+        "delete ",
+        "rename ",
+        "style ",
+        "color ",
+        "resize ",
+        "bigger",
+        "smaller",
+        "center ",
+        "move ",
+        "replace ",
+        "refactor ",
+        "polish ",
+        "napravi ",
+        "promeni ",
+        "izmeni ",
+        "popravi ",
+        "dodaj ",
+        "obrisi ",
+        "uvecaj ",
+        "smanji ",
+        "oboji ",
+        "sredi ",
     ];
     if edit_verbs.iter().any(|v| low.contains(v)) {
         return ChatIntent::SurgicalEdit;
@@ -202,10 +226,15 @@ where
     if wants_web {
         on_log(LiveLogEvent::new(
             "web",
-            format!("Searching web safely for `{}`...", msg_text.chars().take(60).collect::<String>()),
+            format!(
+                "Searching web safely for `{}`...",
+                msg_text.chars().take(60).collect::<String>()
+            ),
             None,
         ));
-        if let Ok(facts) = takt_web::quick_web_search(Some(project_dir), msg_text, false).await
+        if let Ok(facts) =
+            takt_web::quick_web_search(Some(project_dir), msg_text, cfg.general.is_web_air_gapped())
+                .await
             && !facts.is_empty()
         {
             chips.push(ChatChip {
@@ -233,7 +262,10 @@ where
             Ok(chk) => {
                 on_log(LiveLogEvent::new(
                     "checkpoint",
-                    format!("Saved Undo checkpoint `{}` ({} files)", chk.id, chk.file_count),
+                    format!(
+                        "Saved Undo checkpoint `{}` ({} files)",
+                        chk.id, chk.file_count
+                    ),
                     None,
                 ));
                 Some(chk.id)
@@ -255,10 +287,8 @@ where
     } else {
         takt_core::LlmEgressPolicy::CloudAllowed
     };
-    let decide = takt_decide::DecideEngine::new(
-        takt_decide::DecideConfig::default(),
-        effective_egress,
-    );
+    let decide =
+        takt_decide::DecideEngine::new(takt_decide::DecideConfig::default(), effective_egress);
     let route_decision = decide
         .route_turn(&takt_decide::RouteRequest {
             prompt: msg_text.to_string(),
@@ -271,6 +301,17 @@ where
     if cfg.general.is_llm_local_only() && gear != Gear::G1Local {
         gear = Gear::G1Local;
     }
+    gear = match gear {
+        Gear::G2FastCloud if cfg.gearbox.gear2_fast.is_none() => Gear::G1Local,
+        Gear::G3Frontier if cfg.gearbox.gear3_frontier.is_none() => {
+            if cfg.gearbox.gear2_fast.is_some() {
+                Gear::G2FastCloud
+            } else {
+                Gear::G1Local
+            }
+        }
+        other => other,
+    };
     chips.push(ChatChip {
         kind: "decide".into(),
         label: format!(
@@ -438,6 +479,17 @@ where
             && !full_files.is_empty()
         {
             for (rel, updated) in full_files {
+                if !matches!(
+                    takt_sec::PolicyGate::check_path_in_repo(project_dir, Path::new(&rel)),
+                    takt_sec::GateDecision::AllowAuto
+                ) {
+                    on_log(LiveLogEvent::new(
+                        "policy",
+                        format!("Blocked protected or out-of-repo Studio chat write: `{rel}`"),
+                        None,
+                    ));
+                    continue;
+                }
                 let prev = originals.get(&rel).map(String::as_str).unwrap_or("");
                 if prev != updated {
                     let (a, r) = compute_diff_stats(prev, &updated);
@@ -460,6 +512,20 @@ where
                 .unwrap_or_else(|| "app.py".into());
             let patches = apply_multi_file_output(&default_rel, &originals, &resp.content);
             for p in patches {
+                if !matches!(
+                    takt_sec::PolicyGate::check_path_in_repo(project_dir, Path::new(&p.rel_path)),
+                    takt_sec::GateDecision::AllowAuto
+                ) {
+                    on_log(LiveLogEvent::new(
+                        "policy",
+                        format!(
+                            "Blocked protected or out-of-repo Studio chat write: `{}`",
+                            p.rel_path
+                        ),
+                        None,
+                    ));
+                    continue;
+                }
                 let prev = originals.get(&p.rel_path).map(String::as_str).unwrap_or("");
                 if prev != p.content {
                     let (a, r) = compute_diff_stats(prev, &p.content);
@@ -519,7 +585,10 @@ where
         let _ = hub.commit(takt_memory::NewFrame {
             scope: takt_memory::MemoryScope::Project(project_id.to_string()),
             trust_group: req.trust_group.clone(),
-            gop_key: format!("edit:{}", files_changed.first().cloned().unwrap_or_default()),
+            gop_key: format!(
+                "edit:{}",
+                files_changed.first().cloned().unwrap_or_default()
+            ),
             frame_type: takt_memory::FrameType::IFrame,
             kind: takt_memory::FrameKind::Episode,
             subject: files_changed.join(", "),

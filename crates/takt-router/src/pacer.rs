@@ -178,11 +178,13 @@ mod tests {
     fn persistent_pacer_retains_usage_across_restarts() {
         let tmp = tempfile::tempdir().unwrap();
         {
-            let p1 = SubscriptionPacer::open(tmp.path(), PacerMode::Eco, Some(100_000), Some(5)).unwrap();
+            let p1 = SubscriptionPacer::open(tmp.path(), PacerMode::Eco, Some(100_000), Some(5))
+                .unwrap();
             p1.record_usage(65_000);
             assert!(!p1.allow_auto_escalation());
         }
-        let p2 = SubscriptionPacer::open(tmp.path(), PacerMode::Eco, Some(100_000), Some(5)).unwrap();
+        let p2 =
+            SubscriptionPacer::open(tmp.path(), PacerMode::Eco, Some(100_000), Some(5)).unwrap();
         assert_eq!(p2.used_in_window(), 65_000);
         assert_eq!(p2.remaining_pct(), 35);
         assert!(!p2.allow_auto_escalation());

@@ -263,7 +263,11 @@ fn sync_staging_back_safely(
         let rel = entry.path().strip_prefix(src_staging)?;
         let rel_norm = rel.to_string_lossy().replace('\\', "/");
 
-        if rel_norm == ".takt" || rel_norm.starts_with(".takt/") || rel_norm == ".git" || rel_norm.starts_with(".git/") {
+        if rel_norm == ".takt"
+            || rel_norm.starts_with(".takt/")
+            || rel_norm == ".git"
+            || rel_norm.starts_with(".git/")
+        {
             if entry.file_type().is_file() {
                 tamper_blocked.push(rel_norm);
             }
@@ -276,7 +280,9 @@ fn sync_staging_back_safely(
             staged_files.insert(rel_norm.clone());
             let dst = dst_project.join(rel);
             let new_bytes = std::fs::read(entry.path())?;
-            let unchanged = std::fs::read(&dst).map(|old| old == new_bytes).unwrap_or(false);
+            let unchanged = std::fs::read(&dst)
+                .map(|old| old == new_bytes)
+                .unwrap_or(false);
             if !unchanged {
                 if let Some(parent) = dst.parent() {
                     std::fs::create_dir_all(parent)?;
@@ -389,8 +395,8 @@ pub async fn run_project_milestone(
     let visible_doc = strip_sealed_v2(&full_doc);
     let visible_plain = format_show_v2(&visible_doc, SetFilter::Visible);
 
-    let arch_md = std::fs::read_to_string(project_dir.join(&rec.architecture_doc))
-        .unwrap_or_default();
+    let arch_md =
+        std::fs::read_to_string(project_dir.join(&rec.architecture_doc)).unwrap_or_default();
 
     let mut attempts = Vec::new();
     let mut feedback: Option<String> = None;
@@ -398,9 +404,7 @@ pub async fn run_project_milestone(
     let max_tries = max_attempts.max(1);
 
     for attempt in 1..=max_tries {
-        let sandbox_root = tempfile::Builder::new()
-            .prefix("takt-builder-")
-            .tempdir()?;
+        let sandbox_root = tempfile::Builder::new().prefix("takt-builder-").tempdir()?;
         let staging_dir = sandbox_root.path().join("workspace");
         let meta_dir = sandbox_root.path().join("brief");
         std::fs::create_dir_all(&staging_dir)?;
@@ -409,7 +413,10 @@ pub async fn run_project_milestone(
         copy_workspace_to_staging(project_dir, &staging_dir)?;
 
         let visible_uat_path = meta_dir.join("visible.uat.json");
-        std::fs::write(&visible_uat_path, serde_json::to_string_pretty(&visible_doc)?)?;
+        std::fs::write(
+            &visible_uat_path,
+            serde_json::to_string_pretty(&visible_doc)?,
+        )?;
 
         let mut task_md = format!(
             "# TAKT Milestone Brief — {} ({})\n\n\
@@ -486,14 +493,8 @@ pub async fn run_project_all(
                 next.id
             );
         }
-        let summary = run_project_milestone(
-            project_dir,
-            &next.id,
-            backend,
-            max_attempts,
-            run_probe,
-        )
-        .await?;
+        let summary =
+            run_project_milestone(project_dir, &next.id, backend, max_attempts, run_probe).await?;
         let ok = summary.accepted;
         results.push(summary);
         if !ok {

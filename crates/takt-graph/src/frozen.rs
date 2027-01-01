@@ -25,11 +25,7 @@ pub struct FrozenSet {
 }
 
 impl FrozenSet {
-    pub fn capture(
-        repo_root: &Path,
-        allow_manifest: bool,
-        extra_globs: &[String],
-    ) -> Result<Self> {
+    pub fn capture(repo_root: &Path, allow_manifest: bool, extra_globs: &[String]) -> Result<Self> {
         let mut frozen_file_hashes: BTreeMap<String, String> = BTreeMap::new();
         let mut inline_tests: HashMap<String, Vec<InlineTestRange>> = HashMap::new();
 
@@ -59,12 +55,12 @@ impl FrozenSet {
                     let h = blake3::hash(&norm).to_hex().to_string();
                     frozen_file_hashes.insert(rel, h);
                 }
-            } else if rel.ends_with(".rs") {
-                if let Ok(src) = std::fs::read_to_string(path) {
-                    let slices = extract_rust_inline_tests(&src);
-                    if !slices.is_empty() {
-                        inline_tests.insert(rel, slices);
-                    }
+            } else if rel.ends_with(".rs")
+                && let Ok(src) = std::fs::read_to_string(path)
+            {
+                let slices = extract_rust_inline_tests(&src);
+                if !slices.is_empty() {
+                    inline_tests.insert(rel, slices);
                 }
             }
         }
@@ -80,13 +76,21 @@ impl FrozenSet {
     }
 
     pub fn is_frozen_file(&self, rel_path: &str) -> bool {
-        let norm = rel_path.trim().replace('\\', "/").trim_start_matches("./").to_string();
+        let norm = rel_path
+            .trim()
+            .replace('\\', "/")
+            .trim_start_matches("./")
+            .to_string();
         is_frozen_path(&norm, self.allow_manifest, &self.extra_globs)
     }
 
     /// Verifies that every inline Rust test slice captured for `rel_path` at loop start
     /// remains present byte-for-byte unchanged in `candidate_content`.
-    pub fn verify_inline_tests_intact(&self, rel_path: &str, candidate_content: &str) -> Result<(), String> {
+    pub fn verify_inline_tests_intact(
+        &self,
+        rel_path: &str,
+        candidate_content: &str,
+    ) -> Result<(), String> {
         let norm_owned = rel_path.trim().replace('\\', "/");
         let norm = norm_owned.trim_start_matches("./");
         let Some(slices) = self.inline_tests.get(norm) else {
@@ -100,7 +104,9 @@ impl FrozenSet {
         let current_slices = extract_rust_inline_tests(&cand_lf);
 
         for captured in slices.iter() {
-            let found = current_slices.iter().any(|current| current.text == captured.text);
+            let found = current_slices
+                .iter()
+                .any(|current| current.text == captured.text);
             if !found {
                 let first_line = captured.text.lines().next().unwrap_or("#[test]");
                 return Err(format!(
@@ -193,10 +199,10 @@ pub fn is_frozen_path(rel_path: &str, allow_manifest: bool, extra_globs: &[Strin
 
 fn has_test_suffix(file_name: &str) -> bool {
     // Matches `*_test.*`, `*.test.*`, `*.spec.*`
-    if let Some((stem, _ext)) = file_name.rsplit_once('.') {
-        if stem.ends_with("_test") || stem.ends_with(".test") || stem.ends_with(".spec") {
-            return true;
-        }
+    if let Some((stem, _ext)) = file_name.rsplit_once('.')
+        && (stem.ends_with("_test") || stem.ends_with(".test") || stem.ends_with(".spec"))
+    {
+        return true;
     }
     false
 }
@@ -206,7 +212,7 @@ pub fn simple_glob_match(pattern: &str, path: &str) -> bool {
     let p = pattern.trim().replace('\\', "/");
     let t = path.trim().replace('\\', "/");
     let pat: Vec<&str> = p.split('/').collect();
-    if pat.iter().any(|s| *s == "**") {
+    if pat.contains(&"**") {
         let segs: Vec<&str> = t.split('/').collect();
         return match_segments(&pat, &segs);
     }
@@ -263,7 +269,10 @@ fn wildcard_match(pat: &[u8], txt: &[u8]) -> bool {
 pub fn extract_rust_inline_tests(source: &str) -> Vec<InlineTestRange> {
     let lf = source.replace("\r\n", "\n");
     let mut parser = Parser::new();
-    if parser.set_language(&tree_sitter_rust::LANGUAGE.into()).is_err() {
+    if parser
+        .set_language(&tree_sitter_rust::LANGUAGE.into())
+        .is_err()
+    {
         return Vec::new();
     }
     let Some(tree) = parser.parse(&lf, None) else {
@@ -293,7 +302,10 @@ fn collect_rust_test_nodes(container: Node<'_>, bytes: &[u8], out: &mut Vec<Inli
                 if children[j].kind() == "attribute_item" {
                     let attr_txt = children[j].utf8_text(bytes).unwrap_or("");
                     let compact: String = attr_txt.chars().filter(|c| !c.is_whitespace()).collect();
-                    if compact.contains("cfg(test)") || compact.contains("cfg(all(test,") || compact.contains(",test))") {
+                    if compact.contains("cfg(test)")
+                        || compact.contains("cfg(all(test,")
+                        || compact.contains(",test))")
+                    {
                         is_cfg_test = true;
                     }
                     if compact == "#[test]"
@@ -392,7 +404,11 @@ mod tests {
         assert!(is_frozen_path("crates/a/tests/foo.rs", false, &[]));
         assert!(is_frozen_path("Cargo.toml", false, &[]));
         assert!(!is_frozen_path("Cargo.toml", true, &[]));
-        assert!(is_frozen_path("suites/cts.json", false, &["suites/**".into()]));
+        assert!(is_frozen_path(
+            "suites/cts.json",
+            false,
+            &["suites/**".into()]
+        ));
         assert!(!is_frozen_path("src/lib.rs", false, &[]));
 
         let src = "pub fn double(x: i32) -> i32 {\n    todo!()\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn d() { assert_eq!(super::double(21), 42); }\n}\n";
@@ -407,9 +423,17 @@ mod tests {
         let frozen = FrozenSet::capture(tmp.path(), false, &[]).unwrap();
 
         let good_edit = src.replace("todo!()", "x * 2");
-        assert!(frozen.verify_inline_tests_intact("src/lib.rs", &good_edit).is_ok());
+        assert!(
+            frozen
+                .verify_inline_tests_intact("src/lib.rs", &good_edit)
+                .is_ok()
+        );
 
         let tamper_edit = src.replace("42", "22");
-        assert!(frozen.verify_inline_tests_intact("src/lib.rs", &tamper_edit).is_err());
+        assert!(
+            frozen
+                .verify_inline_tests_intact("src/lib.rs", &tamper_edit)
+                .is_err()
+        );
     }
 }

@@ -2,7 +2,9 @@ use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
-use takt_core::{EndpointConfig, Gear, LoopContract, LoopOutcome, PolicyConfig, ProviderKind, TaktConfig};
+use takt_core::{
+    EndpointConfig, Gear, LoopContract, LoopOutcome, PolicyConfig, ProviderKind, TaktConfig,
+};
 use takt_engine::{EngineContext, apply_winning_code, run_loop};
 use takt_git::GitConnector;
 use takt_scars::ScarStore;
@@ -63,7 +65,9 @@ where
                     .map(|(_, b)| b.to_string())
                     .unwrap_or_default();
 
-                let (status, resp_json) = if req_line.starts_with("GET") && req_line.contains("/models") {
+                let (status, resp_json) = if req_line.starts_with("GET")
+                    && req_line.contains("/models")
+                {
                     (
                         "200 OK",
                         serde_json::json!({
@@ -74,7 +78,10 @@ where
                     )
                 } else if req_line.starts_with("POST") && req_line.contains("/chat/completions") {
                     let parsed: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
-                    let is_primer = parsed["max_tokens"].as_u64().map(|n| n <= 16).unwrap_or(false);
+                    let is_primer = parsed["max_tokens"]
+                        .as_u64()
+                        .map(|n| n <= 16)
+                        .unwrap_or(false);
                     let content = if is_primer {
                         "READY".to_string()
                     } else {
@@ -241,15 +248,46 @@ mod tests {
 
     let res = run_loop(&ctx, contract).await.unwrap();
 
-    assert!(res.converged, "Loop should converge! Last err: {}", res.last_oracle_output);
-    assert_eq!(res.winning_gear, Gear::G3Frontier, "§6.11 gear progression must escalate to configured frontier endpoint");
-    assert!(res.ticks >= 3, "Expected AST fail + repeated logic fail -> G3 win");
-    assert!(res.secrets_redacted >= 1, "Airlock must redact embedded secret");
-    assert_eq!(g1_saw_secret.load(Ordering::SeqCst), 0, "Secret leaked to Gear 1!");
-    assert_eq!(g3_saw_secret.load(Ordering::SeqCst), 0, "Secret leaked to Gear 3!");
-    assert!(g3_saw_scar.load(Ordering::SeqCst) >= 1, "Gear 3 capsule must contain Bitemporal Scars!");
-    assert!(g1_saw_full_file.load(Ordering::SeqCst) >= 1, "Editable file must be sent completely in capsule");
-    assert!(res.capsule_tokens_last > 0 && res.capsule_tokens_last <= 131_072, "Capsule must fit endpoint budget");
+    assert!(
+        res.converged,
+        "Loop should converge! Last err: {}",
+        res.last_oracle_output
+    );
+    assert_eq!(
+        res.winning_gear,
+        Gear::G3Frontier,
+        "§6.11 gear progression must escalate to configured frontier endpoint"
+    );
+    assert!(
+        res.ticks >= 3,
+        "Expected AST fail + repeated logic fail -> G3 win"
+    );
+    assert!(
+        res.secrets_redacted >= 1,
+        "Airlock must redact embedded secret"
+    );
+    assert_eq!(
+        g1_saw_secret.load(Ordering::SeqCst),
+        0,
+        "Secret leaked to Gear 1!"
+    );
+    assert_eq!(
+        g3_saw_secret.load(Ordering::SeqCst),
+        0,
+        "Secret leaked to Gear 3!"
+    );
+    assert!(
+        g3_saw_scar.load(Ordering::SeqCst) >= 1,
+        "Gear 3 capsule must contain Bitemporal Scars!"
+    );
+    assert!(
+        g1_saw_full_file.load(Ordering::SeqCst) >= 1,
+        "Editable file must be sent completely in capsule"
+    );
+    assert!(
+        res.capsule_tokens_last > 0 && res.capsule_tokens_last <= 131_072,
+        "Capsule must fit endpoint budget"
+    );
     assert!(res.unified_diff.contains("+    match n {"));
 
     // Verify BLAKE3 cryptographic audit ledger integrity
@@ -264,12 +302,22 @@ mod tests {
     // Apply winning code to repo and verify it passes
     let code = res.winning_code.unwrap();
     apply_winning_code(root, "src/lib.rs", &code).await.unwrap();
-    assert!(!std::fs::read_to_string(root.join("src/lib.rs")).unwrap().contains("todo!()"));
+    assert!(
+        !std::fs::read_to_string(root.join("src/lib.rs"))
+            .unwrap()
+            .contains("todo!()")
+    );
 
     // Verify 1-keystroke Shadow-Ref Time-Travel Rewind restores original `todo!()` state!
     let cp_sha = res.checkpoint_sha.expect("Shadow checkpoint must exist");
-    GitConnector::rewind_to_checkpoint(root, &cp_sha).await.unwrap();
-    assert!(std::fs::read_to_string(root.join("src/lib.rs")).unwrap().contains("todo!()"));
+    GitConnector::rewind_to_checkpoint(root, &cp_sha)
+        .await
+        .unwrap();
+    assert!(
+        std::fs::read_to_string(root.join("src/lib.rs"))
+            .unwrap()
+            .contains("todo!()")
+    );
 }
 
 #[tokio::test]
@@ -336,7 +384,9 @@ async fn speculative_3x_parallel_race_picks_highest_fitness_winner_and_gear0_use
     );
 
     // Apply winning code, then re-run loop -> Law 1 MUST return ALREADY GREEN with 0 ticks / 0 LLM tokens!
-    apply_winning_code(root, "src/lib.rs", &winning).await.unwrap();
+    apply_winning_code(root, "src/lib.rs", &winning)
+        .await
+        .unwrap();
     let g0_contract = LoopContract::new("g0-check", "src/lib.rs", "Verify double(x)", "cargo test");
     let g0_res = run_loop(&ctx, g0_contract).await.unwrap();
     assert_eq!(g0_res.outcome, LoopOutcome::AlreadyGreen);
@@ -416,8 +466,15 @@ async fn hill_climbing_metric_loop_retains_only_improving_mutations_and_supports
 
     let res = run_loop(&ctx, contract).await.unwrap();
     assert!(res.converged);
-    assert_eq!(res.ticks, 3, "Should converge on tick 3 when metric drops to 1.4 <= 2.0");
+    assert_eq!(
+        res.ticks, 3,
+        "Should converge on tick 3 when metric drops to 1.4 <= 2.0"
+    );
     assert_eq!(res.best_metric, Some(1.4));
-    assert_eq!(res.winning_files.len(), 1, "Byte-identical rewrite of frozen tests/bench.rs is dropped silently (§6.2); only src/lib.rs changes");
+    assert_eq!(
+        res.winning_files.len(),
+        1,
+        "Byte-identical rewrite of frozen tests/bench.rs is dropped silently (§6.2); only src/lib.rs changes"
+    );
     assert!(res.winning_code.unwrap().contains("1.4"));
 }

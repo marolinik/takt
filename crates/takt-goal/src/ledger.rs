@@ -242,11 +242,8 @@ impl GoalLedger {
                             new_owner_pid,
                             reply,
                         } => {
-                            let _ = reply.send(db_recover_crash(
-                                &mut conn,
-                                &goal_id,
-                                new_owner_pid,
-                            ));
+                            let _ =
+                                reply.send(db_recover_crash(&mut conn, &goal_id, new_owner_pid));
                         }
                         LedgerOp::VerifyJournal { goal_id, reply } => {
                             let _ = reply.send(db_verify_journal(&conn, &goal_id));
@@ -493,7 +490,12 @@ fn now_utc() -> String {
 
 fn make_goal_id(title: &str) -> String {
     let ts = Utc::now().format("%Y%m%d-%H%M%S");
-    let salt = format!("{}-{:?}-{}", title, std::time::Instant::now(), std::process::id());
+    let salt = format!(
+        "{}-{:?}-{}",
+        title,
+        std::time::Instant::now(),
+        std::process::id()
+    );
     let h = blake3::hash(salt.as_bytes()).to_hex();
     format!("goal-{ts}-{}", &h[..8])
 }
@@ -1150,6 +1152,25 @@ fn db_recover_crash(
         }
     }
 
+    // Terminal and budget-paused states MUST NEVER be silently resurrected into Queued!
+    if matches!(
+        goal.status,
+        GoalStatus::Completed
+            | GoalStatus::Cancelled
+            | GoalStatus::Failed
+            | GoalStatus::PausedBudget
+    ) {
+        let (journal_verified, journal_entries) = db_verify_journal(conn, goal_id)?;
+        return Ok(CrashRecoveryReport {
+            goal_id: goal_id.to_string(),
+            recovered_phases: Vec::new(),
+            preserved_accepted_phases: preserved_guard_hashes.len(),
+            preserved_guard_hashes,
+            journal_verified,
+            journal_entries,
+        });
+    }
+
     goal.spend.crash_recoveries = goal.spend.crash_recoveries.saturating_add(1);
     let spend_json = serde_json::to_string(&goal.spend)?;
     let now = now_utc();
@@ -1168,11 +1189,7 @@ fn db_recover_crash(
             ],
         )?;
     }
-    let next_goal_status = if goal.status == GoalStatus::Completed {
-        GoalStatus::Completed
-    } else {
-        GoalStatus::Queued
-    };
+    let next_goal_status = GoalStatus::Queued;
     tx.execute(
         "UPDATE goals SET status = ?1, spend_json = ?2, active_phase_id = NULL,
                           owner_pid = ?3, parked_until_utc = NULL, park_reason = NULL, updated_at = ?4
@@ -1337,7 +1354,9 @@ fn db_morning_replay(conn: &Connection, goal_id: &str) -> Result<MorningReplayRe
     let completed_phases = accepted_guards.len();
     let total_phases = goal.phases.len();
     let next_action = match goal.status {
-        GoalStatus::Completed => "All phases accepted and BLAKE3 guards sealed. Ready to ship!".into(),
+        GoalStatus::Completed => {
+            "All phases accepted and BLAKE3 guards sealed. Ready to ship!".into()
+        }
         GoalStatus::PausedBudget => format!(
             "Budget circuit breaker tripped ({}). Review spend or raise budget before running `takt resume --goal-id {}`.",
             goal.park_reason.as_deref().unwrap_or("cap reached"),
@@ -1345,7 +1364,9 @@ fn db_morning_replay(conn: &Connection, goal_id: &str) -> Result<MorningReplayRe
         ),
         GoalStatus::ParkedOutage => format!(
             "Parked for provider outage until {}. Run `takt resume --goal-id {}` to resume automatically.",
-            goal.parked_until_utc.as_deref().unwrap_or("backoff expires"),
+            goal.parked_until_utc
+                .as_deref()
+                .unwrap_or("backoff expires"),
             goal.id
         ),
         GoalStatus::PausedHuman => format!(

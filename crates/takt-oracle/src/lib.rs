@@ -175,19 +175,19 @@ pub fn extract_metric_value(output: &str, metric_name: &str) -> Option<f64> {
         r"(?i)(?:{}|BENCH_METRIC|TAKT_METRIC)\s*[:=]\s*([0-9][0-9,_]*(?:\.[0-9]+)?)\s*(ns|µs|us|ms|s)?\b",
         escaped
     );
-    if let Ok(re) = Regex::new(&named_pat) {
-        if let Some(caps) = re.captures_iter(output).last() {
-            let cleaned = caps[1].replace([',', '_'], "");
-            if let Ok(v) = cleaned.parse::<f64>() {
-                let unit = caps.get(2).map(|m| m.as_str());
-                return Some(match unit {
-                    Some("ns") => v / 1_000_000.0,
-                    Some("us") | Some("µs") => v / 1_000.0,
-                    Some("ms") => v,
-                    Some("s") => v * 1_000.0,
-                    _ => v,
-                });
-            }
+    if let Ok(re) = Regex::new(&named_pat)
+        && let Some(caps) = re.captures_iter(output).last()
+    {
+        let cleaned = caps[1].replace([',', '_'], "");
+        if let Ok(v) = cleaned.parse::<f64>() {
+            let unit = caps.get(2).map(|m| m.as_str());
+            return Some(match unit {
+                Some("ns") => v / 1_000_000.0,
+                Some("us") | Some("µs") => v / 1_000.0,
+                Some("ms") => v,
+                Some("s") => v * 1_000.0,
+                _ => v,
+            });
         }
     }
 
@@ -398,7 +398,10 @@ pub async fn run_http_dom_probe(url: &str) -> std::result::Result<(), String> {
     }
     let body = resp.text().await.map_err(|e| e.to_string())?;
     if body.trim().is_empty() {
-        return Err(format!("White-screen detected: empty response body from {}", url));
+        return Err(format!(
+            "White-screen detected: empty response body from {}",
+            url
+        ));
     }
     let lower = body.to_ascii_lowercase();
     for bad_marker in [
@@ -408,7 +411,10 @@ pub async fn run_http_dom_probe(url: &str) -> std::result::Result<(), String> {
         "internal server error",
     ] {
         if lower.contains(bad_marker) {
-            return Err(format!("Runtime error banner detected in DOM: `{}`", bad_marker));
+            return Err(format!(
+                "Runtime error banner detected in DOM: `{}`",
+                bad_marker
+            ));
         }
     }
     Ok(())
@@ -438,9 +444,21 @@ mod tests {
 
     #[test]
     fn extracts_hill_climbing_benchmark_metrics() {
-        assert_eq!(extract_metric_value("result: p99=1.84ms ok", "p99"), Some(1.84));
-        assert_eq!(extract_metric_value("BENCH_METRIC=420.5\n", "latency"), Some(420.5));
-        assert_eq!(extract_metric_value("test bench_hot ... bench:       1,240 ns/iter (+/- 12)", "bench_hot"), Some(1240.0));
+        assert_eq!(
+            extract_metric_value("result: p99=1.84ms ok", "p99"),
+            Some(1.84)
+        );
+        assert_eq!(
+            extract_metric_value("BENCH_METRIC=420.5\n", "latency"),
+            Some(420.5)
+        );
+        assert_eq!(
+            extract_metric_value(
+                "test bench_hot ... bench:       1,240 ns/iter (+/- 12)",
+                "bench_hot"
+            ),
+            Some(1240.0)
+        );
         assert!(is_metric_better(1.8, 4.2, MetricDirection::Minimize));
         assert!(is_metric_better(950.0, 500.0, MetricDirection::Maximize));
     }

@@ -59,11 +59,18 @@ fn production_code_after_an_inline_test_module_is_scanned() {
         .find(|p| p.category == "panic_safety")
         .expect("the three unwraps in `late` must be reported");
     assert_eq!(hit.line, 16, "must point at the first unwrap inside `late`");
-    assert!(hit.summary.starts_with("3 "), "exactly the three production unwraps: {}", hit.summary);
+    assert!(
+        hit.summary.starts_with("3 "),
+        "exactly the three production unwraps: {}",
+        hit.summary
+    );
 }
 
 #[test]
 fn unwraps_inside_a_test_module_are_not_reported() {
     let proposals = scan(TESTS_ONLY);
-    assert!(proposals.iter().all(|p| p.category != "panic_safety"), "{proposals:?}");
+    assert!(
+        proposals.iter().all(|p| p.category != "panic_safety"),
+        "{proposals:?}"
+    );
 }

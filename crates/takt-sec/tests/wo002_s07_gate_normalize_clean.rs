@@ -42,7 +42,16 @@ fn clean_paths_are_returned_unchanged_and_the_result_is_stable() {
 #[test]
 fn paths_that_leave_the_repository_or_name_control_files_are_still_refused() {
     let tmp = tempfile::tempdir().unwrap();
-    for raw in ["../outside.rs", "src/../../outside.rs", "src/../.git/config", ".", "src/.."] {
-        assert!(PolicyGate::normalize_repo_rel(tmp.path(), raw).is_err(), "{raw:?} must be refused");
+    for raw in [
+        "../outside.rs",
+        "src/../../outside.rs",
+        "src/../.git/config",
+        ".",
+        "src/..",
+    ] {
+        assert!(
+            PolicyGate::normalize_repo_rel(tmp.path(), raw).is_err(),
+            "{raw:?} must be refused"
+        );
     }
 }

@@ -36,9 +36,17 @@ fn phase2_cli_memory_cocoon_and_signed_proof_tamper_detection() {
         ])
         .output()
         .unwrap();
-    assert_eq!(add.status.code(), Some(0), "memory add failed: {}", String::from_utf8_lossy(&add.stderr));
+    assert_eq!(
+        add.status.code(),
+        Some(0),
+        "memory add failed: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
     let add_out = String::from_utf8_lossy(&add.stdout);
-    assert!(add_out.contains("secrets_redacted=1"), "expected secret redaction, got: {add_out}");
+    assert!(
+        add_out.contains("secrets_redacted=1"),
+        "expected secret redaction, got: {add_out}"
+    );
 
     let search = Command::new(takt_bin())
         .current_dir(&dir)
@@ -48,8 +56,14 @@ fn phase2_cli_memory_cocoon_and_signed_proof_tamper_detection() {
         .unwrap();
     assert_eq!(search.status.code(), Some(0));
     let search_txt = String::from_utf8_lossy(&search.stdout);
-    assert!(search_txt.contains("Always use WAL mode"), "search missed frame: {search_txt}");
-    assert!(!search_txt.contains(&synthetic_secret), "secret leaked into memory store!");
+    assert!(
+        search_txt.contains("Always use WAL mode"),
+        "search missed frame: {search_txt}"
+    );
+    assert!(
+        !search_txt.contains(&synthetic_secret),
+        "secret leaked into memory store!"
+    );
 
     let stats = Command::new(takt_bin())
         .current_dir(&dir)
@@ -68,7 +82,12 @@ fn phase2_cli_memory_cocoon_and_signed_proof_tamper_detection() {
         .args(["cocoon", "advisor", "--json"])
         .output()
         .unwrap();
-    assert_eq!(adv.status.code(), Some(0), "cocoon advisor failed: {}", String::from_utf8_lossy(&adv.stderr));
+    assert_eq!(
+        adv.status.code(),
+        Some(0),
+        "cocoon advisor failed: {}",
+        String::from_utf8_lossy(&adv.stderr)
+    );
     let av: serde_json::Value = serde_json::from_slice(&adv.stdout).unwrap();
     assert!(av["models"].as_array().unwrap().len() >= 6);
     assert!(!av["top_model_id"].as_str().unwrap_or("").is_empty());
@@ -92,7 +111,35 @@ fn phase2_cli_memory_cocoon_and_signed_proof_tamper_detection() {
         .unwrap();
     assert_eq!(miss.status.code(), Some(1), "missing receipt must exit 1");
 
-    // Seal via real `takt prove . --seal-only --json` under the same TAKT_HOME
+    // WO-010 3.4: `--seal-only` MUST refuse to seal when 0 checks were executed!
+    let zero_seal = Command::new(takt_bin())
+        .current_dir(&dir)
+        .env("TAKT_HOME", &home)
+        .args(["prove", ".", "--seal-only", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        zero_seal.status.code(),
+        Some(1),
+        "prove --seal-only on 0-check repo MUST refuse to seal: stdout={}",
+        String::from_utf8_lossy(&zero_seal.stdout)
+    );
+
+    // Record a passing verification run, then seal via `takt prove . --seal-only --json`
+    // (produces an asymmetric Ed25519 128-hex signature verifiable by public key).
+    let db = takt_build::StudioDb::open(&dir).unwrap();
+    db.save_roast_run(takt_build::RoastRunRecord {
+        id: "roast-phase2-1".into(),
+        project_id: "phase2-app".into(),
+        status: "passed".into(),
+        escapes_found: 0,
+        attacks_ran: 12,
+        proof_hash: None,
+        report_json: "{}".into(),
+        created_at: "2026-12-31T00:00:00Z".into(),
+    })
+    .unwrap();
+
     let seal = Command::new(takt_bin())
         .current_dir(&dir)
         .env("TAKT_HOME", &home)
@@ -102,12 +149,13 @@ fn phase2_cli_memory_cocoon_and_signed_proof_tamper_detection() {
     assert_eq!(
         seal.status.code(),
         Some(0),
-        "prove --seal-only failed: stdout={} stderr={}",
+        "prove --seal-only failed after recorded check run: stdout={} stderr={}",
         String::from_utf8_lossy(&seal.stdout),
         String::from_utf8_lossy(&seal.stderr)
     );
     let sv_seal: serde_json::Value = serde_json::from_slice(&seal.stdout).unwrap();
-    assert_eq!(sv_seal["signature"].as_str().unwrap_or("").len(), 64);
+    assert_eq!(sv_seal["signature"].as_str().unwrap_or("").len(), 128);
+    assert_eq!(sv_seal["public_key_hex"].as_str().unwrap_or("").len(), 64);
 
     let ok = Command::new(takt_bin())
         .current_dir(&dir)

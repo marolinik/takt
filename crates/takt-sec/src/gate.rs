@@ -60,7 +60,7 @@ impl PolicyGate {
     /// - Windows drive-prefixed & drive-relative paths (`C:\x`, `C:/x`, `C:x`)
     /// - parent traversal (`..`) escaping the repository root
     /// - control paths `.git/...`, `.takt/...` (case-insensitive)
-    pub fn check_path_in_repo(_repo_root: &Path, candidate: &Path) -> GateDecision {
+    pub fn check_path_in_repo(repo_root: &Path, candidate: &Path) -> GateDecision {
         let Some(raw) = candidate.to_str() else {
             return GateDecision::Deny("Non-UTF-8 candidate path blocked".into());
         };
@@ -77,7 +77,10 @@ impl PolicyGate {
         // Reject Windows drive prefixes (`C:\...`, `C:/...`, and drive-relative `C:foo.rs`) on every OS.
         let bytes = trimmed.as_bytes();
         if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-            return GateDecision::Deny(format!("Drive-prefixed or drive-relative path blocked: {}", raw));
+            return GateDecision::Deny(format!(
+                "Drive-prefixed or drive-relative path blocked: {}",
+                raw
+            ));
         }
 
         if candidate.is_absolute() {
@@ -91,13 +94,10 @@ impl PolicyGate {
                 continue;
             }
             if seg == ".." {
-                if stack.pop().is_none() {
-                    return GateDecision::Deny(format!(
-                        "Path traversal outside repository blocked: {}",
-                        raw
-                    ));
-                }
-                continue;
+                return GateDecision::Deny(format!(
+                    "Parent traversal `..` blocked in path: {}",
+                    raw
+                ));
             }
             // Reject stray drive colons inside segments on Windows/cross-platform
             if seg.contains(':') {
@@ -129,6 +129,65 @@ impl PolicyGate {
                 "Modifying control path `{}` is not auto-allowed",
                 raw
             ));
+        }
+
+        // Filesystem symlink & canonical containment defense: block any symlink/junction
+        // prefix inside the repository so a repo link cannot redirect writes to `.git/`,
+        // `.takt/`, or outside `repo_root`.
+        let mut cur = repo_root.to_path_buf();
+        for seg in &stack {
+            cur.push(seg);
+            if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+                let is_link = {
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::fs::MetadataExt;
+                        meta.file_type().is_symlink() || (meta.file_attributes() & 0x0400) != 0
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        meta.file_type().is_symlink()
+                    }
+                };
+                if is_link {
+                    return GateDecision::Deny(format!(
+                        "Symlink path component blocked in `{}`",
+                        raw
+                    ));
+                }
+            }
+        }
+        if let Ok(canon_root) = std::fs::canonicalize(repo_root) {
+            let mut probe = cur.as_path();
+            while !probe.exists() {
+                let Some(parent) = probe.parent() else {
+                    break;
+                };
+                if parent == probe {
+                    break;
+                }
+                probe = parent;
+            }
+            if probe.exists()
+                && let Ok(canon_anc) = std::fs::canonicalize(probe)
+            {
+                let Ok(rel_canon) = canon_anc.strip_prefix(&canon_root) else {
+                    return GateDecision::Deny(format!(
+                        "Path `{}` resolves outside repository root",
+                        raw
+                    ));
+                };
+                for comp in rel_canon.components() {
+                    let s = comp.as_os_str().to_string_lossy().to_ascii_lowercase();
+                    let st = s.trim_end_matches(['.', ' ']);
+                    if st == ".git" || s == "git~1" || st == ".takt" || s == "takt~1" {
+                        return GateDecision::Deny(format!(
+                            "Path `{}` resolves into protected control directory",
+                            raw
+                        ));
+                    }
+                }
+            }
         }
 
         GateDecision::AllowAuto
@@ -175,7 +234,11 @@ impl PolicyGate {
             };
             match stripped {
                 Some(s) => s,
-                None => bail!("Path `{}` is outside repository {}", raw, repo_root.display()),
+                None => bail!(
+                    "Path `{}` is outside repository {}",
+                    raw,
+                    repo_root.display()
+                ),
             }
         } else {
             p.to_path_buf()
@@ -184,7 +247,10 @@ impl PolicyGate {
         let s = rel.to_string_lossy().replace('\\', "/");
         let trimmed = match Self::normalize_segments(&s) {
             Some(t) => t,
-            None => bail!("Path `{}` is outside repository or does not name a file", raw),
+            None => bail!(
+                "Path `{}` is outside repository or does not name a file",
+                raw
+            ),
         };
         match Self::check_path_in_repo(repo_root, Path::new(&trimmed)) {
             GateDecision::AllowAuto => Ok(trimmed),

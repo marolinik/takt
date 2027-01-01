@@ -6,7 +6,7 @@
 //! input) each of 6 hostile inputs in its place. Nothing is expected except an
 //! orderly end (no panic, no kill/signal/crash exit code, ends within 5 s).
 
-use crate::{UatCase, UatDoc, UatStep, SetFilter, format_cli_arg, join_rel, norm, read_capped};
+use crate::{SetFilter, UatCase, UatDoc, UatStep, format_cli_arg, join_rel, norm, read_capped};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
@@ -55,7 +55,9 @@ pub fn hostile_inputs() -> Vec<(&'static str, Vec<u8>)> {
         ("long-line", vec![b'a'; 200_000]),
         (
             "other-letters",
-            "\u{00E9} \u{00FC} \u{00A0} \u{3000} z\n".as_bytes().to_vec(),
+            "\u{00E9} \u{00FC} \u{00A0} \u{3000} z\n"
+                .as_bytes()
+                .to_vec(),
         ),
     ]
 }
@@ -155,8 +157,8 @@ fn plan_case_calls(
                 None => own.clone(),
                 Some(name) => format!("\0{name}"),
             };
-            let key = serde_json::to_string(&(&case.files, pre, &a, &stdin_key))
-                .unwrap_or_default();
+            let key =
+                serde_json::to_string(&(&case.files, pre, &a, &stdin_key)).unwrap_or_default();
             if !seen.insert(key) {
                 continue;
             }
@@ -435,7 +437,10 @@ fn run_one_call(
             .map(|l| l.trim())
             .collect::<Vec<_>>()
             .join(" ");
-        return Some(("panic".into(), truncate_chars(&joined, PROBE_SAID_MAX_CHARS)));
+        return Some((
+            "panic".into(),
+            truncate_chars(&joined, PROBE_SAID_MAX_CHARS),
+        ));
     }
 
     if is_system_killed(&exit_status) {
@@ -488,14 +493,16 @@ pub fn run_probe_with_workers(
         })
         .collect();
 
-    let hostile_input_map: BTreeMap<&'static str, Vec<u8>> =
-        hostile_inputs().into_iter().collect();
+    let hostile_input_map: BTreeMap<&'static str, Vec<u8>> = hostile_inputs().into_iter().collect();
 
     let default_workers = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
         .clamp(2, 8);
-    let workers = workers_override.unwrap_or(default_workers).clamp(1, 16).min(planned);
+    let workers = workers_override
+        .unwrap_or(default_workers)
+        .clamp(1, 16)
+        .min(planned);
 
     let start = Instant::now();
     let budget = Duration::from_secs(PROBE_BUDGET_SECS);
@@ -567,7 +574,11 @@ fn cut_json_args(args: &[String], max_chars: usize) -> String {
 }
 
 /// Formats up to `limit` dying calls for human output and repair prompts (SPEC-5 §1.5).
-pub fn format_probe_calls_detail(calls: &[ProbeDiedCall], total_died: usize, limit: usize) -> String {
+pub fn format_probe_calls_detail(
+    calls: &[ProbeDiedCall],
+    total_died: usize,
+    limit: usize,
+) -> String {
     let mut out = String::new();
     for row in calls.iter().take(limit) {
         out.push_str(&format!("---- dies: {} step {} ----\n", row.from, row.step));
@@ -592,7 +603,11 @@ pub fn format_probe_calls_detail(calls: &[ProbeDiedCall], total_died: usize, lim
 pub fn format_probe_human(report: &ProbeReport, limit: usize) -> String {
     let mut out = format!("probe: {} calls, {} died\n", report.ran, report.died);
     if !report.calls.is_empty() {
-        out.push_str(&format_probe_calls_detail(&report.calls, report.died, limit));
+        out.push_str(&format_probe_calls_detail(
+            &report.calls,
+            report.died,
+            limit,
+        ));
     }
     out
 }

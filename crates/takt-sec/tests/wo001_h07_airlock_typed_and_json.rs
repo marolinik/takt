@@ -24,14 +24,22 @@ fn secrets_in_typed_constants_are_redacted() {
         assert!(out.count >= 1, "count must reflect the redaction in: {src}");
     }
     let out = SecretAirlock::redact(&format!("pub const MY_API_KEY: &str = \"{SECRET}\";"));
-    assert!(out.sanitized.contains("MY_API_KEY"), "the identifier must survive: {}", out.sanitized);
+    assert!(
+        out.sanitized.contains("MY_API_KEY"),
+        "the identifier must survive: {}",
+        out.sanitized
+    );
 }
 
 #[test]
 fn password_fields_with_symbols_are_redacted() {
     let src = r#"pub const CFG: Config = Config { db_password: "Tr0ub4dor&3-prod-2026!" };"#;
     let out = SecretAirlock::redact(src);
-    assert!(!out.sanitized.contains("Tr0ub4dor&3-prod-2026!"), "leaked: {}", out.sanitized);
+    assert!(
+        !out.sanitized.contains("Tr0ub4dor&3-prod-2026!"),
+        "leaked: {}",
+        out.sanitized
+    );
     assert!(out.sanitized.contains("db_password"));
 }
 
@@ -45,7 +53,12 @@ fn redaction_inside_a_json_string_keeps_the_json_valid() {
     let parsed: serde_json::Value =
         serde_json::from_str(&out.sanitized).expect("redaction must not break the JSON document");
     assert_eq!(parsed["messages"][0]["role"], "user");
-    assert!(parsed["messages"][0]["content"].as_str().unwrap().starts_with("deploy with PROD_API_KEY="));
+    assert!(
+        parsed["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("deploy with PROD_API_KEY=")
+    );
 }
 
 #[test]

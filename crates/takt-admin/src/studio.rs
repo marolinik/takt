@@ -61,7 +61,12 @@ impl JobRegistry {
         }
     }
 
-    pub fn start(&self, kind: &str, target: impl Into<String>, initial_msg: impl Into<String>) -> String {
+    pub fn start(
+        &self,
+        kind: &str,
+        target: impl Into<String>,
+        initial_msg: impl Into<String>,
+    ) -> String {
         let target_s = target.into();
         let initial_s = initial_msg.into();
         let id = make_build_id(&format!("{kind}-{target_s}"));
@@ -100,7 +105,11 @@ impl JobRegistry {
         flag.store(true, Ordering::Relaxed);
         self.push(
             id,
-            LiveLogEvent::new("cancelled", "Stop requested — halting after current step...", None),
+            LiveLogEvent::new(
+                "cancelled",
+                "Stop requested — halting after current step...",
+                None,
+            ),
         );
         true
     }
@@ -215,7 +224,11 @@ pub fn browse_directory(path: &Path) -> Result<Value> {
                     continue;
                 }
                 let is_git = p.join(".git").exists();
-                let is_takt_project = p.join(".takt").join("project").join("project.json").exists();
+                let is_takt_project = p
+                    .join(".takt")
+                    .join("project")
+                    .join("project.json")
+                    .exists();
                 let has_takt_build = p.join(".takt").join("build").is_dir();
                 folders.push(json!({
                     "name": name,
@@ -314,10 +327,18 @@ fn collect_tree_rec(
             }
             collect_tree_rec(root, &path, git_map, out);
         } else if ft.is_file() {
-            let Ok(rel) = path.strip_prefix(root) else { continue };
+            let Ok(rel) = path.strip_prefix(root) else {
+                continue;
+            };
             let rel_s = rel.to_string_lossy().replace('\\', "/");
-            // Never expose raw sealed test files through the file viewer while locked!
-            if rel_s.contains("/sealed/") {
+            let low = rel_s.to_ascii_lowercase();
+            // Never expose raw sealed test files (takt-uat/1 `/sealed/` or takt-uat/2
+            // `.takt/project/milestones/*.uat.json` and `.takt/project/guards/*.uat.json`)!
+            if low.contains("/sealed/")
+                || low.starts_with(".takt/project/milestones/")
+                || low.starts_with(".takt/project/guards/")
+                || (low.starts_with(".takt/") && low.ends_with(".uat.json"))
+            {
                 continue;
             }
             let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
@@ -333,18 +354,22 @@ fn collect_tree_rec(
 
 pub fn read_safe_file(dir: &Path, rel_path: &str) -> Result<Value> {
     let clean = rel_path.trim().replace('\\', "/");
+    let low = clean.to_ascii_lowercase();
     if clean.is_empty()
         || clean.starts_with('/')
         || clean.contains(':')
         || clean.split('/').any(|s| s == "..")
-        || clean.contains("/sealed/")
+        || low.contains("/sealed/")
+        || low.starts_with(".takt/project/milestones/")
+        || low.starts_with(".takt/project/guards/")
+        || (low.starts_with(".takt/") && low.ends_with(".uat.json"))
     {
         bail!("invalid or restricted file path `{rel_path}`");
     }
     let canon_dir = std::fs::canonicalize(dir).with_context(|| "invalid base dir")?;
     let target = canon_dir.join(&clean);
-    let canon_target = std::fs::canonicalize(&target)
-        .with_context(|| format!("file not found: `{clean}`"))?;
+    let canon_target =
+        std::fs::canonicalize(&target).with_context(|| format!("file not found: `{clean}`"))?;
     if !canon_target.starts_with(&canon_dir) {
         bail!("path escapes project directory");
     }
@@ -494,10 +519,7 @@ pub fn git_status_report(dir: &Path) -> Result<Value> {
     }
 
     let mut commits = Vec::new();
-    if let Ok((0, log_out, _)) = run_git(
-        dir,
-        &["log", "-n", "15", "--pretty=format:%h\t%cr\t%s"],
-    ) {
+    if let Ok((0, log_out, _)) = run_git(dir, &["log", "-n", "15", "--pretty=format:%h\t%cr\t%s"]) {
         for line in log_out.lines() {
             let mut parts = line.splitn(3, '\t');
             let hash = parts.next().unwrap_or("").trim();
@@ -752,7 +774,10 @@ pub fn git_checkout_branch(dir: &Path, branch: &str, create: bool) -> Result<Val
     };
     let (code, stdout, stderr) = run_git(dir, &args)?;
     if code != 0 {
-        bail!("git checkout failed: {}", format!("{stdout} {stderr}").trim());
+        bail!(
+            "git checkout failed: {}",
+            format!("{stdout} {stderr}").trim()
+        );
     }
     Ok(json!({
         "ok": true,
@@ -780,9 +805,17 @@ pub fn git_create_worktree(dir: &Path, branch: &str, custom_path: Option<&str>) 
     }
     let wt_str = wt_path.to_string_lossy().to_string();
     // Check if branch already exists; if so attach it, otherwise create `-b`
-    let branch_exists = run_git(dir, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{clean_branch}")])
-        .map(|(c, _, _)| c == 0)
-        .unwrap_or(false);
+    let branch_exists = run_git(
+        dir,
+        &[
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{clean_branch}"),
+        ],
+    )
+    .map(|(c, _, _)| c == 0)
+    .unwrap_or(false);
     let args: Vec<&str> = if branch_exists {
         vec!["worktree", "add", &wt_str, clean_branch]
     } else {
@@ -790,7 +823,10 @@ pub fn git_create_worktree(dir: &Path, branch: &str, custom_path: Option<&str>) 
     };
     let (code, stdout, stderr) = run_git(dir, &args)?;
     if code != 0 {
-        bail!("git worktree add failed: {}", format!("{stdout} {stderr}").trim());
+        bail!(
+            "git worktree add failed: {}",
+            format!("{stdout} {stderr}").trim()
+        );
     }
     Ok(json!({
         "ok": true,
@@ -800,7 +836,12 @@ pub fn git_create_worktree(dir: &Path, branch: &str, custom_path: Option<&str>) 
     }))
 }
 
-pub fn git_push_branch(dir: &Path, remote: &str, branch: Option<&str>, confirmed: bool) -> Result<Value> {
+pub fn git_push_branch(
+    dir: &Path,
+    remote: &str,
+    branch: Option<&str>,
+    confirmed: bool,
+) -> Result<Value> {
     if !confirmed {
         bail!("git push requires explicit confirmation (`confirmed: true`)");
     }
@@ -862,8 +903,8 @@ pub fn git_create_pr(
         && ver.valid
     {
         full_body.push_str(&format!(
-            "\n\n---\n### TAKT Signed Proof Receipt\n- **Status:** VERIFIED (`takt-proof/2`)\n- **Signing Key ID:** `{}`\n- **Locked Guards Verified:** {}\n- **Replay locally:** `takt verify .`\n",
-            ver.key_id, ver.guards_verified
+            "\n\n---\n### TAKT Signed Proof Receipt\n- **Status:** VERIFIED (`takt-proof/3`, Ed25519)\n- **Signing Key ID:** `{}`\n- **Public Key:** `{}`\n- **Locked Guards Verified:** {}\n- **Replay locally:** `takt verify . --pubkey {}`\n",
+            ver.key_id, ver.public_key_hex, ver.guards_verified, ver.public_key_hex
         ));
     }
     let out = Command::new("gh")
@@ -882,11 +923,16 @@ pub fn git_create_pr(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
-        .with_context(|| "failed running `gh pr create` (is GitHub CLI `gh` installed and authenticated?)")?;
+        .with_context(
+            || "failed running `gh pr create` (is GitHub CLI `gh` installed and authenticated?)",
+        )?;
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
     if !out.status.success() {
-        bail!("gh pr create failed: {}", format!("{stdout} {stderr}").trim());
+        bail!(
+            "gh pr create failed: {}",
+            format!("{stdout} {stderr}").trim()
+        );
     }
     Ok(json!({
         "ok": true,
@@ -1020,7 +1066,9 @@ impl AppPreviewManager {
                     extra_env = t.env;
                     t.start_cmd
                 }
-                Err(_) => bail!("no runnable server entrypoint found (build at least M1 or open a web app folder)"),
+                Err(_) => bail!(
+                    "no runnable server entrypoint found (build at least M1 or open a web app folder)"
+                ),
             },
         };
 
@@ -1059,13 +1107,24 @@ impl AppPreviewManager {
         let mut child = SupervisedProcess::spawn(cmd, true, 0)
             .with_context(|| format!("failed launching `{program}`"))?;
 
-        let wait_secs = if program.eq_ignore_ascii_case("cargo") { 30 } else { 12 };
+        let wait_secs = if program.eq_ignore_ascii_case("cargo") {
+            30
+        } else {
+            12
+        };
         let deadline = Instant::now() + Duration::from_secs(wait_secs);
         let mut ready = false;
         while Instant::now() < deadline {
             if let Ok(Some(st)) = child.try_wait() {
                 let tail = std::fs::read_to_string(&stderr_log).unwrap_or_default();
-                let tail_short: String = tail.chars().rev().take(800).collect::<String>().chars().rev().collect();
+                let tail_short: String = tail
+                    .chars()
+                    .rev()
+                    .take(800)
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect();
                 bail!("app exited early ({st}): {tail_short}");
             }
             if probe_loopback_http(port, &health_path) {
@@ -1318,14 +1377,13 @@ pub fn build_roast_autopsy_card(
     let headline = if clean {
         format!("{attacks_ran}/{attacks_ran} ATTACKS SURVIVED · 0 ESCAPES")
     } else {
-        format!("{escapes_found} ESCAPE{} CAUGHT IN LIVE BREAK-IT", if escapes_found == 1 { "" } else { "S" })
+        format!(
+            "{escapes_found} ESCAPE{} CAUGHT IN LIVE BREAK-IT",
+            if escapes_found == 1 { "" } else { "S" }
+        )
     };
     let survived = attacks_ran.saturating_sub(escapes_found);
-    let short_hash: String = proof_hash
-        .unwrap_or("unsealed")
-        .chars()
-        .take(18)
-        .collect();
+    let short_hash: String = proof_hash.unwrap_or("unsealed").chars().take(18).collect();
 
     let mut rows_svg = String::new();
     for (i, line) in highlights.iter().take(4).enumerate() {
@@ -1614,10 +1672,14 @@ mod tests {
 
     #[test]
     fn doctor_report_ssrf_probe_and_roast_card() {
-        assert_eq!(slugify_project_prompt("Build a Mini-Linear App!"), "build-a-mini-linear-app");
+        assert_eq!(
+            slugify_project_prompt("Build a Mini-Linear App!"),
+            "build-a-mini-linear-app"
+        );
 
         // Cloud metadata SSRF must be rejected before connecting!
-        let err = probe_openai_endpoint_models("http://169.254.169.254/latest/meta-data").unwrap_err();
+        let err =
+            probe_openai_endpoint_models("http://169.254.169.254/latest/meta-data").unwrap_err();
         assert!(err.to_string().contains("SSRF blocked"), "got: {err}");
 
         let tmp = tempfile::tempdir().unwrap();

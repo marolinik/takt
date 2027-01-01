@@ -12,9 +12,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use takt_build::{
-    LiveLogEvent, MilestoneBuildOptions, StackProfile, add_milestone,
-    build_milestone_self_healing, init_project, load_project_scars,
-    regenerate_milestone_uat_with_llm,
+    LiveLogEvent, MilestoneBuildOptions, StackProfile, add_milestone, build_milestone_self_healing,
+    init_project, load_project_scars, regenerate_milestone_uat_with_llm,
 };
 use takt_core::{ProviderKind, TaktConfig};
 
@@ -64,7 +63,8 @@ impl MockOpenAiServer {
                                 Ok(n) => {
                                     buf.extend_from_slice(&tmp[..n]);
                                     if header_end.is_none()
-                                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                                        && let Some(pos) =
+                                            buf.windows(4).position(|w| w == b"\r\n\r\n")
                                     {
                                         header_end = Some(pos + 4);
                                         let hdr = String::from_utf8_lossy(&buf[..pos]);
@@ -260,11 +260,14 @@ async fn s1_self_heal_captures_stderr_ratchets_regressions_diagnoses_thrash_and_
         }
         match n {
             // Attempt 1: SyntaxError -> must capture Python stderr!
-            1 => "=== FILE: app.py ===\ndef broken_syntax(:\n    pass\n=== END FILE ===".to_string(),
+            1 => {
+                "=== FILE: app.py ===\ndef broken_syntax(:\n    pass\n=== END FILE ===".to_string()
+            }
             // Attempt 2: Partial working server (/health works, /api/items returns 404) -> best snapshot!
             2 => format!("=== FILE: app.py ===\n{PARTIAL_SERVER_PY}\n=== END FILE ==="),
             // Attempt 3: Regression (breaks startup!) -> ratchet MUST restore Attempt 2!
-            3 => "=== FILE: app.py ===\nraise RuntimeError('regression_boom')\n=== END FILE ===".to_string(),
+            3 => "=== FILE: app.py ===\nraise RuntimeError('regression_boom')\n=== END FILE ==="
+                .to_string(),
             // Attempt 4: Still missing /api/items (triggers thrash -> Root-Cause Analyst!)
             4 => format!("=== FILE: app.py ===\n{PARTIAL_SERVER_PY}\n=== END FILE ==="),
             // Attempt 5: Receives Root-Cause Diagnosis and converges to green!
@@ -275,7 +278,13 @@ async fn s1_self_heal_captures_stderr_ratchets_regressions_diagnoses_thrash_and_
     let tmp = tempfile::tempdir().unwrap();
     let proj_dir = tmp.path().join("selfheal-demo");
     std::fs::create_dir_all(&proj_dir).unwrap();
-    init_project(&proj_dir, "selfheal-demo", StackProfile::PythonFastapi, "Item tracker").unwrap();
+    init_project(
+        &proj_dir,
+        "selfheal-demo",
+        StackProfile::PythonFastapi,
+        "Item tracker",
+    )
+    .unwrap();
 
     let uat_path = tmp.path().join("m1.uat.json");
     let uat = serde_json::json!({
@@ -328,7 +337,15 @@ async fn s1_self_heal_captures_stderr_ratchets_regressions_diagnoses_thrash_and_
         ]
     });
     std::fs::write(&uat_path, serde_json::to_string_pretty(&uat).unwrap()).unwrap();
-    add_milestone(&proj_dir, "M1", "Items API", "Health + items CRUD with SQLite", vec![], Some(&uat_path)).unwrap();
+    add_milestone(
+        &proj_dir,
+        "M1",
+        "Items API",
+        "Health + items CRUD with SQLite",
+        vec![],
+        Some(&uat_path),
+    )
+    .unwrap();
 
     let events: Arc<Mutex<Vec<LiveLogEvent>>> = Arc::new(Mutex::new(Vec::new()));
     let ev_cb = Arc::clone(&events);
@@ -346,21 +363,47 @@ async fn s1_self_heal_captures_stderr_ratchets_regressions_diagnoses_thrash_and_
     .await
     .unwrap();
 
-    assert!(rep.accepted, "self-healing loop must converge and accept M1");
+    assert!(
+        rep.accepted,
+        "self-healing loop must converge and accept M1"
+    );
     assert_eq!(rep.attempts, 5);
-    assert!(saw_stderr_in_prompt.load(Ordering::SeqCst), "server stderr SyntaxError must reach repair prompt");
-    assert!(saw_diagnosis_in_prompt.load(Ordering::SeqCst), "Root-Cause Analyst diagnosis must reach builder after thrash");
+    assert!(
+        saw_stderr_in_prompt.load(Ordering::SeqCst),
+        "server stderr SyntaxError must reach repair prompt"
+    );
+    assert!(
+        saw_diagnosis_in_prompt.load(Ordering::SeqCst),
+        "Root-Cause Analyst diagnosis must reach builder after thrash"
+    );
 
-    let stages: Vec<String> = events.lock().unwrap().iter().map(|e| e.stage.clone()).collect();
-    assert!(stages.contains(&"ratchet".to_string()), "expected ratchet restore event: {stages:?}");
-    assert!(stages.contains(&"diagnose".to_string()), "expected root-cause diagnose event: {stages:?}");
+    let stages: Vec<String> = events
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|e| e.stage.clone())
+        .collect();
+    assert!(
+        stages.contains(&"ratchet".to_string()),
+        "expected ratchet restore event: {stages:?}"
+    );
+    assert!(
+        stages.contains(&"diagnose".to_string()),
+        "expected root-cause diagnose event: {stages:?}"
+    );
 
     let scars = load_project_scars(&proj_dir);
-    assert!(!scars.is_empty(), "self-heal resolution must persist project scar");
+    assert!(
+        !scars.is_empty(),
+        "self-heal resolution must persist project scar"
+    );
 
     // Once M1 is ACCEPTED & GUARD LOCKED, regenerating its contract MUST be refused!
     let regen_err = regenerate_milestone_uat_with_llm(&proj_dir, "M1", &cfg, None, &|_| {}).await;
-    assert!(regen_err.is_err(), "cannot regenerate contract of locked milestone");
+    assert!(
+        regen_err.is_err(),
+        "cannot regenerate contract of locked milestone"
+    );
 }
 
 #[tokio::test]
@@ -418,7 +461,13 @@ async fn s2_self_heal_contract_audit_heals_broken_unlocked_contract_without_weak
     let tmp = tempfile::tempdir().unwrap();
     let proj_dir = tmp.path().join("contract-heal-demo");
     std::fs::create_dir_all(&proj_dir).unwrap();
-    init_project(&proj_dir, "contract-heal-demo", StackProfile::PythonFastapi, "Items API at /api/items").unwrap();
+    init_project(
+        &proj_dir,
+        "contract-heal-demo",
+        StackProfile::PythonFastapi,
+        "Items API at /api/items",
+    )
+    .unwrap();
 
     // Deliberately broken unlocked contract calling `/api/wrong`
     let bad_uat_path = tmp.path().join("bad_m1.uat.json");
@@ -450,8 +499,20 @@ async fn s2_self_heal_contract_audit_heals_broken_unlocked_contract_without_weak
             }
         ]
     });
-    std::fs::write(&bad_uat_path, serde_json::to_string_pretty(&bad_uat).unwrap()).unwrap();
-    add_milestone(&proj_dir, "M1", "Items API", "Serve /api/items", vec![], Some(&bad_uat_path)).unwrap();
+    std::fs::write(
+        &bad_uat_path,
+        serde_json::to_string_pretty(&bad_uat).unwrap(),
+    )
+    .unwrap();
+    add_milestone(
+        &proj_dir,
+        "M1",
+        "Items API",
+        "Serve /api/items",
+        vec![],
+        Some(&bad_uat_path),
+    )
+    .unwrap();
 
     let cfg = mock.config();
     let opts = MilestoneBuildOptions {
@@ -464,6 +525,9 @@ async fn s2_self_heal_contract_audit_heals_broken_unlocked_contract_without_weak
         .await
         .unwrap();
 
-    assert!(rep.accepted, "M1 should accept immediately after contract audit heals /api/wrong -> /api/items");
+    assert!(
+        rep.accepted,
+        "M1 should accept immediately after contract audit heals /api/wrong -> /api/items"
+    );
     assert!(rep.contract_healed, "contract_healed flag must be true");
 }

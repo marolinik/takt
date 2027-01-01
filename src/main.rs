@@ -3,8 +3,8 @@ use clap::{Parser, Subcommand, error::ErrorKind};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use takt_core::{
-    AltitudeMode, ContractMeta, EnvIntrospection, Gear, LoopContract, LoopOutcome,
-    MetricDirection, MetricTarget, PolicyConfig, RatchetMode, TaktConfig, ThermalGovernor,
+    AltitudeMode, ContractMeta, EnvIntrospection, Gear, LoopContract, LoopOutcome, MetricDirection,
+    MetricTarget, PolicyConfig, RatchetMode, TaktConfig, ThermalGovernor,
 };
 use takt_engine::{
     EngineContext, apply_winning_files_checked, run_loop, scan_janitor_proposals, warm_shadow,
@@ -196,13 +196,9 @@ enum Commands {
         action: ScarCommands,
     },
     /// List invisible Git Shadow Ref checkpoints or rewind workspace in 1 command
-    Rewind {
-        target: Option<String>,
-    },
+    Rewind { target: Option<String> },
     /// Test the quarantined Web-to-Fact Distillation Pipeline
-    Search {
-        query: String,
-    },
+    Search { query: String },
     /// Pull a GitHub/GitLab issue safely through Untrusted<T> into an executable Loop Contract
     Pull {
         issue: u64,
@@ -321,10 +317,16 @@ enum Commands {
         #[arg(long)]
         card: Option<PathBuf>,
     },
-    /// Verify a cryptographically signed TAKT_PROOF.json receipt against disk state & OS keystore
+    /// Verify an asymmetrically signed Ed25519 TAKT_PROOF.json receipt offline against disk state
     Verify {
         /// Target directory or TAKT_PROOF.json file (defaults to current folder)
         target: Option<PathBuf>,
+        /// Pin one or more trusted 64-hex Ed25519 public keys (also reads TAKT_TRUSTED_PUBKEYS / .takt/trusted-signers.json)
+        #[arg(long = "pubkey")]
+        pubkeys: Vec<String>,
+        /// Enforce pinned signer verification (fail closed if no trusted pubkey is configured)
+        #[arg(long, default_value_t = false)]
+        ci: bool,
         /// Emit a ready-to-post GitHub PR Proof Markdown badge & table
         #[arg(long, default_value_t = false)]
         pr_comment: bool,
@@ -379,6 +381,12 @@ enum Commands {
         /// Goal ID recorded in .takt/goals.db
         #[arg(long = "goal-id")]
         goal_id: String,
+        /// Immediately execute pending phases after recovery using the configured model
+        #[arg(long, default_value_t = false)]
+        run: bool,
+        /// Optional test/verification oracle command run after every phase
+        #[arg(long)]
+        oracle: Option<String>,
         /// Output machine-readable JSON
         #[arg(long, default_value_t = false)]
         json: bool,
@@ -393,8 +401,11 @@ enum Commands {
         #[command(subcommand)]
         action: PackCommands,
     },
-    /// Run the 30-second zero-API-key Break-It -> Auto-Heal -> BLAKE3 Seal interactive demo
+    /// Run the live Break-It -> Auto-Heal (configured model) -> Ed25519 Seal demo (or `--replay` without LLM)
     Demo {
+        /// Deterministic scripted replay without calling an LLM (clearly labeled on screen)
+        #[arg(long, default_value_t = false)]
+        replay: bool,
         #[arg(long, default_value_t = false)]
         json: bool,
     },
@@ -468,8 +479,11 @@ enum DecideCommands {
         #[arg(long, default_value_t = false)]
         json: bool,
     },
-    /// Run the locked offline routing + prompt-injection evaluation gate
+    /// Run the locked offline + 23-prompt held-out unseen routing & injection evaluation gate
     Eval {
+        /// Also evaluate the 23 unseen non-keyword prompts against the live configured local model
+        #[arg(long, default_value_t = false)]
+        live: bool,
         #[arg(long, default_value_t = false)]
         json: bool,
     },
@@ -477,7 +491,7 @@ enum DecideCommands {
 
 #[derive(Subcommand)]
 enum GoalCommands {
-    /// Create a new transactional /goal in .takt/goals.db with hard token/USD/wall-clock caps
+    /// Create and immediately execute a transactional /goal in .takt/goals.db with hard token/USD/wall-clock caps
     Start {
         objective: String,
         #[arg(long)]
@@ -491,6 +505,23 @@ enum GoalCommands {
         max_cost: f64,
         #[arg(long, default_value_t = 2_000_000)]
         max_tokens: u64,
+        /// Optional test/verification oracle command executed after each phase
+        #[arg(long)]
+        oracle: Option<String>,
+        /// Queue the goal in .takt/goals.db without running phases immediately
+        #[arg(long, default_value_t = false)]
+        queue_only: bool,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Execute pending phases of an existing /goal using the configured LLM & mandatory guard sweeps
+    Run {
+        goal_id: String,
+        /// Optional test/verification oracle command executed after each phase
+        #[arg(long)]
+        oracle: Option<String>,
+        #[arg(long, default_value_t = 64)]
+        max_steps: usize,
         #[arg(long, default_value_t = false)]
         json: bool,
     },
@@ -567,7 +598,7 @@ enum MemoryCommands {
     },
     /// Forget a memory frame by ID
     Forget { id: String },
-    /// Export active .mind frames to a local encrypted portable archive (BLAKE3 KDF + Encrypt-then-MAC)
+    /// Export active .mind frames to a local encrypted portable archive (PBKDF2-HMAC-SHA256 + ChaCha20-Poly1305 AEAD)
     Export {
         out: PathBuf,
         #[arg(long)]
@@ -603,10 +634,32 @@ enum CocoonCommands {
         #[arg(long, default_value_t = false)]
         json: bool,
     },
-    /// Download and SHA-256 verify official Apache-2.0 kvark-cocoon v0.9.0
+    /// Download and SHA-256 verify official Apache-2.0 kvark-cocoon
     Install {
         #[arg(long, default_value_t = false)]
         force: bool,
+    },
+    /// Start Kvark Cocoon locally with Sparkle 2.2 (or custom URI), stream download progress, and bind gear1_local
+    Start {
+        /// Optional HF URI (auto-selects recommended Sparkle 2.2 variant for your GPU if omitted)
+        #[arg(long)]
+        model: Option<String>,
+        /// Context window length passed to cocoon-serve --max-seq (must fit TAKT's 32K prompt budget)
+        #[arg(long, default_value_t = 32_768)]
+        max_seq: usize,
+        /// Optional loopback port (defaults to an available ephemeral port)
+        #[arg(long)]
+        port: Option<u16>,
+        /// Do not update ~/.takt/takt.toml and OS KeyStore gear1_local after start
+        #[arg(long, default_value_t = false)]
+        no_bind: bool,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Stop a locally started Kvark Cocoon sidecar
+    Stop {
+        #[arg(long, default_value_t = false)]
+        json: bool,
     },
 }
 
@@ -822,14 +875,37 @@ fn real_main() {
     let cli = match Cli::try_parse() {
         Ok(c) => c,
         Err(e) => {
-            let is_info = matches!(
-                e.kind(),
-                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
-            );
+            let is_info = matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion);
             let _ = e.print();
             std::process::exit(if is_info { 0 } else { 64 });
         }
     };
+
+    // Handle closed stdout pipe (`takt ... | head`) cleanly on one-shot CLI commands ONLY
+    // (never alter pipe/socket error semantics for long-running daemons: studio/gateway/relay/lsp/watch).
+    let is_daemon = matches!(
+        cli.cmd,
+        Some(
+            Commands::Studio { .. }
+                | Commands::Gateway { .. }
+                | Commands::Relay { .. }
+                | Commands::Lsp
+                | Commands::Watch { .. }
+        )
+    );
+    if !is_daemon {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let msg = info.to_string();
+            if msg.contains("BrokenPipe")
+                || msg.contains("failed printing to stdout")
+                || msg.contains("The pipe is being closed")
+            {
+                std::process::exit(0);
+            }
+            prev(info);
+        }));
+    }
 
     if let Some(Commands::Uat { action }) = cli.cmd {
         std::process::exit(cmd_uat(action));
@@ -873,7 +949,12 @@ async fn run_cli(cli: Cli) -> Result<i32> {
     if let Some(Commands::Project { action }) = cli.cmd {
         return Box::pin(cmd_project(action, cli.sovereign)).await;
     }
-    if let Some(Commands::Studio { port, no_open, browser }) = cli.cmd {
+    if let Some(Commands::Studio {
+        port,
+        no_open,
+        browser,
+    }) = cli.cmd
+    {
         let workspace = std::env::current_dir()?;
         takt_admin::run_studio_server(workspace, port, no_open, browser).await?;
         return Ok(0);
@@ -900,33 +981,57 @@ async fn run_cli(cli: Cli) -> Result<i32> {
                 Some(d) => d,
                 None => std::env::current_dir()?,
             };
-            let verdict = if takt_uat::has_local_browser() {
-                "PASSED"
-            } else {
-                "DEGRADED_NO_BROWSER"
-            };
-            let receipt = takt_build::seal_project_proof(&target_dir, verdict, None)?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&receipt)?);
-            } else {
-                println!(
-                    "SEALED {} | key_id={} | sig={}",
-                    receipt.payload.project_name,
-                    receipt.key_id,
-                    &receipt.signature[..16]
-                );
+            // Consult latest recorded roast run in `.takt/studio.db` (if any); still refuses
+            // when 0 checks were executed or when the latest run had >0 escapes.
+            let latest_roast = takt_build::StudioDb::open(&target_dir)
+                .ok()
+                .and_then(|db| db.list_roast_runs("", 1).ok())
+                .and_then(|mut v| v.pop())
+                .filter(|r| r.attacks_ran > 0)
+                .map(|r| (r.attacks_ran, r.escapes_found));
+            match takt_build::seal_project_proof(&target_dir, "NOT_APPLICABLE", latest_roast) {
+                Ok(receipt) => {
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&receipt)?);
+                    } else {
+                        println!(
+                            "SEALED {} | checks={} | key_id={} | pubkey={} | sig={}",
+                            receipt.payload.project_name,
+                            receipt.payload.checks_executed,
+                            receipt.key_id,
+                            receipt.public_key_hex,
+                            &receipt.signature[..16]
+                        );
+                    }
+                    return Ok(0);
+                }
+                Err(e) => {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "sealed": false,
+                                "error": e.to_string(),
+                            }))?
+                        );
+                    } else {
+                        eprintln!("REFUSED: {e}");
+                    }
+                    return Ok(1);
+                }
             }
-            return Ok(0);
         }
         return Box::pin(cmd_roast(dir, heal, json, card, cli.sovereign)).await;
     }
     if let Some(Commands::Verify {
         target,
+        pubkeys,
+        ci,
         pr_comment,
         json,
     }) = cli.cmd
     {
-        return cmd_verify_proof(target, pr_comment, json);
+        return cmd_verify_proof(target, pubkeys, ci, pr_comment, json);
     }
     if let Some(Commands::Memory { action }) = cli.cmd {
         return cmd_memory(action);
@@ -941,10 +1046,16 @@ async fn run_cli(cli: Cli) -> Result<i32> {
         return cmd_decide(action, cli.sovereign).await;
     }
     if let Some(Commands::Goal { action }) = cli.cmd {
-        return cmd_goal(action);
+        return cmd_goal(action, cli.sovereign).await;
     }
-    if let Some(Commands::Resume { goal_id, json }) = cli.cmd {
-        return cmd_resume_goal(&goal_id, json);
+    if let Some(Commands::Resume {
+        goal_id,
+        run,
+        oracle,
+        json,
+    }) = cli.cmd
+    {
+        return cmd_resume_goal(&goal_id, run, oracle, cli.sovereign, json).await;
     }
     if let Some(Commands::Cua { action }) = cli.cmd {
         return cmd_cua(action).await;
@@ -952,8 +1063,8 @@ async fn run_cli(cli: Cli) -> Result<i32> {
     if let Some(Commands::Packs { action }) = cli.cmd {
         return cmd_packs(action);
     }
-    if let Some(Commands::Demo { json }) = cli.cmd {
-        return cmd_demo(json);
+    if let Some(Commands::Demo { replay, json }) = cli.cmd {
+        return cmd_demo(replay, cli.sovereign, json).await;
     }
     if let Some(Commands::EscapeBoard { json }) = cli.cmd {
         return cmd_escape_board(json);
@@ -1126,7 +1237,17 @@ async fn run_cli(cli: Cli) -> Result<i32> {
             receipt,
             plain: _,
         }) => {
-            Box::pin(cmd_fix(repo_root, cfg, policy, filter, oracle, max_ticks, max_minutes, receipt)).await
+            Box::pin(cmd_fix(
+                repo_root,
+                cfg,
+                policy,
+                filter,
+                oracle,
+                max_ticks,
+                max_minutes,
+                receipt,
+            ))
+            .await
         }
         Some(Commands::Do {
             goal,
@@ -1311,7 +1432,11 @@ async fn run_cli(cli: Cli) -> Result<i32> {
         }) => cmd_build(spec, dir, auto, resume, status, cli.sovereign).await,
         Some(Commands::Project { action }) => Box::pin(cmd_project(action, cli.sovereign)).await,
         Some(Commands::Model { action }) => cmd_model(&repo_root, &cfg, action).await,
-        Some(Commands::Studio { port, no_open, browser }) => {
+        Some(Commands::Studio {
+            port,
+            no_open,
+            browser,
+        }) => {
             takt_admin::run_studio_server(repo_root, port, no_open, browser).await?;
             Ok(0)
         }
@@ -1331,7 +1456,7 @@ async fn run_cli(cli: Cli) -> Result<i32> {
     }
 }
 
-async fn cmd_init(repo_root: &PathBuf, cfg: &mut TaktConfig, policy: &PolicyConfig) -> Result<()> {
+async fn cmd_init(repo_root: &Path, cfg: &mut TaktConfig, policy: &PolicyConfig) -> Result<()> {
     let discovered = discover_providers().await;
     discovered.apply_to_config(cfg);
 
@@ -1379,7 +1504,7 @@ async fn cmd_init(repo_root: &PathBuf, cfg: &mut TaktConfig, policy: &PolicyConf
     Ok(())
 }
 
-fn cmd_scan(repo_root: &PathBuf, policy: &PolicyConfig) -> Result<()> {
+fn cmd_scan(repo_root: &Path, policy: &PolicyConfig) -> Result<()> {
     let info = EnvIntrospection::scan(repo_root);
     let graph = RepoGraph::build(repo_root, policy)?;
     let triggers = RepoGraph::scan_triggers(repo_root, policy)?;
@@ -1411,7 +1536,7 @@ fn cmd_scan(repo_root: &PathBuf, policy: &PolicyConfig) -> Result<()> {
     Ok(())
 }
 
-fn cmd_janitor(repo_root: &PathBuf, policy: &PolicyConfig, as_json: bool) -> Result<()> {
+fn cmd_janitor(repo_root: &Path, policy: &PolicyConfig, as_json: bool) -> Result<()> {
     let proposals = scan_janitor_proposals(repo_root, policy)?;
     if as_json {
         println!("{}", serde_json::to_string_pretty(&proposals)?);
@@ -1659,9 +1784,12 @@ fn pick_editable_file_for_failures(
     if repo_root.join("src/main.rs").exists() {
         return Ok("src/main.rs".into());
     }
-    anyhow::bail!("Could not automatically determine an editable source file; pass --file explicitly")
+    anyhow::bail!(
+        "Could not automatically determine an editable source file; pass --file explicitly"
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn cmd_fix(
     repo_root: PathBuf,
     cfg: TaktConfig,
@@ -1693,8 +1821,12 @@ async fn cmd_fix(
 
     let target_file = pick_editable_file_for_failures(&repo_root, &verdict, &policy)?;
     let goal = match filter {
-        Some(flt) => format!("Fix the failing tests matching `{}` without breaking other tests.", flt),
-        None => "Make the failing tests pass without changing behaviour that other tests rely on.".into(),
+        Some(flt) => format!(
+            "Fix the failing tests matching `{}` without breaking other tests.",
+            flt
+        ),
+        None => "Make the failing tests pass without changing behaviour that other tests rely on."
+            .into(),
     };
 
     cmd_loop(
@@ -1805,7 +1937,13 @@ async fn cmd_do(
     let cargo_toml = std::fs::read_to_string(repo_root.join("Cargo.toml")).unwrap_or_default();
     let slug: String = goal
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
         .collect::<String>()
         .trim_matches('_')
         .chars()
@@ -1834,7 +1972,8 @@ async fn cmd_do(
             None,
         )
         .await?;
-    let test_code = extract_first_fenced_block(&resp.content).unwrap_or_else(|| resp.content.trim().to_string());
+    let test_code = extract_first_fenced_block(&resp.content)
+        .unwrap_or_else(|| resp.content.trim().to_string());
     if test_code.trim().is_empty() {
         anyhow::bail!("Model returned an empty contract test");
     }
@@ -1842,7 +1981,9 @@ async fn cmd_do(
     if !accept_contract {
         println!("PROPOSED CONTRACT TEST: {}", test_rel);
         println!("```rust\n{}\n```", test_code.trim_end());
-        println!("Not written or executed. Re-run with --accept-contract to freeze this test and run the loop.");
+        println!(
+            "Not written or executed. Re-run with --accept-contract to freeze this test and run the loop."
+        );
         return Ok(0);
     }
 
@@ -1938,7 +2079,7 @@ async fn cmd_ci_heal(
     Ok(())
 }
 
-fn cmd_scars(repo_root: &PathBuf, action: ScarCommands) -> Result<()> {
+fn cmd_scars(repo_root: &Path, action: ScarCommands) -> Result<()> {
     let store = ScarStore::open(repo_root)?;
     let jsonl_path = repo_root.join(".takt/scars.jsonl");
     match action {
@@ -1981,7 +2122,7 @@ fn cmd_scars(repo_root: &PathBuf, action: ScarCommands) -> Result<()> {
     Ok(())
 }
 
-async fn cmd_rewind(repo_root: &PathBuf, target: Option<String>) -> Result<()> {
+async fn cmd_rewind(repo_root: &Path, target: Option<String>) -> Result<()> {
     match target {
         None => {
             if repo_root.join(".takt").join("undo").is_dir() {
@@ -2010,10 +2151,12 @@ async fn cmd_rewind(repo_root: &PathBuf, target: Option<String>) -> Result<()> {
     Ok(())
 }
 
-async fn cmd_search(repo_root: &PathBuf, cfg: &TaktConfig, query: &str) -> Result<()> {
+async fn cmd_search(repo_root: &Path, cfg: &TaktConfig, query: &str) -> Result<()> {
     let facts = search_and_distill(repo_root, cfg, query).await?;
     if facts.is_empty() {
-        println!("No allowed Fact Capsules returned (check sovereign lock / allowed_domains / network).");
+        println!(
+            "No allowed Fact Capsules returned (check sovereign lock / allowed_domains / network)."
+        );
     } else {
         for f in facts {
             println!(
@@ -2074,7 +2217,10 @@ async fn cmd_bench(
     policy: &PolicyConfig,
     as_json: bool,
 ) -> Result<()> {
-    let mut gov = ThermalGovernor::new(cfg.general.thermal_cpu_ceiling, cfg.general.max_parallel_races);
+    let mut gov = ThermalGovernor::new(
+        cfg.general.thermal_cpu_ceiling,
+        cfg.general.max_parallel_races,
+    );
     let hw = gov.sample();
     let graph = RepoGraph::build(repo_root, policy)?;
     let total_symbols: usize = graph.files.values().map(|f| f.symbols.len()).sum();
@@ -2153,15 +2299,27 @@ async fn cmd_bench(
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         println!("=== TAKT Harness Benchmark ===");
-        println!("Platform:               {} / {}", std::env::consts::OS, std::env::consts::ARCH);
+        println!(
+            "Platform:               {} / {}",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        );
         println!("Binary Size:            {:.2} MB", exe_mb);
         println!("Live Process RAM:       {:.1} MB", hw.process_ram_mb);
-        println!("Tree-Sitter Indexing:   {} files | {} symbols in {} ms", graph.files.len(), total_symbols, graph.index_ms);
+        println!(
+            "Tree-Sitter Indexing:   {} files | {} symbols in {} ms",
+            graph.files.len(),
+            total_symbols,
+            graph.index_ms
+        );
         println!(
             "Capsule Ratio:          {} tok vs {} raw repo tok ({:.1}% reduction in {} µs)",
             capsule.approx_tokens, capsule.raw_repo_tokens_estimate, reduction_pct, capsule_us
         );
-        println!("Stage-1 AST Fail-Fast:  {} µs (0 subprocesses)", ast_bad.parse_us);
+        println!(
+            "Stage-1 AST Fail-Fast:  {} µs (0 subprocesses)",
+            ast_bad.parse_us
+        );
         println!(
             "Workspace ({}):          spawn {} ms | oracle {} ms",
             sb_strategy, sb_spawn_ms, sb_run.duration_ms
@@ -2172,7 +2330,7 @@ async fn cmd_bench(
 }
 
 async fn cmd_doctor(
-    repo_root: &PathBuf,
+    repo_root: &Path,
     cfg: &TaktConfig,
     policy: &PolicyConfig,
     as_json: bool,
@@ -2249,7 +2407,9 @@ async fn cmd_doctor(
     println!(
         "Browser CDP:     {} ({})",
         machine["browser"]["verdict"].as_str().unwrap_or("UNKNOWN"),
-        machine["browser"]["path"].as_str().unwrap_or("not installed")
+        machine["browser"]["path"]
+            .as_str()
+            .unwrap_or("not installed")
     );
     println!(
         "Footprint:       RAM {:.1} MB | CPU {:.1}%",
@@ -2357,7 +2517,10 @@ async fn cmd_roast(
     if as_json {
         println!("{}", serde_json::to_string_pretty(&rep)?);
     } else {
-        println!("\n=== TAKT Roast Autopsy: {} ({}) ===", rep.project_name, rep.stack);
+        println!(
+            "\n=== TAKT Roast Autopsy: {} ({}) ===",
+            rep.project_name, rep.stack
+        );
         println!(
             "Attacks ran:     {} | Escapes found: {} | Browser CDP: {}",
             rep.attacks_ran, rep.escapes_found, rep.browser_verdict
@@ -2378,20 +2541,34 @@ async fn cmd_roast(
     Ok(if rep.escapes_found == 0 { 0 } else { 2 })
 }
 
-fn cmd_verify_proof(target: Option<PathBuf>, pr_comment: bool, as_json: bool) -> Result<i32> {
+fn cmd_verify_proof(
+    target: Option<PathBuf>,
+    pubkeys: Vec<String>,
+    ci: bool,
+    pr_comment: bool,
+    as_json: bool,
+) -> Result<i32> {
     let path = match target {
         Some(p) => p,
         None => std::env::current_dir()?,
     };
-    let res = takt_build::verify_project_proof(&path)?;
+    let opts = takt_build::ProofVerifyOptions {
+        trusted_pubkeys: pubkeys,
+        require_trusted_signer: ci,
+    };
+    let res = takt_build::verify_project_proof_with_options(&path, &opts)?;
     if as_json {
         println!("{}", serde_json::to_string_pretty(&res)?);
     } else if pr_comment {
         println!("{}", takt_build::format_pr_proof_comment(&res));
     } else if res.valid {
         println!(
-            "VERIFIED ({}) | key_id={} | guards_verified={} | source_tree=OK | project_json=OK",
-            res.project_name, res.key_id, res.guards_verified
+            "VERIFIED ({}) | checks={} | key_id={} | pubkey={} | guards_verified={} | source_tree=OK | project_json=OK",
+            res.project_name,
+            res.checks_executed,
+            res.key_id,
+            &res.public_key_hex[..res.public_key_hex.len().min(16)],
+            res.guards_verified
         );
     } else {
         println!("INVALID ({}) — {}", res.project_name, res.receipt_path);
@@ -2427,7 +2604,10 @@ fn cmd_memory(action: MemoryCommands) -> Result<i32> {
             } else {
                 println!(
                     "Project .mind:  active={} superseded={} quarantined={} relations={}",
-                    ps.active_frames, ps.superseded_frames, ps.quarantined_frames, ps.active_relations
+                    ps.active_frames,
+                    ps.superseded_frames,
+                    ps.quarantined_frames,
+                    ps.active_relations
                 );
                 println!(
                     "Personal .mind: active={} superseded={} quarantined={} relations={}",
@@ -2527,7 +2707,7 @@ fn cmd_memory(action: MemoryCommands) -> Result<i32> {
                 &takt_memory::PortableExportOptions {
                     include_private,
                     trust_group,
-                    limit_per_store: 500,
+                    limit_per_store: 0,
                 },
             )?;
             if json {
@@ -2634,12 +2814,28 @@ fn cmd_packs(action: PackCommands) -> Result<i32> {
     }
 }
 
-fn cmd_demo(as_json: bool) -> Result<i32> {
-    let rep = takt_build::run_zero_key_interactive_demo()?;
+async fn cmd_demo(replay: bool, force_sovereign: bool, as_json: bool) -> Result<i32> {
+    let rep = if replay {
+        takt_build::run_zero_key_interactive_demo()?
+    } else {
+        let cwd = std::env::current_dir()?;
+        let mut cfg = TaktConfig::load_or_default(&cwd).unwrap_or_default();
+        if force_sovereign {
+            cfg.general.sovereign = true;
+        }
+        takt_build::run_live_model_demo(&cfg).await?
+    };
     if as_json {
         println!("{}", serde_json::to_string_pretty(&rep)?);
     } else {
-        println!("=== TAKT 30-Second Zero-Key Interactive Demo ===");
+        if rep.is_replay {
+            println!("=== TAKT Demo [SCRIPTED REPLAY — No LLM Call] ===");
+        } else {
+            println!(
+                "=== TAKT Live Model Demo ({}) ===",
+                rep.model_used.as_deref().unwrap_or("configured-model")
+            );
+        }
         println!("{}", rep.tagline);
         for b in &rep.timeline {
             println!("  [{}] {}: {}", b.status.to_uppercase(), b.step, b.detail);
@@ -2662,7 +2858,15 @@ fn cmd_escape_board(as_json: bool) -> Result<i32> {
     if as_json {
         println!("{}", serde_json::to_string_pretty(&board)?);
     } else {
-        println!("=== TAKT Public Escape Board (100% Local-First, 0 Telemetry) ===");
+        println!(
+            "=== TAKT Local Escape Board (100% Stored Runs, 0 Hardcoded Rows, 0 Telemetry) ==="
+        );
+        if board.entries.is_empty() {
+            println!(
+                "No stored roast runs or verified TAKT_PROOF.json receipts in this workspace yet."
+            );
+            println!("Run `takt roast` or `takt prove` to record verified runs.");
+        }
         for e in &board.entries {
             println!(
                 "- [{}] {} | TAKT escapes={} | {} | replay: {}",
@@ -2711,9 +2915,95 @@ async fn cmd_cocoon(action: CocoonCommands) -> Result<i32> {
         CocoonCommands::Install { force } => {
             let res = takt_cocoon_mgr::download_and_verify_cocoon(force).await?;
             println!(
-                "Kvark Cocoon v{} ready at {} (verified SHA-256: {})",
-                res.version, res.binary_path, res.sha256
+                "Kvark Cocoon v{} ready at {} (source={}, sha256={})",
+                res.version, res.binary_path, res.binary_source, res.sha256
             );
+            Ok(0)
+        }
+        CocoonCommands::Start {
+            model,
+            max_seq,
+            port,
+            no_bind,
+            json,
+        } => {
+            if takt_cocoon_mgr::installed_cocoon_binary().is_none() {
+                if !json {
+                    eprintln!(
+                        "Kvark Cocoon not installed yet — downloading pinned binary (or set TAKT_COCOON_BIN)..."
+                    );
+                }
+                let _ = takt_cocoon_mgr::download_and_verify_cocoon(false).await?;
+            }
+            let target_uri = match model {
+                Some(m) if !m.trim().is_empty() => m,
+                _ => {
+                    let doc = takt_admin::studio::doctor_hardware_report(&cwd);
+                    let prof = takt_cocoon_mgr::HardwareProfile::from_doctor_json(&doc);
+                    let adv = takt_cocoon_mgr::recommend_models(&prof);
+                    adv.models
+                        .iter()
+                        .find(|m| m.id == adv.top_model_id && m.cocoon_pull_supported)
+                        .map(|m| m.hf_uri.clone())
+                        .unwrap_or_else(|| takt_cocoon_mgr::SPARKLE22_DEFAULT_URI.to_string())
+                }
+            };
+            if !json {
+                eprintln!(
+                    "Starting Kvark Cocoon with `{target_uri}` (--max-seq {max_seq}); streaming download & load progress..."
+                );
+            }
+            let sup = takt_cocoon_mgr::CocoonSupervisor::new();
+            let opts = takt_cocoon_mgr::CocoonStartOptions {
+                requested_port: port,
+                max_seq,
+                detach: true,
+                ..Default::default()
+            };
+            let (endpoint, api_key, payload) =
+                sup.start_model_with_options(&target_uri, opts, |line| {
+                    if !json {
+                        eprintln!("  [cocoon] {line}");
+                    }
+                })?;
+            let served_model = payload["model"]
+                .as_str()
+                .unwrap_or(takt_cocoon_mgr::SPARKLE22_DEFAULT_MODEL_ID)
+                .to_string();
+            let ctx_len = payload["context_length"]
+                .as_u64()
+                .map(|v| v as usize)
+                .unwrap_or(max_seq);
+            if !no_bind {
+                let mut cfg = TaktConfig::load_home_or_default().unwrap_or_default();
+                cfg.gearbox.gear1_local.endpoint = endpoint.clone();
+                cfg.gearbox.gear1_local.model = served_model.clone();
+                cfg.gearbox.gear1_local.context_length = Some(ctx_len);
+                let _ = cfg.save_to_home();
+                let ks = takt_sec::default_key_store();
+                let _ = ks.set_key("gear1_local", &api_key);
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            } else {
+                println!(
+                    "Kvark Cocoon ready: model={served_model} context={ctx_len} endpoint={endpoint} source={} (bound_gear1={})",
+                    payload["binary_source"].as_str().unwrap_or("unknown"),
+                    !no_bind
+                );
+            }
+            Ok(0)
+        }
+        CocoonCommands::Stop { json } => {
+            let sup = takt_cocoon_mgr::CocoonSupervisor::new();
+            let v = sup.stop();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else if let Some(m) = v["stopped_model"].as_str() {
+                println!("Stopped Kvark Cocoon serving `{m}`.");
+            } else {
+                println!("No locally managed Kvark Cocoon instance is running.");
+            }
             Ok(0)
         }
     }
@@ -2776,11 +3066,9 @@ async fn cmd_decide(action: DecideCommands, force_sovereign: bool) -> Result<i32
     let dcfg = takt_decide::DecideConfig::default();
     match action {
         DecideCommands::Status { json } => {
-            let laya = takt_decide::probe_laya_status(
-                &takt_memory::takt_home_dir(),
-                &dcfg.laya_endpoint,
-            )
-            .await;
+            let laya =
+                takt_decide::probe_laya_status(&takt_memory::takt_home_dir(), &dcfg.laya_endpoint)
+                    .await;
             let eval = takt_decide::run_locked_offline_eval();
             if json {
                 println!(
@@ -2798,7 +3086,11 @@ async fn cmd_decide(action: DecideCommands, force_sovereign: bool) -> Result<i32
                     "TAKT System-1 (takt-decide): mode={:?} | egress={:?} | CPU-only (0 MB GPU VRAM) | Laya sidecar={}",
                     dcfg.mode,
                     effective_egress,
-                    if laya.sidecar_reachable { "LIVE" } else { "calibrated-local" }
+                    if laya.sidecar_reachable {
+                        "LIVE"
+                    } else {
+                        "calibrated-local"
+                    }
                 );
                 println!(
                     "Locked Offline Eval Gate: {} (routing {:.1}% vs naive {:.1}% | 0 dangerous down-routes={} | injection recall {:.1}% | p95 {} µs)",
@@ -2833,17 +3125,36 @@ async fn cmd_decide(action: DecideCommands, force_sovereign: bool) -> Result<i32
             }
             Ok(0)
         }
-        DecideCommands::Eval { json } => {
+        DecideCommands::Eval { live, json } => {
             let eval = takt_decide::run_locked_offline_eval();
+            let mut heldout_cfg = dcfg.clone();
+            if live {
+                heldout_cfg.laya_endpoint = cfg.gearbox.gear1_local.endpoint.clone();
+                heldout_cfg.local_model = Some(cfg.gearbox.gear1_local.model.clone());
+                heldout_cfg.local_api_key = takt_sec::default_key_store()
+                    .get_key("gear1_local")
+                    .ok()
+                    .flatten();
+                heldout_cfg.timeout_ms = 10_000;
+            }
+            let heldout_eng = takt_decide::DecideEngine::new(heldout_cfg, effective_egress);
+            let heldout = takt_decide::run_heldout_unseen_eval(&heldout_eng).await;
             if json {
-                println!("{}", serde_json::to_string_pretty(&eval)?);
+                let mut v = serde_json::to_value(&eval)?;
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert(
+                        "heldout_unseen_eval".into(),
+                        serde_json::to_value(&heldout)?,
+                    );
+                }
+                println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
                 println!(
                     "takt-decide Offline Eval Gate: {}",
                     if eval.gate_passed { "PASSED" } else { "FAILED" }
                 );
                 println!(
-                    "  Routing accuracy:  {}/{} ({:.1}%) vs baseline {}/{} ({:.1}%)",
+                    "  Locked routing accuracy:  {}/{} ({:.1}%) vs baseline {}/{} ({:.1}%)",
                     eval.decide_exact_hits,
                     eval.routing_cases,
                     eval.decide_accuracy * 100.0,
@@ -2863,13 +3174,22 @@ async fn cmd_decide(action: DecideCommands, force_sovereign: bool) -> Result<i32
                     eval.injection_false_positives
                 );
                 println!("  Local p95 latency: {} µs", eval.p95_latency_us);
+                println!(
+                    "  Held-out unseen (23 non-keyword prompts, backend={}): {}/{} ({:.1}%) | risky_called_simple={}/{}",
+                    heldout.backend_used,
+                    heldout.correct_tier_or_safe,
+                    heldout.total_cases,
+                    heldout.accuracy * 100.0,
+                    heldout.risky_called_simple,
+                    heldout.risky_cases
+                );
             }
             Ok(if eval.gate_passed { 0 } else { 1 })
         }
     }
 }
 
-fn cmd_goal(action: GoalCommands) -> Result<i32> {
+async fn cmd_goal(action: GoalCommands, force_sovereign: bool) -> Result<i32> {
     let cwd = std::env::current_dir()?;
     let ledger = takt_goal::GoalLedger::open(&cwd)?;
     match action {
@@ -2880,6 +3200,8 @@ fn cmd_goal(action: GoalCommands) -> Result<i32> {
             max_hours,
             max_cost,
             max_tokens,
+            oracle,
+            queue_only,
             json,
         } => {
             let title_str = title
@@ -2936,20 +3258,96 @@ fn cmd_goal(action: GoalCommands) -> Result<i32> {
                 max_attempts_per_phase: 6,
             };
             let rec = ledger.create_goal(title_str, objective, phase_specs, budget)?;
+            if queue_only {
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&rec)?);
+                } else {
+                    println!(
+                        "Queued transactional /goal `{}` ({} phases, budget: {}h / ${:.2} / {} tok)",
+                        rec.id,
+                        rec.phases.len(),
+                        rec.budget.max_wall_clock_secs / 3600,
+                        rec.budget.max_cost_usd,
+                        rec.budget.max_tokens
+                    );
+                    println!("Run anytime with: takt goal run {}", rec.id);
+                }
+                return Ok(0);
+            }
+
+            let mut cfg = TaktConfig::load_or_default(&cwd).unwrap_or_default();
+            if force_sovereign {
+                cfg.general.sovereign = true;
+            }
+            let egress = if cfg.general.is_llm_local_only() {
+                takt_core::LlmEgressPolicy::LocalOnly
+            } else {
+                takt_core::LlmEgressPolicy::CloudAllowed
+            };
+            let exec = takt_build::LlmGoalPhaseExecutor::new(cfg).with_oracle(oracle);
+            let opts = takt_build::GoalDriveOptions {
+                llm_egress: egress,
+                ..Default::default()
+            };
+            let report = takt_build::drive_goal_autonomous(&cwd, &rec.id, &exec, &opts).await?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&rec)?);
+                println!("{}", serde_json::to_string_pretty(&report.goal)?);
             } else {
                 println!(
-                    "Created transactional /goal `{}` ({} phases, budget: {}h / ${:.2} / {} tok)",
-                    rec.id,
-                    rec.phases.len(),
-                    rec.budget.max_wall_clock_secs / 3600,
-                    rec.budget.max_cost_usd,
-                    rec.budget.max_tokens
+                    "Goal `{}` finished with status [{}] ({}/{} phases accepted, {} steps, {} tok)",
+                    report.goal.id,
+                    report.goal.status.as_str(),
+                    report.replay.completed_phases,
+                    report.replay.total_phases,
+                    report.steps_executed,
+                    report.goal.spend.total_tokens()
                 );
-                println!("Resume anytime with: takt resume --goal-id {}", rec.id);
             }
-            Ok(0)
+            Ok(if report.goal.status == takt_goal::GoalStatus::Completed {
+                0
+            } else {
+                1
+            })
+        }
+        GoalCommands::Run {
+            goal_id,
+            oracle,
+            max_steps,
+            json,
+        } => {
+            let mut cfg = TaktConfig::load_or_default(&cwd).unwrap_or_default();
+            if force_sovereign {
+                cfg.general.sovereign = true;
+            }
+            let egress = if cfg.general.is_llm_local_only() {
+                takt_core::LlmEgressPolicy::LocalOnly
+            } else {
+                takt_core::LlmEgressPolicy::CloudAllowed
+            };
+            let exec = takt_build::LlmGoalPhaseExecutor::new(cfg).with_oracle(oracle);
+            let opts = takt_build::GoalDriveOptions {
+                llm_egress: egress,
+                max_steps: max_steps.max(1),
+                ..Default::default()
+            };
+            let report = takt_build::drive_goal_autonomous(&cwd, &goal_id, &exec, &opts).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Goal `{}` -> [{}] ({}/{} phases accepted, {} steps)",
+                    report.goal.id,
+                    report.goal.status.as_str(),
+                    report.replay.completed_phases,
+                    report.replay.total_phases,
+                    report.steps_executed
+                );
+            }
+            Ok(if report.goal.status == takt_goal::GoalStatus::Completed {
+                0
+            } else {
+                1
+            })
         }
         GoalCommands::List { json } => {
             let goals = ledger.list_goals()?;
@@ -3016,7 +3414,11 @@ fn cmd_goal(action: GoalCommands) -> Result<i32> {
                     replay.status.as_str(),
                     replay.completed_phases,
                     replay.total_phases,
-                    if replay.journal_verified { "VERIFIED" } else { "INVALID" },
+                    if replay.journal_verified {
+                        "VERIFIED"
+                    } else {
+                        "INVALID"
+                    },
                     replay.journal_entries
                 );
                 println!(
@@ -3042,17 +3444,45 @@ fn cmd_goal(action: GoalCommands) -> Result<i32> {
     }
 }
 
-fn cmd_resume_goal(goal_id: &str, json: bool) -> Result<i32> {
+async fn cmd_resume_goal(
+    goal_id: &str,
+    run: bool,
+    oracle: Option<String>,
+    force_sovereign: bool,
+    json: bool,
+) -> Result<i32> {
     let cwd = std::env::current_dir()?;
     let ledger = takt_goal::GoalLedger::open(&cwd)?;
     let recovery = ledger.recover_after_crash(goal_id, std::process::id())?;
-    let replay = ledger.morning_replay(goal_id)?;
+    let mut replay = ledger.morning_replay(goal_id)?;
+    let mut drive_report = None;
+    if run {
+        let mut cfg = TaktConfig::load_or_default(&cwd).unwrap_or_default();
+        if force_sovereign {
+            cfg.general.sovereign = true;
+        }
+        let egress = if cfg.general.is_llm_local_only() {
+            takt_core::LlmEgressPolicy::LocalOnly
+        } else {
+            takt_core::LlmEgressPolicy::CloudAllowed
+        };
+        let exec = takt_build::LlmGoalPhaseExecutor::new(cfg).with_oracle(oracle);
+        let opts = takt_build::GoalDriveOptions {
+            llm_egress: egress,
+            auto_recover: false,
+            ..Default::default()
+        };
+        let rep = takt_build::drive_goal_autonomous(&cwd, goal_id, &exec, &opts).await?;
+        replay = rep.replay.clone();
+        drive_report = Some(rep);
+    }
     if json {
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "recovery": recovery,
                 "replay": replay,
+                "drive": drive_report,
             }))?
         );
     } else {
@@ -3061,7 +3491,11 @@ fn cmd_resume_goal(goal_id: &str, json: bool) -> Result<i32> {
             recovery.goal_id,
             recovery.recovered_phases,
             recovery.preserved_accepted_phases,
-            if recovery.journal_verified { "VERIFIED" } else { "INVALID" }
+            if recovery.journal_verified {
+                "VERIFIED"
+            } else {
+                "INVALID"
+            }
         );
         println!("Next: {}", replay.next_action);
     }
@@ -3085,7 +3519,10 @@ async fn cmd_cua(action: CuaCommands) -> Result<i32> {
                         pf.watchdog_timeout_ms,
                         pf.degraded_reasons
                     );
-                    println!("Signing: {} ({})", pf.signing.release_signing_verified, pf.signing.note);
+                    println!(
+                        "Signing: {} ({})",
+                        pf.signing.release_signing_verified, pf.signing.note
+                    );
                     for r in &pf.remediation {
                         println!("  - {r}");
                     }
@@ -3128,7 +3565,7 @@ async fn cmd_cua(action: CuaCommands) -> Result<i32> {
                         rep.a11y_snapshot_p99_ms
                     );
                     println!(
-                        "  Benign safe ok={} | Out-of-band BLAKE3 receipt ok={} | 500ms watchdog ok={}",
+                        "  Benign safe ok={} | Out-of-band Ed25519 receipt ok={} | 500ms watchdog ok={}",
                         rep.safe_benign_verified,
                         rep.approved_receipt_verified,
                         rep.watchdog_500ms_verified
@@ -3285,7 +3722,9 @@ fn cmd_uat(action: UatCommands) -> i32 {
             }
 
             if !cargo && program.is_none() {
-                eprintln!("error: either --program <PROGRAM> or --cargo is required for takt-uat/1");
+                eprintln!(
+                    "error: either --program <PROGRAM> or --cargo is required for takt-uat/1"
+                );
                 return 64;
             }
             let doc = match takt_uat::load_and_validate(&uat, true) {
@@ -3340,7 +3779,8 @@ fn cmd_uat(action: UatCommands) -> i32 {
                 }
             };
 
-            let report = match takt_uat::run_selected(&doc, &exe, set_filter, only_list.as_deref()) {
+            let report = match takt_uat::run_selected(&doc, &exe, set_filter, only_list.as_deref())
+            {
                 Ok(r) => r,
                 Err(msg) => {
                     println!("{msg}");
@@ -3411,7 +3851,9 @@ fn cmd_uat(action: UatCommands) -> i32 {
             }
 
             if !cargo && program.is_none() {
-                eprintln!("error: either --program <PROGRAM> or --cargo is required for takt-uat/1");
+                eprintln!(
+                    "error: either --program <PROGRAM> or --cargo is required for takt-uat/1"
+                );
                 return 64;
             }
             let doc = match takt_uat::load_and_validate(&uat, true) {
@@ -3476,9 +3918,8 @@ async fn cmd_build(
     status: Option<String>,
     force_sovereign: bool,
 ) -> Result<i32> {
-    let modes = usize::from(spec.is_some())
-        + usize::from(resume.is_some())
-        + usize::from(status.is_some());
+    let modes =
+        usize::from(spec.is_some()) + usize::from(resume.is_some()) + usize::from(status.is_some());
     if modes != 1 {
         eprintln!(
             "Usage:\n  takt build SPEC [--dir DIR] [--auto]\n  takt build --resume [ID] [--dir DIR] [--auto]\n  takt build --status [ID] [--dir DIR]"
@@ -3517,11 +3958,8 @@ async fn cmd_build(
 
     let auto_inter = takt_build::AutoInteraction::cli();
     let term_inter = takt_build::TerminalInteraction;
-    let interaction: &dyn takt_build::BuildInteraction = if auto {
-        &auto_inter
-    } else {
-        &term_inter
-    };
+    let interaction: &dyn takt_build::BuildInteraction =
+        if auto { &auto_inter } else { &term_inter };
 
     let outcome = if let Some(id_opt) = resume {
         let id_arg = if id_opt.trim().is_empty() {
@@ -3615,10 +4053,11 @@ async fn cmd_model(repo_root: &Path, cfg: &TaktConfig, action: ModelCommands) ->
             Ok(0)
         }
         ModelCommands::Test { gear } => {
-            if !matches!(gear.as_str(), "gear1_local" | "gear2_fast" | "gear3_frontier") {
-                eprintln!(
-                    "Usage: takt model test <gear1_local|gear2_fast|gear3_frontier>"
-                );
+            if !matches!(
+                gear.as_str(),
+                "gear1_local" | "gear2_fast" | "gear3_frontier"
+            ) {
+                eprintln!("Usage: takt model test <gear1_local|gear2_fast|gear3_frontier>");
                 return Ok(64);
             }
             let ep = match cfg.gear_endpoint(&gear) {
@@ -3628,16 +4067,18 @@ async fn cmd_model(repo_root: &Path, cfg: &TaktConfig, action: ModelCommands) ->
                     return Ok(1);
                 }
             };
-            if let Err(e) = takt_sec::SovereignGuard::check_endpoint(&ep.endpoint, cfg.general.sovereign) {
+            if let Err(e) =
+                takt_sec::SovereignGuard::check_endpoint(&ep.endpoint, cfg.general.sovereign)
+            {
                 println!("{e}");
                 return Ok(3);
             }
             let router = GearboxRouter::open_persistent(repo_root, cfg.clone());
             let res = router.test_gear(&gear).await?;
-    println!(
-        "OK {}: model={} time={}ms",
-        res.gear, res.model, res.duration_ms
-    );
+            println!(
+                "OK {}: model={} time={}ms",
+                res.gear, res.model, res.duration_ms
+            );
             Ok(0)
         }
     }
@@ -3703,14 +4144,8 @@ async fn cmd_project(action: ProjectCommands, sovereign_flag: bool) -> Result<i3
                         .collect()
                 })
                 .unwrap_or_default();
-            let rec = takt_build::add_milestone(
-                &project_dir,
-                &id,
-                &title,
-                &goal,
-                deps,
-                uat.as_deref(),
-            )?;
+            let rec =
+                takt_build::add_milestone(&project_dir, &id, &title, &goal, deps, uat.as_deref())?;
             println!(
                 "MILESTONE ADDED {} ({} total in {})",
                 id,
@@ -3745,7 +4180,7 @@ async fn cmd_project(action: ProjectCommands, sovereign_flag: bool) -> Result<i3
                 user_hint: hint,
                 gear_override: gear,
                 auto_escalate: true,
-                allow_contract_heal: true,
+                allow_contract_heal: false,
                 cancel: None,
                 capabilities: Default::default(),
             };
@@ -3756,17 +4191,15 @@ async fn cmd_project(action: ProjectCommands, sovereign_flag: bool) -> Result<i3
                 }
             };
             if all {
-                let rep = takt_build::build_project_all_with_llm(
-                    &project_dir,
-                    &cfg,
-                    opts,
-                    &printer,
-                )
-                .await?;
+                let rep =
+                    takt_build::build_project_all_with_llm(&project_dir, &cfg, opts, &printer)
+                        .await?;
                 Ok(if rep.all_accepted { 0 } else { 1 })
             } else {
                 let Some(mid) = id else {
-                    anyhow::bail!("specify a milestone ID (e.g. `takt project build M1`) or pass `--all`");
+                    anyhow::bail!(
+                        "specify a milestone ID (e.g. `takt project build M1`) or pass `--all`"
+                    );
                 };
                 let report = takt_build::build_milestone_self_healing(
                     &project_dir,
@@ -3864,8 +4297,7 @@ async fn cmd_project(action: ProjectCommands, sovereign_flag: bool) -> Result<i3
                     .await?,
                 ]
             } else {
-                takt_build::run_project_all(&project_dir, &backend, max_attempts, !no_probe)
-                    .await?
+                takt_build::run_project_all(&project_dir, &backend, max_attempts, !no_probe).await?
             };
             let all_ok = !summaries.is_empty() && summaries.iter().all(|s| s.accepted);
             if json {

@@ -9,10 +9,16 @@ fn a_landed_result_leaves_no_temporary_file() {
     let target = tmp.path().join("src").join("a.rs");
     std::fs::write(&target, "pub fn a() -> i32 { 1 }\n").unwrap();
 
-    let files = vec![("src/a.rs".to_string(), "pub fn a() -> i32 { 2 }\n".to_string())];
+    let files = vec![(
+        "src/a.rs".to_string(),
+        "pub fn a() -> i32 { 2 }\n".to_string(),
+    )];
     atomic_apply_with_undo(tmp.path(), "run-clean", &files, &HashMap::new()).unwrap();
 
-    assert_eq!(std::fs::read_to_string(&target).unwrap(), "pub fn a() -> i32 { 2 }\n");
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "pub fn a() -> i32 { 2 }\n"
+    );
     let left: Vec<String> = std::fs::read_dir(tmp.path().join("src"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -42,11 +48,20 @@ fn a_failed_second_file_puts_the_first_one_back() {
         .unwrap();
 
     let files = vec![
-        ("src/a.rs".to_string(), "pub fn a() -> i32 { 2 }\n".to_string()),
-        ("src/b.rs".to_string(), "pub fn b() -> i32 { 2 }\n".to_string()),
+        (
+            "src/a.rs".to_string(),
+            "pub fn a() -> i32 { 2 }\n".to_string(),
+        ),
+        (
+            "src/b.rs".to_string(),
+            "pub fn b() -> i32 { 2 }\n".to_string(),
+        ),
     ];
     let result = atomic_apply_with_undo(tmp.path(), "run-half", &files, &HashMap::new());
-    assert!(result.is_err(), "the second file could not be written, yet the apply reported success");
+    assert!(
+        result.is_err(),
+        "the second file could not be written, yet the apply reported success"
+    );
     assert_eq!(
         std::fs::read_to_string(&first).unwrap(),
         "pub fn a() -> i32 { 1 }\n",

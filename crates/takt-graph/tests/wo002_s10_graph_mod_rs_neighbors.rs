@@ -29,15 +29,26 @@ const ENGINE: &str = "pub fn tick() -> u32 {\n    1\n}\n";
 fn a_file_that_imports_the_module_outranks_one_that_only_declares_other_modules() {
     let tmp = tempfile::tempdir().unwrap();
     write(tmp.path(), "src/engine/mod.rs", ENGINE);
-    write(tmp.path(), "src/cli.rs", "use crate::engine::tick;\n\npub fn run_cli() -> u32 {\n    tick()\n}\n");
-    write(tmp.path(), "src/report.rs", "mod layout;\nmod colors;\n\npub fn render() -> String {\n    String::new()\n}\n");
+    write(
+        tmp.path(),
+        "src/cli.rs",
+        "use crate::engine::tick;\n\npub fn run_cli() -> u32 {\n    tick()\n}\n",
+    );
+    write(
+        tmp.path(),
+        "src/report.rs",
+        "mod layout;\nmod colors;\n\npub fn render() -> String {\n    String::new()\n}\n",
+    );
 
     let graph = RepoGraph::build(tmp.path(), &PolicyConfig::default()).unwrap();
     let neighbors = graph.ego_neighbors("src/engine/mod.rs", ENGINE);
 
     let cli = score_of(&neighbors, "src/cli.rs");
     let report = score_of(&neighbors, "src/report.rs");
-    assert!(cli > report, "cli.rs imports the engine module ({cli}) but report.rs ranks at {report}");
+    assert!(
+        cli > report,
+        "cli.rs imports the engine module ({cli}) but report.rs ranks at {report}"
+    );
     assert_eq!(neighbors[0].0.rel_path, "src/cli.rs");
 }
 
@@ -45,8 +56,16 @@ fn a_file_that_imports_the_module_outranks_one_that_only_declares_other_modules(
 fn declaring_the_module_counts_as_a_reference_to_it() {
     let tmp = tempfile::tempdir().unwrap();
     write(tmp.path(), "src/engine/mod.rs", ENGINE);
-    write(tmp.path(), "src/lib.rs", "mod engine;\n\npub fn version() -> u32 {\n    7\n}\n");
-    write(tmp.path(), "src/report.rs", "mod layout;\n\npub fn render() -> String {\n    String::new()\n}\n");
+    write(
+        tmp.path(),
+        "src/lib.rs",
+        "mod engine;\n\npub fn version() -> u32 {\n    7\n}\n",
+    );
+    write(
+        tmp.path(),
+        "src/report.rs",
+        "mod layout;\n\npub fn render() -> String {\n    String::new()\n}\n",
+    );
 
     let graph = RepoGraph::build(tmp.path(), &PolicyConfig::default()).unwrap();
     let neighbors = graph.ego_neighbors("src/engine/mod.rs", ENGINE);
@@ -58,8 +77,16 @@ fn an_ordinary_file_is_still_known_by_its_own_name() {
     let tmp = tempfile::tempdir().unwrap();
     let math = "pub fn determinant(n: i64) -> i64 {\n    n\n}\n";
     write(tmp.path(), "src/math.rs", math);
-    write(tmp.path(), "src/solver.rs", "use crate::math::determinant;\n\npub fn solve() -> i64 {\n    determinant(2)\n}\n");
-    write(tmp.path(), "src/report.rs", "mod layout;\n\npub fn render() -> String {\n    String::new()\n}\n");
+    write(
+        tmp.path(),
+        "src/solver.rs",
+        "use crate::math::determinant;\n\npub fn solve() -> i64 {\n    determinant(2)\n}\n",
+    );
+    write(
+        tmp.path(),
+        "src/report.rs",
+        "mod layout;\n\npub fn render() -> String {\n    String::new()\n}\n",
+    );
 
     let graph = RepoGraph::build(tmp.path(), &PolicyConfig::default()).unwrap();
     let neighbors = graph.ego_neighbors("src/math.rs", math);

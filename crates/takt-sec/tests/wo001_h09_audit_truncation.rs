@@ -27,7 +27,10 @@ fn deleting_the_tail_of_the_ledger_is_detected() {
     std::fs::write(ledger_path(tmp.path()), first_line).unwrap();
 
     let report = AuditLedger::verify_chain(tmp.path()).unwrap();
-    assert!(!report.valid, "a ledger that lost its last two entries must not verify");
+    assert!(
+        !report.valid,
+        "a ledger that lost its last two entries must not verify"
+    );
 }
 
 #[test]
@@ -53,8 +56,14 @@ fn a_repository_that_never_recorded_anything_verifies() {
 #[test]
 fn reopening_and_appending_keeps_the_chain_valid() {
     let tmp = tempfile::tempdir().unwrap();
-    AuditLedger::open(tmp.path()).unwrap().record("A", "1").unwrap();
-    AuditLedger::open(tmp.path()).unwrap().record("B", "2").unwrap();
+    AuditLedger::open(tmp.path())
+        .unwrap()
+        .record("A", "1")
+        .unwrap();
+    AuditLedger::open(tmp.path())
+        .unwrap()
+        .record("B", "2")
+        .unwrap();
     let mut third = AuditLedger::open(tmp.path()).unwrap();
     third.record("C", "3").unwrap();
     third.record("D", "4").unwrap();
@@ -73,7 +82,11 @@ fn editing_an_entry_is_still_detected() {
     drop(ledger);
 
     let text = std::fs::read_to_string(ledger_path(tmp.path())).unwrap();
-    std::fs::write(ledger_path(tmp.path()), text.replace("goal=fast", "goal=evil")).unwrap();
+    std::fs::write(
+        ledger_path(tmp.path()),
+        text.replace("goal=fast", "goal=evil"),
+    )
+    .unwrap();
     let report = AuditLedger::verify_chain(tmp.path()).unwrap();
     assert!(!report.valid);
     assert_eq!(report.first_corrupt_line, Some(1));

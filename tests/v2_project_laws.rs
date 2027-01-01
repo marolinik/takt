@@ -1,10 +1,10 @@
 //! TAKT v2 Phase 2 laws — `takt project` Milestone Orchestrator & Cumulative Locked Guards (L8-Multi):
 //! - P1: Initializing a project, adding M1 & M2, blocking M2 before M1 is accepted, accepting &
-//!       sealing M1 into `.takt/project/guards/M1.uat.json` (BLAKE3), REFUSING M2 when it breaks
-//!       M1's locked guard even though M2's own tests pass, ACCEPTING M2 once fixed, and catching
-//!       cryptographic tampering of a locked guard file.
+//!   sealing M1 into `.takt/project/guards/M1.uat.json` (BLAKE3), REFUSING M2 when it breaks
+//!   M1's locked guard even though M2's own tests pass, ACCEPTING M2 once fixed, and catching
+//!   cryptographic tampering of a locked guard file.
 //! - P2: LLM milestone planner (`takt project plan`) decomposes a complex spec into `ARCHITECTURE.md`
-//!       and ordered milestones via the configured analyst model.
+//!   and ordered milestones via the configured analyst model.
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -326,19 +326,45 @@ fn p1_milestone_acceptance_locks_guard_and_blocks_cross_milestone_regression() {
     std::fs::write(&m2_src, serde_json::to_string_pretty(&m2_uat).unwrap()).unwrap();
 
     for (id, title, goal, deps, uat_p) in [
-        ("M1", "Core Issue API", "Create and persist issues", None, &m1_src),
-        ("M2", "Search API", "Search issues by title", Some("M1"), &m2_src),
+        (
+            "M1",
+            "Core Issue API",
+            "Create and persist issues",
+            None,
+            &m1_src,
+        ),
+        (
+            "M2",
+            "Search API",
+            "Search issues by title",
+            Some("M1"),
+            &m2_src,
+        ),
     ] {
         let mut cmd = Command::new(takt_bin());
-        cmd.args(["project", "add-milestone", id, "--title", title, "--goal", goal, "--uat"])
-            .arg(uat_p)
-            .arg("--dir")
-            .arg(dir);
+        cmd.args([
+            "project",
+            "add-milestone",
+            id,
+            "--title",
+            title,
+            "--goal",
+            goal,
+            "--uat",
+        ])
+        .arg(uat_p)
+        .arg("--dir")
+        .arg(dir);
         if let Some(d) = deps {
             cmd.args(["--depends-on", d]);
         }
         let out = cmd.output().unwrap();
-        assert_eq!(out.status.code(), Some(0), "add {id} failed: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "add {id} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     // 3. Cannot verify M2 before dependency M1 is accepted
@@ -428,7 +454,16 @@ fn p1_milestone_acceptance_locks_guard_and_blocks_cross_milestone_regression() {
     std::fs::write(&m1_guard, b"{\"tampered\": true}").unwrap();
     let m3_add = Command::new(takt_bin())
         .args([
-            "project", "add-milestone", "M3", "--title", "Extra", "--goal", "Extra", "--depends-on", "M2", "--uat",
+            "project",
+            "add-milestone",
+            "M3",
+            "--title",
+            "Extra",
+            "--goal",
+            "Extra",
+            "--depends-on",
+            "M2",
+            "--uat",
         ])
         .arg(&m2_src)
         .arg("--dir")

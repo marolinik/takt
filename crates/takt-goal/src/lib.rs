@@ -70,7 +70,12 @@ mod tests {
             .unwrap();
         assert_eq!(p1.phase_id, "P1");
         assert_eq!(p1.attempts, 1);
-        assert!(ledger.claim_next_runnable_phase(&goal.id, 1111).unwrap().is_none());
+        assert!(
+            ledger
+                .claim_next_runnable_phase(&goal.id, 1111)
+                .unwrap()
+                .is_none()
+        );
 
         // Accept P1 with BLAKE3 guard hash + checkpoint
         let g = ledger
@@ -97,7 +102,13 @@ mod tests {
         );
 
         // 3. Simulate HTTP 429 provider outage with Retry-After header
-        let park = compute_outage_park(1, Some(429), Some("30"), Gear::G2FastCloud, LlmEgressPolicy::LocalOnly);
+        let park = compute_outage_park(
+            1,
+            Some(429),
+            Some("30"),
+            Gear::G2FastCloud,
+            LlmEgressPolicy::LocalOnly,
+        );
         assert_eq!(park.wait_secs, 30);
         assert_eq!(park.fallback_gear, Some(Gear::G1Local)); // Law 6: stays local!
         let parked = ledger2.park_for_outage(&goal.id, Some("P2"), park).unwrap();
@@ -117,12 +128,21 @@ mod tests {
             .unwrap();
 
         // 4. Hard budget circuit breaker: exceeding token cap pauses goal cleanly!
-        let v1 = ledger2.record_spend(&goal.id, 40_000, 10_000, 0.50, 120).unwrap();
+        let v1 = ledger2
+            .record_spend(&goal.id, 40_000, 10_000, 0.50, 120)
+            .unwrap();
         assert_eq!(v1, BudgetVerdict::WithinBudget);
-        let v2 = ledger2.record_spend(&goal.id, 45_000, 10_000, 0.50, 120).unwrap();
+        let v2 = ledger2
+            .record_spend(&goal.id, 45_000, 10_000, 0.50, 120)
+            .unwrap();
         assert!(matches!(v2, BudgetVerdict::Exceeded { ref kind, .. } if kind == "tokens"));
         // Cannot claim P3 while PausedBudget!
-        assert!(ledger2.claim_next_runnable_phase(&goal.id, 4444).unwrap().is_none());
+        assert!(
+            ledger2
+                .claim_next_runnable_phase(&goal.id, 4444)
+                .unwrap()
+                .is_none()
+        );
 
         // 5. Morning Progress Replay + torn-free VACUUM INTO backup + BLAKE3 journal chain
         let replay = ledger2.morning_replay(&goal.id).unwrap();

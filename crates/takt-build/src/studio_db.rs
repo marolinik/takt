@@ -206,11 +206,7 @@ impl StudioDb {
 
     /// Captures a content-addressed blob checkpoint under `.takt/blobs/<blake3>` (NEVER NTFS
     /// hard links!) and records the manifest inside `studio.db`.
-    pub fn capture_checkpoint(
-        &self,
-        project_id: &str,
-        label: &str,
-    ) -> Result<CheckpointSummary> {
+    pub fn capture_checkpoint(&self, project_id: &str, label: &str) -> Result<CheckpointSummary> {
         let blobs_dir = self.project_dir.join(".takt").join("blobs");
         std::fs::create_dir_all(&blobs_dir)?;
         let mut manifest: BTreeMap<String, String> = BTreeMap::new();
@@ -247,9 +243,11 @@ impl StudioDb {
         let created_at = Utc::now().to_rfc3339();
         let id = format!(
             "chk-{}",
-            &blake3::hash(format!("{project_id}|{label}|{created_at}|{}", manifest.len()).as_bytes())
-                .to_hex()
-                .to_string()[..12]
+            &blake3::hash(
+                format!("{project_id}|{label}|{created_at}|{}", manifest.len()).as_bytes()
+            )
+            .to_hex()
+            .to_string()[..12]
         );
         let files_json = serde_json::to_string(&manifest)?;
         let file_count = manifest.len();
@@ -461,8 +459,7 @@ fn run_writer_loop(conn: Connection, rx: mpsc::Receiver<DbReq>) {
                 let _ = reply.send(res);
             }
             DbReq::AppendTurn { turn, reply } => {
-                let chips_json =
-                    serde_json::to_string(&turn.chips).unwrap_or_else(|_| "[]".into());
+                let chips_json = serde_json::to_string(&turn.chips).unwrap_or_else(|_| "[]".into());
                 let res = conn
                     .execute(
                         "INSERT OR REPLACE INTO chat_turns
@@ -635,7 +632,7 @@ fn run_writer_loop(conn: Connection, rx: mpsc::Receiver<DbReq>) {
                     let mut stmt = conn.prepare(
                         "SELECT id, project_id, status, escapes_found, attacks_ran, report_json, proof_hash, created_at
                          FROM roast_runs
-                         WHERE project_id = ?1
+                         WHERE (?1 = '' OR project_id = ?1)
                          ORDER BY seq DESC
                          LIMIT ?2",
                     )?;

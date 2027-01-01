@@ -1172,14 +1172,16 @@
 
   async function runZeroKeyDemoLive() {
     const box = $('demo-result-box');
-    box.textContent = 'Running live Break-It hostile attack -> Auto-Heal -> Signed BLAKE3 Proof (zero API key)...';
+    box.textContent = 'Running [SCRIPTED REPLAY — No LLM Call] hostile probe -> prepared fix -> Ed25519 Seal...';
     try {
       const rep = await api('/api/demo/run', { method: 'POST', body: {} });
+      const modeTag = rep.is_replay ? '[SCRIPTED REPLAY — No LLM Call]' : '[LIVE MODEL: ' + (rep.model_used || 'configured') + ']';
       const lines = [
+        'MODE:           ' + modeTag,
         'CRIMSON BEFORE: ' + rep.before_escapes + ' escape(s) across ' + rep.before_probes_total + ' hostile probe(s)',
         'EMERALD AFTER:  ' + rep.after_escapes + ' escape(s) across ' + rep.after_probes_total + ' hostile probe(s)',
-        'SIGNED PROOF:   takt-proof/2 VERIFIED=' + String(rep.proof_verified) + ' (' + String(rep.proof_digest || '').slice(0, 16) + ')',
-        'ELAPSED:        ' + rep.elapsed_ms + ' ms (0 API keys used)',
+        'SIGNED PROOF:   takt-proof/3 (Ed25519) VERIFIED=' + String(rep.proof_verified) + ' (' + String(rep.proof_digest || '').slice(0, 16) + ')',
+        'ELAPSED:        ' + rep.elapsed_ms + ' ms',
       ];
       for (const b of (rep.timeline || [])) {
         lines.push('  [' + String(b.status || '').toUpperCase() + '] ' + b.step + ': ' + b.detail);
@@ -1187,7 +1189,7 @@
       box.style.whiteSpace = 'pre-wrap';
       box.style.color = rep.after_escapes === 0 && rep.proof_verified ? 'var(--primary)' : 'var(--danger)';
       box.textContent = lines.join('\n');
-      toast('Zero-Key Demo: ' + rep.before_escapes + ' -> ' + rep.after_escapes + ' escapes · BLAKE3 SEALED');
+      toast(modeTag + ': ' + rep.before_escapes + ' -> ' + rep.after_escapes + ' escapes · Ed25519 SEALED');
     } catch (e) {
       box.textContent = 'Demo error: ' + e.message;
     }

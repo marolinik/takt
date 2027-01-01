@@ -3,7 +3,9 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use takt_core::PolicyConfig;
 use takt_graph::RepoGraph;
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+};
 
 /// Zero-bloat Editor-Agnostic LSP Bridge (`takt lsp`):
 /// Speaks JSON-RPC 2.0 `Content-Length` Language Server Protocol over stdio so VS Code, Zed,
@@ -58,9 +60,7 @@ where
             }
             "textDocument/codeAction" => {
                 if let Some(req_id) = id {
-                    let uri = msg["params"]["textDocument"]["uri"]
-                        .as_str()
-                        .unwrap_or("");
+                    let uri = msg["params"]["textDocument"]["uri"].as_str().unwrap_or("");
                     let rel = uri_to_rel_path(&repo_root, uri).unwrap_or_else(|| uri.to_string());
                     let actions = json!([
                         {
@@ -166,16 +166,21 @@ pub async fn read_lsp_message<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result
         if trimmed.is_empty() {
             break;
         }
-        if let Some(val) = trimmed
-            .to_ascii_lowercase()
-            .strip_prefix("content-length:")
-        {
+        if let Some(val) = trimmed.to_ascii_lowercase().strip_prefix("content-length:") {
             content_length = val.trim().parse::<usize>().ok();
         }
     }
     let Some(len) = content_length else {
         return Ok(None);
     };
+    const MAX_LSP_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+    if len > MAX_LSP_MESSAGE_BYTES {
+        anyhow::bail!(
+            "LSP Content-Length {} exceeds maximum allowed {} bytes",
+            len,
+            MAX_LSP_MESSAGE_BYTES
+        );
+    }
     let mut body = vec![0u8; len];
     reader.read_exact(&mut body).await?;
     Ok(Some(serde_json::from_slice(&body)?))
@@ -216,7 +221,9 @@ mod tests {
         let uri = url::Url::from_file_path(&file_path).unwrap().to_string();
 
         let mut input = Vec::new();
-        input.extend(frame(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})));
+        input.extend(frame(
+            &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+        ));
         input.extend(frame(&json!({
             "jsonrpc":"2.0",
             "method":"textDocument/didSave",

@@ -26,8 +26,12 @@ fn only_scar(store: &ScarStore) -> Scar {
 #[test]
 fn a_repeat_without_a_lesson_keeps_the_stored_lesson() {
     let (_tmp, store) = store();
-    let first = store.record_scar(SCOPE, SIGNATURE, LESSON, "draft_revert").unwrap();
-    let second = store.record_scar(SCOPE, SIGNATURE, "", "draft_revert").unwrap();
+    let first = store
+        .record_scar(SCOPE, SIGNATURE, LESSON, "draft_revert")
+        .unwrap();
+    let second = store
+        .record_scar(SCOPE, SIGNATURE, "", "draft_revert")
+        .unwrap();
     assert_eq!(first, second, "the same failure is the same scar");
     let scar = only_scar(&store);
     assert_eq!(scar.lesson, LESSON);
@@ -37,9 +41,15 @@ fn a_repeat_without_a_lesson_keeps_the_stored_lesson() {
 #[test]
 fn a_repeat_with_a_blank_lesson_keeps_the_stored_lesson() {
     let (_tmp, store) = store();
-    store.record_scar(SCOPE, SIGNATURE, LESSON, "draft_revert").unwrap();
-    store.record_scar(SCOPE, SIGNATURE, "  \n\t ", "draft_revert").unwrap();
-    store.record_scar(SCOPE, SIGNATURE, "", "human_reject").unwrap();
+    store
+        .record_scar(SCOPE, SIGNATURE, LESSON, "draft_revert")
+        .unwrap();
+    store
+        .record_scar(SCOPE, SIGNATURE, "  \n\t ", "draft_revert")
+        .unwrap();
+    store
+        .record_scar(SCOPE, SIGNATURE, "", "human_reject")
+        .unwrap();
     let scar = only_scar(&store);
     assert_eq!(scar.lesson, LESSON);
     assert_eq!(scar.hits, 3);
@@ -48,17 +58,25 @@ fn a_repeat_with_a_blank_lesson_keeps_the_stored_lesson() {
 #[test]
 fn a_repeat_with_a_new_lesson_replaces_the_old_one() {
     let (_tmp, store) = store();
-    store.record_scar(SCOPE, SIGNATURE, LESSON, "draft_revert").unwrap();
-    store.record_scar(SCOPE, SIGNATURE, "Open the copy read-only.", "draft_revert").unwrap();
+    store
+        .record_scar(SCOPE, SIGNATURE, LESSON, "draft_revert")
+        .unwrap();
+    store
+        .record_scar(SCOPE, SIGNATURE, "Open the copy read-only.", "draft_revert")
+        .unwrap();
     assert_eq!(only_scar(&store).lesson, "Open the copy read-only.");
 }
 
 #[test]
 fn a_first_record_without_a_lesson_is_filled_in_later() {
     let (_tmp, store) = store();
-    store.record_scar(SCOPE, SIGNATURE, "", "draft_revert").unwrap();
+    store
+        .record_scar(SCOPE, SIGNATURE, "", "draft_revert")
+        .unwrap();
     assert_eq!(only_scar(&store).lesson, "");
-    store.record_scar(SCOPE, SIGNATURE, LESSON, "draft_revert").unwrap();
+    store
+        .record_scar(SCOPE, SIGNATURE, LESSON, "draft_revert")
+        .unwrap();
     let scar = only_scar(&store);
     assert_eq!(scar.lesson, LESSON);
     assert_eq!(scar.hits, 2);
@@ -67,8 +85,14 @@ fn a_first_record_without_a_lesson_is_filled_in_later() {
 #[test]
 fn the_kept_lesson_is_still_found_by_a_text_query() {
     let (_tmp, store) = store();
-    store.record_scar(SCOPE, SIGNATURE, LESSON, "draft_revert").unwrap();
-    store.record_scar(SCOPE, SIGNATURE, "", "draft_revert").unwrap();
-    let found = store.query_relevant("src/other.rs", Some("checkpoint WAL database"), 5).unwrap();
+    store
+        .record_scar(SCOPE, SIGNATURE, LESSON, "draft_revert")
+        .unwrap();
+    store
+        .record_scar(SCOPE, SIGNATURE, "", "draft_revert")
+        .unwrap();
+    let found = store
+        .query_relevant("src/other.rs", Some("checkpoint WAL database"), 5)
+        .unwrap();
     assert!(found.iter().any(|s| s.lesson == LESSON), "{found:?}");
 }

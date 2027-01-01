@@ -2,11 +2,11 @@
 //!
 //! Enables moving your sovereign `.mind` knowledge cleanly between your own machines
 //! (even 100% air-gapped) without any cloud database or external server:
-//! - Format: `"takt-mind-archive/1"` JSON envelope containing `salt_hex`, `nonce_hex`,
-//!   `ciphertext_hex`, and a 32-byte `mac_hex` (Encrypt-then-MAC via keyed BLAKE3!).
-//! - Key derivation: 64,000-round iterated BLAKE3 KDF with domain-separated encryption & MAC keys.
-//! - Stream cipher: BLAKE3 XOF keyed keystream XORed over UTF-8 payload, verified in constant time
-//!   BEFORE decryption so wrong passphrases or 1-bit tampering fail closed with zero writes!
+//! - Format: `"takt-mind-archive/2"` JSON envelope using standard audited `ring` cryptography:
+//!   - KDF: `PBKDF2-HMAC-SHA256` (`600,000` rounds, OWASP 2023+ recommended floor; enforced `600,000..=2,000,000` on import)
+//!   - AEAD: `ChaCha20-Poly1305` (RFC 8439) with canonical header metadata bound in AAD
+//!   - CSPRNG: `ring::rand::SystemRandom` (OS CSPRNG for 16-byte salt & 12-byte nonce)
+//! - Read-only backward compatibility for legacy `"takt-mind-archive/1"` archives on import.
 //! - Privacy walls:
 //!   - `MemoryScope::Private` frames are EXCLUDED by default (`include_private: false`).
 //!   - `Quarantined`, `Forgotten`, and `Tombstoned` frames are NEVER exported.
@@ -19,14 +19,21 @@ use crate::types::{
     Provenance,
 };
 use anyhow::{Context, Result, anyhow};
+use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
+use ring::pbkdf2;
+use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::collections::hash_map::RandomState;
-use std::hash::{BuildHasher, Hasher};
+use std::num::NonZeroU32;
 use std::path::Path;
 
-pub const MIND_ARCHIVE_FORMAT: &str = "takt-mind-archive/1";
-const KDF_ROUNDS: u32 = 64_000;
+pub const MIND_ARCHIVE_FORMAT: &str = "takt-mind-archive/2";
+const MIND_ARCHIVE_FORMAT_V1: &str = "takt-mind-archive/1";
+const KDF_NAME_V2: &str = "pbkdf2-hmac-sha256";
+const CIPHER_NAME_V2: &str = "chacha20-poly1305";
+const KDF_ROUNDS_V2: u32 = 600_000;
+const KDF_ROUNDS_MIN_V2: u32 = 600_000;
+const KDF_ROUNDS_MAX_V2: u32 = 2_000_000;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PortableExportOptions {
@@ -36,13 +43,9 @@ pub struct PortableExportOptions {
     /// Optional Trust Group filter (if set, exports only matching trust-group & personal frames).
     #[serde(default)]
     pub trust_group: Option<String>,
-    /// Maximum frames per store to include (default: 500).
-    #[serde(default = "default_max_export")]
+    /// Maximum frames per store to include (`0` = unlimited, export every active entry).
+    #[serde(default)]
     pub limit_per_store: usize,
-}
-
-fn default_max_export() -> usize {
-    500
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,37 +92,45 @@ struct PortablePlaintextBundle {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct EncryptedArchiveEnvelope {
     format: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cipher: Option<String>,
     kdf: String,
     kdf_rounds: u32,
     salt_hex: String,
     nonce_hex: String,
     ciphertext_hex: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     mac_hex: String,
 }
 
-fn random_bytes(len: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(len);
-    let mut ctr = 0u64;
-    while out.len() < len {
-        // Each RandomState::new() seeds from OS CSPRNG (BCryptGenRandom / getrandom)
-        let rs = RandomState::new();
-        let mut h = rs.build_hasher();
-        h.write_u64(ctr);
-        h.write_u32(std::process::id());
-        let a = h.finish().to_le_bytes();
-        let rs2 = RandomState::new();
-        let mut h2 = rs2.build_hasher();
-        h2.write(&a);
-        let b = h2.finish().to_le_bytes();
-        let mix = blake3::hash(&[a.as_slice(), b.as_slice()].concat());
-        let take = (len - out.len()).min(32);
-        out.extend_from_slice(&mix.as_bytes()[..take]);
-        ctr = ctr.wrapping_add(1);
-    }
-    out
+fn fill_csprng(buf: &mut [u8]) -> Result<()> {
+    let rng = SystemRandom::new();
+    rng.fill(buf)
+        .map_err(|_| anyhow!("OS CSPRNG failure while generating cryptographic random bytes"))
 }
 
-fn derive_keys(passphrase: &str, salt: &[u8], rounds: u32) -> ([u8; 32], [u8; 32]) {
+fn canonical_aad_v2(rounds: u32, salt_hex: &str, nonce_hex: &str) -> Vec<u8> {
+    format!("{MIND_ARCHIVE_FORMAT}|{KDF_NAME_V2}|{rounds}|{CIPHER_NAME_V2}|{salt_hex}|{nonce_hex}")
+        .into_bytes()
+}
+
+fn derive_aead_key_v2(passphrase: &str, salt: &[u8], rounds: u32) -> Result<LessSafeKey> {
+    let iter = NonZeroU32::new(rounds).ok_or_else(|| anyhow!("invalid kdf_rounds=0"))?;
+    let mut key_bytes = [0u8; 32];
+    pbkdf2::derive(
+        pbkdf2::PBKDF2_HMAC_SHA256,
+        iter,
+        salt,
+        passphrase.as_bytes(),
+        &mut key_bytes,
+    );
+    let unbound = UnboundKey::new(&CHACHA20_POLY1305, &key_bytes)
+        .map_err(|_| anyhow!("failed initializing ChaCha20-Poly1305 key"))?;
+    Ok(LessSafeKey::new(unbound))
+}
+
+// Legacy v1 read-only helpers (for importing older takt-mind-archive/1 archives only)
+fn derive_keys_v1(passphrase: &str, salt: &[u8], rounds: u32) -> ([u8; 32], [u8; 32]) {
     let mut h = blake3::Hasher::new();
     h.update(b"takt-mind-kdf-v1\n");
     h.update(salt);
@@ -138,7 +149,7 @@ fn derive_keys(passphrase: &str, salt: &[u8], rounds: u32) -> ([u8; 32], [u8; 32
     (enc_key, mac_key)
 }
 
-fn apply_keystream(enc_key: &[u8; 32], nonce: &[u8], data: &[u8]) -> Vec<u8> {
+fn apply_keystream_v1(enc_key: &[u8; 32], nonce: &[u8], data: &[u8]) -> Vec<u8> {
     let mut xof = blake3::Hasher::new_keyed(enc_key);
     xof.update(b"takt-mind-xof-v1\n");
     xof.update(nonce);
@@ -148,9 +159,9 @@ fn apply_keystream(enc_key: &[u8; 32], nonce: &[u8], data: &[u8]) -> Vec<u8> {
     data.iter().zip(stream.iter()).map(|(a, b)| a ^ b).collect()
 }
 
-fn compute_mac(mac_key: &[u8; 32], salt: &[u8], nonce: &[u8], ciphertext: &[u8]) -> [u8; 32] {
+fn compute_mac_v1(mac_key: &[u8; 32], salt: &[u8], nonce: &[u8], ciphertext: &[u8]) -> [u8; 32] {
     let mut h = blake3::Hasher::new_keyed(mac_key);
-    h.update(MIND_ARCHIVE_FORMAT.as_bytes());
+    h.update(MIND_ARCHIVE_FORMAT_V1.as_bytes());
     h.update(b"\n");
     h.update(salt);
     h.update(nonce);
@@ -198,7 +209,8 @@ fn hex_decode(s: &str) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Exports active sovereign `.mind` frames into an authenticated encrypted portable archive.
+/// Exports active sovereign `.mind` frames into a standard AEAD-encrypted (`ChaCha20-Poly1305` +
+/// `PBKDF2-HMAC-SHA256`) portable archive (`takt-mind-archive/2`).
 pub fn export_encrypted_mind_archive(
     hub: &SovereignMemoryHub,
     dest_path: &Path,
@@ -211,9 +223,10 @@ pub fn export_encrypted_mind_archive(
         ));
     }
 
-    let limit = opts.limit_per_store.clamp(1, 500);
-    let mut all_frames: Vec<MemoryFrame> = hub.project_store.list_frames(None, false, limit)?;
-    if let Ok(pers) = hub.personal_store.list_frames(None, false, limit) {
+    let limit_opt = (opts.limit_per_store > 0).then_some(opts.limit_per_store);
+    let mut all_frames: Vec<MemoryFrame> =
+        hub.project_store.list_all_frames(None, false, limit_opt)?;
+    if let Ok(pers) = hub.personal_store.list_all_frames(None, false, limit_opt) {
         all_frames.extend(pers);
     }
 
@@ -264,21 +277,30 @@ pub fn export_encrypted_mind_archive(
         exported_at_utc: chrono::Utc::now().to_rfc3339(),
         frames: payload_frames,
     };
-    let plaintext = serde_json::to_vec(&bundle)?;
-    let salt = random_bytes(16);
-    let nonce = random_bytes(24);
-    let (enc_key, mac_key) = derive_keys(passphrase, &salt, KDF_ROUNDS);
-    let ciphertext = apply_keystream(&enc_key, &nonce, &plaintext);
-    let mac = compute_mac(&mac_key, &salt, &nonce, &ciphertext);
+    let mut in_out = serde_json::to_vec(&bundle)?;
+
+    let mut salt = [0u8; 16];
+    let mut nonce_bytes = [0u8; 12];
+    fill_csprng(&mut salt)?;
+    fill_csprng(&mut nonce_bytes)?;
+    let salt_hex = hex_encode(&salt);
+    let nonce_hex = hex_encode(&nonce_bytes);
+
+    let key = derive_aead_key_v2(passphrase, &salt, KDF_ROUNDS_V2)?;
+    let aad_bytes = canonical_aad_v2(KDF_ROUNDS_V2, &salt_hex, &nonce_hex);
+    let nonce = Nonce::assume_unique_for_key(nonce_bytes);
+    key.seal_in_place_append_tag(nonce, Aad::from(&aad_bytes), &mut in_out)
+        .map_err(|_| anyhow!("AEAD ChaCha20-Poly1305 encryption failed"))?;
 
     let env = EncryptedArchiveEnvelope {
         format: MIND_ARCHIVE_FORMAT.to_string(),
-        kdf: "blake3-iterated-v1".to_string(),
-        kdf_rounds: KDF_ROUNDS,
-        salt_hex: hex_encode(&salt),
-        nonce_hex: hex_encode(&nonce),
-        ciphertext_hex: hex_encode(&ciphertext),
-        mac_hex: hex_encode(&mac),
+        cipher: Some(CIPHER_NAME_V2.to_string()),
+        kdf: KDF_NAME_V2.to_string(),
+        kdf_rounds: KDF_ROUNDS_V2,
+        salt_hex,
+        nonce_hex,
+        ciphertext_hex: hex_encode(&in_out),
+        mac_hex: String::new(),
     };
     let out_bytes = serde_json::to_vec_pretty(&env)?;
     if let Some(parent) = dest_path.parent()
@@ -301,8 +323,8 @@ pub fn export_encrypted_mind_archive(
     })
 }
 
-/// Verifies BLAKE3 MAC fail-closed, decrypts, and imports portable `.mind` frames into `hub`,
-/// enforcing `SecretAirlock`, `EgressCeiling` preservation, and opt-in private acceptance.
+/// Verifies AEAD tag (or legacy v1 MAC) fail-closed, decrypts, and imports portable `.mind` frames
+/// into `hub`, enforcing `SecretAirlock`, `EgressCeiling` preservation, and opt-in private acceptance.
 pub fn import_encrypted_mind_archive(
     hub: &SovereignMemoryHub,
     src_path: &Path,
@@ -311,29 +333,71 @@ pub fn import_encrypted_mind_archive(
 ) -> Result<PortableImportReport> {
     let raw = std::fs::read(src_path)
         .with_context(|| format!("failed reading archive {}", src_path.display()))?;
-    let env: EncryptedArchiveEnvelope = serde_json::from_slice(&raw)
-        .map_err(|e| anyhow!("invalid .mind archive envelope: {e}"))?;
-    if env.format != MIND_ARCHIVE_FORMAT {
-        return Err(anyhow!(
-            "unsupported .mind archive format `{}` (expected `{MIND_ARCHIVE_FORMAT}`)",
-            env.format
-        ));
-    }
+    let env: EncryptedArchiveEnvelope =
+        serde_json::from_slice(&raw).map_err(|e| anyhow!("invalid .mind archive envelope: {e}"))?;
 
-    let salt = hex_decode(&env.salt_hex)?;
-    let nonce = hex_decode(&env.nonce_hex)?;
-    let ciphertext = hex_decode(&env.ciphertext_hex)?;
-    let expected_mac = hex_decode(&env.mac_hex)?;
+    let plaintext = match env.format.as_str() {
+        MIND_ARCHIVE_FORMAT => {
+            if env.kdf != KDF_NAME_V2 {
+                return Err(anyhow!("unsupported kdf `{}` in v2 archive", env.kdf));
+            }
+            if env.cipher.as_deref() != Some(CIPHER_NAME_V2) {
+                return Err(anyhow!(
+                    "unsupported cipher `{:?}` in v2 archive",
+                    env.cipher
+                ));
+            }
+            if !(KDF_ROUNDS_MIN_V2..=KDF_ROUNDS_MAX_V2).contains(&env.kdf_rounds) {
+                return Err(anyhow!(
+                    "kdf_rounds {} outside safe bounds ({}..={})",
+                    env.kdf_rounds,
+                    KDF_ROUNDS_MIN_V2,
+                    KDF_ROUNDS_MAX_V2
+                ));
+            }
+            let salt = hex_decode(&env.salt_hex)?;
+            if salt.len() != 16 {
+                return Err(anyhow!("invalid salt length in v2 archive"));
+            }
+            let nonce_vec = hex_decode(&env.nonce_hex)?;
+            let nonce_arr: [u8; 12] = nonce_vec
+                .try_into()
+                .map_err(|_| anyhow!("invalid 12-byte nonce in v2 archive"))?;
+            let mut buf = hex_decode(&env.ciphertext_hex)?;
+            let key = derive_aead_key_v2(passphrase, &salt, env.kdf_rounds)?;
+            let aad_bytes = canonical_aad_v2(env.kdf_rounds, &env.salt_hex, &env.nonce_hex);
+            let nonce = Nonce::assume_unique_for_key(nonce_arr);
+            let opened = key
+                .open_in_place(nonce, Aad::from(&aad_bytes), &mut buf)
+                .map_err(|_| {
+                    anyhow!(
+                        "AEAD authentication failed: wrong passphrase or tampered encrypted .mind archive"
+                    )
+                })?;
+            opened.to_vec()
+        }
+        MIND_ARCHIVE_FORMAT_V1 => {
+            let salt = hex_decode(&env.salt_hex)?;
+            let nonce = hex_decode(&env.nonce_hex)?;
+            let ciphertext = hex_decode(&env.ciphertext_hex)?;
+            let expected_mac = hex_decode(&env.mac_hex)?;
+            let (enc_key, mac_key) =
+                derive_keys_v1(passphrase, &salt, env.kdf_rounds.clamp(1000, 500_000));
+            let actual_mac = compute_mac_v1(&mac_key, &salt, &nonce, &ciphertext);
+            if !constant_time_eq(&actual_mac, &expected_mac) {
+                return Err(anyhow!(
+                    "MAC verification failed: wrong passphrase or tampered encrypted .mind archive"
+                ));
+            }
+            apply_keystream_v1(&enc_key, &nonce, &ciphertext)
+        }
+        other => {
+            return Err(anyhow!(
+                "unsupported .mind archive format `{other}` (expected `{MIND_ARCHIVE_FORMAT}`)"
+            ));
+        }
+    };
 
-    let (enc_key, mac_key) = derive_keys(passphrase, &salt, env.kdf_rounds.clamp(1000, 500_000));
-    let actual_mac = compute_mac(&mac_key, &salt, &nonce, &ciphertext);
-    if !constant_time_eq(&actual_mac, &expected_mac) {
-        return Err(anyhow!(
-            "MAC verification failed: wrong passphrase or tampered encrypted .mind archive"
-        ));
-    }
-
-    let plaintext = apply_keystream(&enc_key, &nonce, &ciphertext);
     let bundle: PortablePlaintextBundle = serde_json::from_slice(&plaintext)
         .map_err(|e| anyhow!("decrypted .mind payload corrupted: {e}"))?;
 

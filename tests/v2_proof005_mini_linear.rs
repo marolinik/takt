@@ -562,14 +562,35 @@ fn proof005_mini_linear_three_milestones_sqlite_auth_kanban_and_cumulative_guard
     std::fs::write(&m3_p, serde_json::to_string_pretty(&m3_uat).unwrap()).unwrap();
 
     for (id, title, goal, deps, uat_p) in [
-        ("M1", "SQLite Issue API", "CRUD + SQLite persistence", None, &m1_p),
-        ("M2", "Team Auth & Search", "Multi-tenant tokens + search", Some("M1"), &m2_p),
+        (
+            "M1",
+            "SQLite Issue API",
+            "CRUD + SQLite persistence",
+            None,
+            &m1_p,
+        ),
+        (
+            "M2",
+            "Team Auth & Search",
+            "Multi-tenant tokens + search",
+            Some("M1"),
+            &m2_p,
+        ),
     ] {
         let mut cmd = Command::new(takt_bin());
-        cmd.args(["project", "add-milestone", id, "--title", title, "--goal", goal, "--uat"])
-            .arg(uat_p)
-            .arg("--dir")
-            .arg(&dir);
+        cmd.args([
+            "project",
+            "add-milestone",
+            id,
+            "--title",
+            title,
+            "--goal",
+            goal,
+            "--uat",
+        ])
+        .arg(uat_p)
+        .arg("--dir")
+        .arg(&dir);
         if let Some(d) = deps {
             cmd.args(["--depends-on", d]);
         }
@@ -581,10 +602,15 @@ fn proof005_mini_linear_three_milestones_sqlite_auth_kanban_and_cumulative_guard
         assert_eq!(
             Command::new(takt_bin())
                 .args([
-                    "project", "add-milestone", "M3",
-                    "--title", "Kanban Web UI",
-                    "--goal", "Interactive Kanban board with live search",
-                    "--depends-on", "M2",
+                    "project",
+                    "add-milestone",
+                    "M3",
+                    "--title",
+                    "Kanban Web UI",
+                    "--goal",
+                    "Interactive Kanban board with live search",
+                    "--depends-on",
+                    "M2",
                     "--uat",
                 ])
                 .arg(&m3_p)
@@ -642,7 +668,9 @@ fn proof005_mini_linear_three_milestones_sqlite_auth_kanban_and_cumulative_guard
         // M3 passed real Headless Chrome Kanban UI + BOTH locked prior guards (M1 & M2)!
         assert_eq!(arr[2]["milestone_id"], "M3");
         assert_eq!(arr[2]["accepted"], true);
-        let pg = arr[2]["final_verification"]["prior_guards"].as_array().unwrap();
+        let pg = arr[2]["final_verification"]["prior_guards"]
+            .as_array()
+            .unwrap();
         assert_eq!(pg.len(), 2);
         assert!(pg.iter().all(|g| g["ok"] == true));
     }

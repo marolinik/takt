@@ -9,7 +9,9 @@ use std::path::Path;
 use takt_sandbox::build_linux_bwrap_args;
 
 fn position_of(args: &[String], flag: &str) -> usize {
-    args.iter().position(|a| a == flag).unwrap_or_else(|| panic!("missing {flag} in {args:?}"))
+    args.iter()
+        .position(|a| a == flag)
+        .unwrap_or_else(|| panic!("missing {flag} in {args:?}"))
 }
 
 #[test]
@@ -23,7 +25,10 @@ fn workdir_is_bound_after_tmpfs_so_repos_under_tmp_stay_visible() {
         .windows(3)
         .position(|w| w[0] == "--bind" && w[1] == wd && w[2] == wd)
         .expect("workdir must be bound read-write onto the same path");
-    assert!(bind > tmpfs, "--bind {wd} must come after --tmpfs /tmp, got {args:?}");
+    assert!(
+        bind > tmpfs,
+        "--bind {wd} must come after --tmpfs /tmp, got {args:?}"
+    );
 }
 
 #[test]

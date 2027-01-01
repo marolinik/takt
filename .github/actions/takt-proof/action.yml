@@ -1,18 +1,22 @@
 name: "TAKT PR Proof Verifier"
-description: "Verify cryptographically signed TAKT_PROOF.json receipts and post a zero-escape BLAKE3 proof badge to pull requests."
+description: "Verify asymmetrically signed Ed25519 TAKT_PROOF.json receipts and post a zero-escape proof badge to pull requests."
 branding:
   icon: "shield"
   color: "green"
 
 inputs:
   takt-version:
-    description: "TAKT release tag to install (defaults to v3.0.0)"
+    description: "TAKT release tag to install (e.g. v3.1.0; must be >= v3.1.0 for Ed25519 takt-proof/3 and --ci)"
     required: false
-    default: "v3.0.0"
+    default: "v3.1.0"
   target:
     description: "Path to project directory or TAKT_PROOF.json"
     required: false
     default: "."
+  trusted-pubkey:
+    description: "Pinned 64-hex Ed25519 public key (or comma-separated keys) trusted to sign TAKT_PROOF.json"
+    required: false
+    default: ""
   post-pr-comment:
     description: "Post the verified Markdown proof receipt as a PR comment (requires pull-requests: write)"
     required: false
@@ -28,21 +32,47 @@ runs:
   steps:
     - name: Install TAKT binary
       shell: bash
+      env:
+        TAKT_VERSION: ${{ inputs.takt-version }}
       run: |
-        curl -fsSL https://raw.githubusercontent.com/marolinik/takt/main/install.sh | sh
+        set -euo pipefail
+        if [ "$TAKT_VERSION" = "latest" ]; then
+          SCRIPT_REF="main"
+        elif [[ "$TAKT_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+          SCRIPT_REF="$TAKT_VERSION"
+        else
+          echo "ERROR: invalid takt-version '$TAKT_VERSION' (expected vX.Y.Z or latest)" >&2
+          exit 1
+        fi
+        curl --proto '=https' --tlsv1.2 -fsSL "https://raw.githubusercontent.com/marolinik/takt/${SCRIPT_REF}/install.sh" | TAKT_VERSION="${TAKT_VERSION}" sh
         echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
     - name: Verify TAKT signed proof receipt
       id: verify
       shell: bash
+      env:
+        TAKT_TARGET: ${{ inputs.target }}
+        TAKT_TRUSTED_PUBKEYS: ${{ inputs.trusted-pubkey }}
       run: |
-        MD=$(takt verify "${{ inputs.target }}" --pr-comment)
-        echo "$MD"
-        echo "$MD" >> "$GITHUB_STEP_SUMMARY"
+        set -euo pipefail
+        case "$TAKT_TARGET" in
+          ""|-*)
+            echo "ERROR: invalid target '$TAKT_TARGET' (must be a non-empty path not starting with '-')" >&2
+            exit 1
+            ;;
+        esac
+        ARGS=("$TAKT_TARGET" "--pr-comment" "--ci")
+        if [ -n "$TAKT_TRUSTED_PUBKEYS" ]; then
+          ARGS+=("--pubkey" "$TAKT_TRUSTED_PUBKEYS")
+        fi
+        MD=$(takt verify "${ARGS[@]}")
+        printf '%s\n' "$MD"
+        printf '%s\n' "$MD" >> "$GITHUB_STEP_SUMMARY"
+        DELIM="TAKT_EOF_$(od -An -tx1 -N12 /dev/urandom | tr -d ' \n')"
         {
-          echo "markdown<<TAKT_EOF"
-          echo "$MD"
-          echo "TAKT_EOF"
+          printf 'markdown<<%s\n' "$DELIM"
+          printf '%s\n' "$MD"
+          printf '%s\n' "$DELIM"
         } >> "$GITHUB_OUTPUT"
 
     - name: Post PR Proof Comment
@@ -50,5 +80,7 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        PROOF_BODY: ${{ steps.verify.outputs.markdown }}
       run: |
-        gh pr comment "${{ github.event.pull_request.number }}" --body "${{ steps.verify.outputs.markdown }}"
+        gh pr comment "$PR_NUMBER" --body "$PROOF_BODY"

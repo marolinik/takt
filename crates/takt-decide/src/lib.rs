@@ -15,14 +15,16 @@ pub mod privacy;
 pub mod types;
 
 pub use engine::{DecideEngine, detect_risk_keywords, detect_specialty};
-pub use eval::{OfflineEvalReport, run_locked_offline_eval};
+pub use eval::{
+    HeldoutEvalReport, OfflineEvalReport, run_heldout_unseen_eval, run_locked_offline_eval,
+};
 pub use laya::{
-    LayaModelSpec, LayaSidecarStatus, build_laya_cpu_sidecar_command, laya_model_catalog,
-    laya_models_dir, probe_laya_status, verify_laya_license_apache2,
+    LayaModelSpec, LayaSidecarStatus, build_laya_cpu_sidecar_command, download_laya_model,
+    laya_model_catalog, laya_models_dir, probe_laya_status, verify_laya_license_apache2,
 };
 pub use privacy::{
-    MAX_SYSTEMONE_PASSAGE_CHARS, clip_passage, detect_prompt_injection,
-    endpoint_allowed_by_egress, looks_like_credential, mask_for_systemone,
+    MAX_SYSTEMONE_PASSAGE_CHARS, clip_passage, detect_prompt_injection, endpoint_allowed_by_egress,
+    looks_like_credential, mask_for_systemone,
 };
 pub use types::{
     CapabilityCandidate, CapabilitySelectionDecision, CuaActionCandidate, CuaRiskClass,
@@ -172,7 +174,10 @@ mod tests {
             .get_envs()
             .filter_map(|(k, v)| Some((k.to_string_lossy().into(), v?.to_string_lossy().into())))
             .collect();
-        assert!(envs.iter().any(|(k, v)| k == "CUDA_VISIBLE_DEVICES" && v.is_empty()));
+        assert!(
+            envs.iter()
+                .any(|(k, v)| k == "CUDA_VISIBLE_DEVICES" && v.is_empty())
+        );
         let args: Vec<String> = cmd
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
@@ -272,7 +277,10 @@ mod tests {
                     },
                     PassageCandidate {
                         id: "mem-secret".into(),
-                        text: format!("API key {}{} for billing", "sk-", "1234567890abcdefghijklmnop"),
+                        text: format!(
+                            "API key {}{} for billing",
+                            "sk-", "1234567890abcdefghijklmnop"
+                        ),
                         source_untrusted: false,
                         private_scope: false,
                     },

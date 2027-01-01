@@ -109,6 +109,47 @@ pub fn build_laya_cpu_sidecar_command(
     cmd
 }
 
+/// Downloads an Apache-2.0 Laya GGUF model into `<takt_home>/models/laya/` after verifying
+/// its license in-tree, returning `(local_path, blake3_hex)`.
+pub async fn download_laya_model(
+    spec: &LayaModelSpec,
+    takt_home: &Path,
+) -> Result<(PathBuf, String), String> {
+    verify_laya_license_apache2(spec)?;
+    let dir = laya_models_dir(takt_home);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("failed creating {}: {e}", dir.display()))?;
+    let dest = dir.join(&spec.filename);
+    if dest.is_file() {
+        let bytes = std::fs::read(&dest).map_err(|e| format!("read cached model failed: {e}"))?;
+        let digest = blake3::hash(&bytes).to_hex().to_string();
+        return Ok((dest, digest));
+    }
+    let url = format!(
+        "https://huggingface.co/{}/resolve/main/{}",
+        spec.huggingface_repo, spec.filename
+    );
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(600))
+        .user_agent("takt-decide/3.0")
+        .build()
+        .map_err(|e| format!("http client build failed: {e}"))?;
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("download {url} failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("download {url} returned HTTP {}", resp.status()));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("download body error: {e}"))?;
+    std::fs::write(&dest, &bytes).map_err(|e| format!("write {} failed: {e}", dest.display()))?;
+    let digest = blake3::hash(&bytes).to_hex().to_string();
+    Ok((dest, digest))
+}
+
 /// Inspects local Laya model weights directory and checks whether the loopback sidecar is live.
 pub async fn probe_laya_status(takt_home: &Path, endpoint: &str) -> LayaSidecarStatus {
     let dir = laya_models_dir(takt_home);

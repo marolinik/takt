@@ -57,22 +57,25 @@ fn try_parse_takt_uat(clean: &str) -> Option<PolyglotParseResult> {
     let mut active_fail: Option<String> = None;
     let mut active_lines: Vec<String> = Vec::new();
 
-    let flush = |key: &mut Option<String>,
-                 lines: &mut Vec<String>,
-                 map: &mut BTreeMap<String, String>| {
-        if let Some(k) = key.take() {
-            let body = lines.join("\n").trim().to_string();
-            if !body.is_empty() {
-                map.insert(k, body);
+    let flush =
+        |key: &mut Option<String>, lines: &mut Vec<String>, map: &mut BTreeMap<String, String>| {
+            if let Some(k) = key.take() {
+                let body = lines.join("\n").trim().to_string();
+                if !body.is_empty() {
+                    map.insert(k, body);
+                }
+                lines.clear();
             }
-            lines.clear();
-        }
-    };
+        };
 
     for line in clean.lines() {
         let trimmed = line.trim();
         if let Some(caps) = re.captures(trimmed) {
-            flush(&mut active_fail, &mut active_lines, &mut res.failure_sections);
+            flush(
+                &mut active_fail,
+                &mut active_lines,
+                &mut res.failure_sections,
+            );
             let status = &caps[1];
             let id = caps[2].to_string();
             res.matched = true;
@@ -90,15 +93,27 @@ fn try_parse_takt_uat(clean: &str) -> Option<PolyglotParseResult> {
         }
         if active_fail.is_some() {
             if trimmed.starts_with("Summary:") || trimmed.starts_with("TAKT_METRIC ") {
-                flush(&mut active_fail, &mut active_lines, &mut res.failure_sections);
+                flush(
+                    &mut active_fail,
+                    &mut active_lines,
+                    &mut res.failure_sections,
+                );
             } else if line.starts_with(' ') || line.starts_with('\t') {
                 active_lines.push(trimmed.to_string());
             } else if trimmed.is_empty() {
-                flush(&mut active_fail, &mut active_lines, &mut res.failure_sections);
+                flush(
+                    &mut active_fail,
+                    &mut active_lines,
+                    &mut res.failure_sections,
+                );
             }
         }
     }
-    flush(&mut active_fail, &mut active_lines, &mut res.failure_sections);
+    flush(
+        &mut active_fail,
+        &mut active_lines,
+        &mut res.failure_sections,
+    );
     res.matched.then_some(res)
 }
 
@@ -108,9 +123,8 @@ fn try_parse_pytest(clean: &str) -> Option<PolyglotParseResult> {
         Regex::new(r"^(\S+\.py::\S+)\s+(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)\b").unwrap()
     });
     static SUMMARY_RE: OnceLock<Regex> = OnceLock::new();
-    let summary_re = SUMMARY_RE.get_or_init(|| {
-        Regex::new(r"^(FAILED|ERROR)\s+(\S+\.py::\S+)(?:\s+-\s+(.*))?$").unwrap()
-    });
+    let summary_re = SUMMARY_RE
+        .get_or_init(|| Regex::new(r"^(FAILED|ERROR)\s+(\S+\.py::\S+)(?:\s+-\s+(.*))?$").unwrap());
     static SEC_HDR_RE: OnceLock<Regex> = OnceLock::new();
     let sec_hdr_re = SEC_HDR_RE.get_or_init(|| Regex::new(r"^_{3,}\s+(\S+)\s+_{3,}$").unwrap());
 
@@ -120,17 +134,16 @@ fn try_parse_pytest(clean: &str) -> Option<PolyglotParseResult> {
     let mut active_lines: Vec<String> = Vec::new();
     let mut short_sections: BTreeMap<String, String> = BTreeMap::new();
 
-    let flush = |key: &mut Option<String>,
-                 lines: &mut Vec<String>,
-                 map: &mut BTreeMap<String, String>| {
-        if let Some(k) = key.take() {
-            let body = lines.join("\n").trim().to_string();
-            if !body.is_empty() {
-                map.insert(k, body);
+    let flush =
+        |key: &mut Option<String>, lines: &mut Vec<String>, map: &mut BTreeMap<String, String>| {
+            if let Some(k) = key.take() {
+                let body = lines.join("\n").trim().to_string();
+                if !body.is_empty() {
+                    map.insert(k, body);
+                }
+                lines.clear();
             }
-            lines.clear();
-        }
-    };
+        };
 
     for line in clean.lines() {
         let trimmed = line.trim();
@@ -138,7 +151,9 @@ fn try_parse_pytest(clean: &str) -> Option<PolyglotParseResult> {
             in_failures = true;
             continue;
         }
-        if trimmed.starts_with("====") && (trimmed.contains("short test summary") || trimmed.contains(" in ")) {
+        if trimmed.starts_with("====")
+            && (trimmed.contains("short test summary") || trimmed.contains(" in "))
+        {
             flush(&mut active_sec, &mut active_lines, &mut short_sections);
             in_failures = false;
         }
@@ -207,8 +222,8 @@ fn try_parse_go_test(clean: &str) -> Option<PolyglotParseResult> {
     static RUN_RE: OnceLock<Regex> = OnceLock::new();
     let run_re = RUN_RE.get_or_init(|| Regex::new(r"^=== RUN\s+(\S+)").unwrap());
     static RES_RE: OnceLock<Regex> = OnceLock::new();
-    let res_re = RES_RE
-        .get_or_init(|| Regex::new(r"^---\s+(PASS|FAIL|SKIP):\s+(\S+)\s+\([^)]+\)").unwrap());
+    let res_re =
+        RES_RE.get_or_init(|| Regex::new(r"^---\s+(PASS|FAIL|SKIP):\s+(\S+)\s+\([^)]+\)").unwrap());
 
     let mut res = PolyglotParseResult::default();
     let mut current_run: Option<String> = None;
@@ -252,7 +267,10 @@ fn try_parse_go_test(clean: &str) -> Option<PolyglotParseResult> {
             && !trimmed.starts_with("PASS")
             && !trimmed.starts_with("FAIL")
         {
-            buffers.entry(cur.clone()).or_default().push(line.to_string());
+            buffers
+                .entry(cur.clone())
+                .or_default()
+                .push(line.to_string());
         }
     }
 
@@ -275,28 +293,35 @@ fn try_parse_playwright(clean: &str) -> Option<PolyglotParseResult> {
     let mut active_fail: Option<String> = None;
     let mut active_lines: Vec<String> = Vec::new();
 
-    let flush = |key: &mut Option<String>,
-                 lines: &mut Vec<String>,
-                 map: &mut BTreeMap<String, String>| {
-        if let Some(k) = key.take() {
-            let body = lines.join("\n").trim().to_string();
-            if !body.is_empty() {
-                map.insert(k, body);
+    let flush =
+        |key: &mut Option<String>, lines: &mut Vec<String>, map: &mut BTreeMap<String, String>| {
+            if let Some(k) = key.take() {
+                let body = lines.join("\n").trim().to_string();
+                if !body.is_empty() {
+                    map.insert(k, body);
+                }
+                lines.clear();
             }
-            lines.clear();
-        }
-    };
+        };
 
     for line in clean.lines() {
         let trimmed = line.trim();
         if let Some(caps) = pass_re.captures(trimmed) {
-            flush(&mut active_fail, &mut active_lines, &mut res.failure_sections);
+            flush(
+                &mut active_fail,
+                &mut active_lines,
+                &mut res.failure_sections,
+            );
             res.matched = true;
             res.passed_tests.insert(caps[1].trim().to_string());
             continue;
         }
         if let Some(caps) = fail_re.captures(trimmed) {
-            flush(&mut active_fail, &mut active_lines, &mut res.failure_sections);
+            flush(
+                &mut active_fail,
+                &mut active_lines,
+                &mut res.failure_sections,
+            );
             res.matched = true;
             let name = caps[1].trim().to_string();
             res.failed_tests.insert(name.clone());
@@ -305,13 +330,21 @@ fn try_parse_playwright(clean: &str) -> Option<PolyglotParseResult> {
         }
         if active_fail.is_some() {
             if trimmed.is_empty() && active_lines.len() > 20 {
-                flush(&mut active_fail, &mut active_lines, &mut res.failure_sections);
+                flush(
+                    &mut active_fail,
+                    &mut active_lines,
+                    &mut res.failure_sections,
+                );
             } else {
                 active_lines.push(line.to_string());
             }
         }
     }
-    flush(&mut active_fail, &mut active_lines, &mut res.failure_sections);
+    flush(
+        &mut active_fail,
+        &mut active_lines,
+        &mut res.failure_sections,
+    );
     res.matched.then_some(res)
 }
 
@@ -332,28 +365,41 @@ fn try_parse_vitest_jest(clean: &str) -> Option<PolyglotParseResult> {
     let mut active_fail: Option<String> = None;
     let mut active_lines: Vec<String> = Vec::new();
 
-    let flush = |key: &mut Option<String>,
-                 lines: &mut Vec<String>,
-                 map: &mut BTreeMap<String, String>| {
-        if let Some(k) = key.take() {
-            let body = lines.join("\n").trim().to_string();
-            if !body.is_empty() {
-                map.insert(k, body);
+    let flush =
+        |key: &mut Option<String>, lines: &mut Vec<String>, map: &mut BTreeMap<String, String>| {
+            if let Some(k) = key.take() {
+                let body = lines.join("\n").trim().to_string();
+                if !body.is_empty() {
+                    map.insert(k, body);
+                }
+                lines.clear();
             }
-            lines.clear();
-        }
-    };
+        };
 
     for line in clean.lines() {
         let trimmed = line.trim();
-        if let Some(caps) = pass_re.captures(trimmed).or_else(|| tap_ok.captures(trimmed)) {
-            flush(&mut active_fail, &mut active_lines, &mut res.failure_sections);
+        if let Some(caps) = pass_re
+            .captures(trimmed)
+            .or_else(|| tap_ok.captures(trimmed))
+        {
+            flush(
+                &mut active_fail,
+                &mut active_lines,
+                &mut res.failure_sections,
+            );
             res.matched = true;
             res.passed_tests.insert(caps[1].trim().to_string());
             continue;
         }
-        if let Some(caps) = fail_re.captures(trimmed).or_else(|| tap_fail.captures(trimmed)) {
-            flush(&mut active_fail, &mut active_lines, &mut res.failure_sections);
+        if let Some(caps) = fail_re
+            .captures(trimmed)
+            .or_else(|| tap_fail.captures(trimmed))
+        {
+            flush(
+                &mut active_fail,
+                &mut active_lines,
+                &mut res.failure_sections,
+            );
             let name = caps[1].trim().to_string();
             // Skip file-level Jest header if it ends with `.ts`/`.js` and only has a path when individual ● blocks follow
             res.matched = true;
@@ -363,13 +409,21 @@ fn try_parse_vitest_jest(clean: &str) -> Option<PolyglotParseResult> {
         }
         if active_fail.is_some() {
             if trimmed.starts_with("Test Files") || trimmed.starts_with("Test Suites:") {
-                flush(&mut active_fail, &mut active_lines, &mut res.failure_sections);
+                flush(
+                    &mut active_fail,
+                    &mut active_lines,
+                    &mut res.failure_sections,
+                );
             } else if !trimmed.is_empty() {
                 active_lines.push(line.to_string());
             }
         }
     }
-    flush(&mut active_fail, &mut active_lines, &mut res.failure_sections);
+    flush(
+        &mut active_fail,
+        &mut active_lines,
+        &mut res.failure_sections,
+    );
     res.matched.then_some(res)
 }
 
@@ -409,8 +463,14 @@ FAILED tests/test_api.py::test_auth_guard - assert 200 == 401
 ";
         let r = parse_polyglot_output(out);
         assert!(r.matched);
-        assert!(r.passed_tests.contains("tests/test_api.py::test_create_issue"));
-        assert!(r.failed_tests.contains("tests/test_api.py::test_auth_guard"));
+        assert!(
+            r.passed_tests
+                .contains("tests/test_api.py::test_create_issue")
+        );
+        assert!(
+            r.failed_tests
+                .contains("tests/test_api.py::test_auth_guard")
+        );
         let sec = r
             .failure_sections
             .get("tests/test_api.py::test_auth_guard")

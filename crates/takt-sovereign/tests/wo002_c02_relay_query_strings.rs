@@ -5,7 +5,7 @@
 //! decides which handler answers. A path that merely starts like a route is still unknown.
 
 use reqwest::Client;
-use takt_sovereign::{start_relay, LeaseAcquireReq};
+use takt_sovereign::{LeaseAcquireReq, start_relay};
 
 async fn relay() -> (String, Client, tokio::task::JoinHandle<()>) {
     let (addr, handle) = start_relay("127.0.0.1:0").await.unwrap();
@@ -23,17 +23,28 @@ async fn a_health_probe_with_a_query_string_is_answered() {
     assert_eq!(status(&client, format!("{base}/health")).await, 200);
     assert_eq!(status(&client, format!("{base}/health?probe=1")).await, 200);
     assert_eq!(status(&client, format!("{base}/health?")).await, 200);
-    assert_eq!(status(&client, format!("{base}/health?t=1796830000&source=lb")).await, 200);
+    assert_eq!(
+        status(&client, format!("{base}/health?t=1796830000&source=lb")).await,
+        200
+    );
     handle.abort();
 }
 
 #[tokio::test]
 async fn list_routes_ignore_the_query_string() {
     let (base, client, handle) = relay().await;
-    let leases = client.get(format!("{base}/leases?owner=alice")).send().await.unwrap();
+    let leases = client
+        .get(format!("{base}/leases?owner=alice"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(leases.status().as_u16(), 200);
     assert!(leases.json::<serde_json::Value>().await.unwrap().is_array());
-    let scars = client.get(format!("{base}/scars?since=0")).send().await.unwrap();
+    let scars = client
+        .get(format!("{base}/scars?since=0"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(scars.status().as_u16(), 200);
     assert!(scars.json::<serde_json::Value>().await.unwrap().is_array());
     handle.abort();
@@ -54,9 +65,19 @@ async fn a_post_with_a_query_string_reaches_its_handler() {
             .send()
     };
     assert_eq!(acquire("alice").await.unwrap().status().as_u16(), 200);
-    assert_eq!(acquire("bob").await.unwrap().status().as_u16(), 409, "the lease taken through the same route is held");
-    let listed: serde_json::Value =
-        client.get(format!("{base}/leases")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(
+        acquire("bob").await.unwrap().status().as_u16(),
+        409,
+        "the lease taken through the same route is held"
+    );
+    let listed: serde_json::Value = client
+        .get(format!("{base}/leases"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     assert_eq!(listed.as_array().map(|a| a.len()), Some(1));
     handle.abort();
 }
@@ -64,8 +85,19 @@ async fn a_post_with_a_query_string_reaches_its_handler() {
 #[tokio::test]
 async fn paths_that_only_start_like_a_route_stay_unknown() {
     let (base, client, handle) = relay().await;
-    for path in ["/healthz", "/health/live", "/leasesx?owner=a", "/scars-old", "/nothing?health", "/?path=/health"] {
-        assert_eq!(status(&client, format!("{base}{path}")).await, 404, "{path}");
+    for path in [
+        "/healthz",
+        "/health/live",
+        "/leasesx?owner=a",
+        "/scars-old",
+        "/nothing?health",
+        "/?path=/health",
+    ] {
+        assert_eq!(
+            status(&client, format!("{base}{path}")).await,
+            404,
+            "{path}"
+        );
     }
     handle.abort();
 }

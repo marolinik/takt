@@ -47,7 +47,8 @@ impl AuditLedger {
             let content = std::fs::read_to_string(&path)?;
             let lines: Vec<&str> = content.lines().filter(|l| !l.trim().is_empty()).collect();
             let count = lines.len();
-            let last_hash = lines.last()
+            let last_hash = lines
+                .last()
                 .and_then(|l| serde_json::from_str::<AuditEntry>(l).ok())
                 .map(|e| e.hash)
                 .unwrap_or_else(|| "GENESIS".into());
@@ -56,7 +57,12 @@ impl AuditLedger {
             ("GENESIS".into(), 0)
         };
 
-        Ok(Self { path, meta_path, last_hash, entry_count })
+        Ok(Self {
+            path,
+            meta_path,
+            last_hash,
+            entry_count,
+        })
     }
 
     pub fn record(&mut self, event: &str, detail: &str) -> Result<String> {
@@ -69,19 +75,22 @@ impl AuditLedger {
             prev_hash: self.last_hash.clone(),
             hash: hash.clone(),
         };
-        let mut f = OpenOptions::new().create(true).append(true).open(&self.path)?;
+        let mut f = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)?;
         writeln!(f, "{}", serde_json::to_string(&entry)?)?;
-        
+
         self.entry_count += 1;
         self.last_hash = hash.clone();
-        
+
         // Update sidecar metadata
         let meta = AuditMeta {
             expected_entries: self.entry_count,
             head_hash: self.last_hash.clone(),
         };
         std::fs::write(&self.meta_path, serde_json::to_string(&meta)?)?;
-        
+
         Ok(hash)
     }
 
@@ -127,7 +136,8 @@ impl AuditLedger {
                     head_hash: expected_prev,
                 });
             };
-            let recomputed = compute_entry_hash(&entry.ts, &entry.event, &entry.detail, &entry.prev_hash);
+            let recomputed =
+                compute_entry_hash(&entry.ts, &entry.event, &entry.detail, &entry.prev_hash);
             if entry.prev_hash != expected_prev || entry.hash != recomputed {
                 return Ok(AuditVerification {
                     valid: false,
@@ -196,7 +206,9 @@ mod tests {
 
         // Tamper with line 1
         let path = tmp.path().join(".takt/audit.jsonl");
-        let mutated = std::fs::read_to_string(&path).unwrap().replace("goal=fast", "goal=evil");
+        let mutated = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("goal=fast", "goal=evil");
         std::fs::write(&path, mutated).unwrap();
 
         let bad = AuditLedger::verify_chain(tmp.path()).unwrap();

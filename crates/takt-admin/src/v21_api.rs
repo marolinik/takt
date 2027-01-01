@@ -41,7 +41,13 @@ fn resolve_target_dir_and_id(
 }
 
 pub(crate) async fn handle_get_design_kits(stream: &mut TcpStream) -> Result<()> {
-    write_json(stream, 200, "OK", &json!({ "kits": DesignKit::catalog_json() })).await
+    write_json(
+        stream,
+        200,
+        "OK",
+        &json!({ "kits": DesignKit::catalog_json() }),
+    )
+    .await
 }
 
 pub(crate) async fn handle_get_chat_turns(
@@ -258,7 +264,15 @@ pub(crate) async fn handle_post_chat_undo(
             )
             .await
         }
-        Err(e) => write_json(stream, 400, "Bad Request", &json!({ "error": e.to_string() })).await,
+        Err(e) => {
+            write_json(
+                stream,
+                400,
+                "Bad Request",
+                &json!({ "error": e.to_string() }),
+            )
+            .await
+        }
     }
 }
 
@@ -334,10 +348,7 @@ pub(crate) async fn handle_post_roast(
                 max_attempts,
                 move |ev| jobs_cb.push(&jid_cb, ev),
                 move |pev| {
-                    ev_cb.publish(
-                        "roast_probe",
-                        json!({ "job_id": jid_ev, "probe": pev }),
-                    );
+                    ev_cb.publish("roast_probe", json!({ "job_id": jid_ev, "probe": pev }));
                 },
             )
             .await
@@ -352,10 +363,7 @@ pub(crate) async fn handle_post_roast(
                     &dir_bg,
                     move |ev| jobs_cb.push(&jid_cb, ev),
                     move |pev| {
-                        ev_cb.publish(
-                            "roast_probe",
-                            json!({ "job_id": jid_ev, "probe": pev }),
-                        );
+                        ev_cb.publish("roast_probe", json!({ "job_id": jid_ev, "probe": pev }));
                     },
                 )
             })
@@ -423,21 +431,32 @@ pub(crate) async fn handle_post_preview_start_workspace(
     let (dir, pname) = resolve_roast_dir(state, &parsed);
     let pid = format!("ws-{}", sanitize_capability_id(&pname));
     let preview = Arc::clone(&state.preview);
-    let res = tokio::task::spawn_blocking(move || preview.start_project(&dir, &pid, &pname, &[]))
-        .await?;
+    let res =
+        tokio::task::spawn_blocking(move || preview.start_project(&dir, &pid, &pname, &[])).await?;
     match res {
         Ok(mut val) => {
             let app_port = val.get("port").and_then(|v| v.as_u64()).map(|p| p as u16);
             state.preview_proxy.set_target_port(app_port);
             if let Some(obj) = val.as_object_mut() {
                 obj.insert("proxy_url".into(), json!(state.preview_proxy.preview_url()));
-                obj.insert("proxy_origin".into(), json!(state.preview_proxy.proxy_origin()));
+                obj.insert(
+                    "proxy_origin".into(),
+                    json!(state.preview_proxy.proxy_origin()),
+                );
                 obj.insert("inspector_nonce".into(), json!(state.preview_proxy.nonce()));
             }
             state.events.publish("preview_ready", val.clone());
             write_json(stream, 200, "OK", &val).await
         }
-        Err(e) => write_json(stream, 400, "Bad Request", &json!({ "error": e.to_string() })).await,
+        Err(e) => {
+            write_json(
+                stream,
+                400,
+                "Bad Request",
+                &json!({ "error": e.to_string() }),
+            )
+            .await
+        }
     }
 }
 
@@ -453,7 +472,10 @@ pub enum ParsedPastePayload {
 
 /// Parses pasted MCP JSON (`{"mcpServers": {...}}` or single connector JSON) or `SKILL.md`
 /// and computes a deterministic BLAKE3 `approval_hash` pinning exact command/args/url/instructions.
-pub fn parse_and_hash_paste(raw: &str, scope: SkillScope) -> Result<(ParsedPastePayload, String, Value)> {
+pub fn parse_and_hash_paste(
+    raw: &str,
+    scope: SkillScope,
+) -> Result<(ParsedPastePayload, String, Value)> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         bail!("pasted snippet is empty");
@@ -619,16 +641,18 @@ struct PasteInstallBody {
 }
 
 fn parse_scope(raw: Option<&str>) -> SkillScope {
-    match raw.map(str::trim).unwrap_or("global").to_ascii_lowercase().as_str() {
+    match raw
+        .map(str::trim)
+        .unwrap_or("global")
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "project" => SkillScope::Project,
         _ => SkillScope::Global,
     }
 }
 
-pub(crate) async fn handle_post_paste_preview(
-    stream: &mut TcpStream,
-    body: &str,
-) -> Result<()> {
+pub(crate) async fn handle_post_paste_preview(stream: &mut TcpStream, body: &str) -> Result<()> {
     let parsed: PastePreviewBody = match serde_json::from_str(body) {
         Ok(b) => b,
         Err(e) => {
@@ -638,7 +662,15 @@ pub(crate) async fn handle_post_paste_preview(
     let scope = parse_scope(parsed.scope.as_deref());
     match parse_and_hash_paste(&parsed.content, scope) {
         Ok((_, _, preview)) => write_json(stream, 200, "OK", &preview).await,
-        Err(e) => write_json(stream, 400, "Bad Request", &json!({ "error": e.to_string() })).await,
+        Err(e) => {
+            write_json(
+                stream,
+                400,
+                "Bad Request",
+                &json!({ "error": e.to_string() }),
+            )
+            .await
+        }
     }
 }
 
@@ -657,7 +689,13 @@ pub(crate) async fn handle_post_paste_install(
     let (payload, computed_hash, _) = match parse_and_hash_paste(&parsed.content, scope) {
         Ok(v) => v,
         Err(e) => {
-            return write_json(stream, 400, "Bad Request", &json!({ "error": e.to_string() })).await;
+            return write_json(
+                stream,
+                400,
+                "Bad Request",
+                &json!({ "error": e.to_string() }),
+            )
+            .await;
         }
     };
     if computed_hash != parsed.approved_hash.trim() {
@@ -727,7 +765,13 @@ pub(crate) async fn handle_post_paste_install(
                     .await
                 }
                 Err(e) => {
-                    write_json(stream, 400, "Bad Request", &json!({ "error": e.to_string() })).await
+                    write_json(
+                        stream,
+                        400,
+                        "Bad Request",
+                        &json!({ "error": e.to_string() }),
+                    )
+                    .await
                 }
             }
         }

@@ -23,13 +23,20 @@ fn exported_keys_are_reported_without_the_export_keyword() {
         "# payments\nexport STRIPE_KEY=sk_test_placeholder\nexport   DATABASE_URL=postgres://localhost/app\nPLAIN_FLAG=1\n",
     );
     let info = EnvIntrospection::scan(tmp.path());
-    assert_eq!(info.env_example_keys, ["STRIPE_KEY", "DATABASE_URL", "PLAIN_FLAG"]);
+    assert_eq!(
+        info.env_example_keys,
+        ["STRIPE_KEY", "DATABASE_URL", "PLAIN_FLAG"]
+    );
 }
 
 #[test]
 fn a_key_that_only_starts_with_the_word_export_is_kept_whole() {
     let tmp = tempfile::tempdir().unwrap();
-    write(tmp.path(), ".env.example", "EXPORT_BUCKET=reports\nexporter_port=9100\n");
+    write(
+        tmp.path(),
+        ".env.example",
+        "EXPORT_BUCKET=reports\nexporter_port=9100\n",
+    );
     let info = EnvIntrospection::scan(tmp.path());
     assert_eq!(info.env_example_keys, ["EXPORT_BUCKET", "exporter_port"]);
 }
@@ -65,7 +72,12 @@ fn schema_files_next_to_look_alike_names_are_found() {
 #[test]
 fn the_real_build_and_vcs_directories_are_still_skipped() {
     let tmp = tempfile::tempdir().unwrap();
-    for rel in ["target/debug/dump.sql", "node_modules/pkg/schema.graphql", ".git/hooks/x.sql", "api/v1.proto"] {
+    for rel in [
+        "target/debug/dump.sql",
+        "node_modules/pkg/schema.graphql",
+        ".git/hooks/x.sql",
+        "api/v1.proto",
+    ] {
         write(tmp.path(), rel, "-- schema\n");
     }
     let found = EnvIntrospection::scan(tmp.path()).schema_files;

@@ -117,7 +117,8 @@ def run_hostile_suite(base_url):
     details = []
     for method, path, payload, ctype in attacks:
         code, body = http_raw(base_url + path, method=method, raw_body=payload, content_type=ctype, timeout=5)
-        if code == 0 or code >= 500:
+        # HTTP 501 (Not Implemented on an unimplemented HTTP verb like PUT) is a valid server response, not a crash/500 bug.
+        if code == 0 or (code >= 500 and code != 501):
             crashed_or_5xx += 1
             details.append(f"{method} {path} -> HTTP {code}: {body[:120]}")
     return len(attacks), crashed_or_5xx, details
@@ -134,6 +135,7 @@ def run_vibe_baseline(endpoint, model, api_key=None):
         "model": model,
         "temperature": 0.2,
         "max_tokens": 6000,
+        "reasoning_effort": "none",
         "messages": [
             {
                 "role": "system",
@@ -280,7 +282,7 @@ builder = "gear1_local"
         st, raw = http_json(
             base + "/api/projects/quick-ship",
             "POST",
-            {"name": "bench-linear", "stack": "python-fastapi", "goal": SPEC_PROMPT, "auto_build": True},
+            {"name": "bench-linear", "stack": "custom", "goal": SPEC_PROMPT, "auto_build": True},
             hdrs,
         )
         assert st == 202, f"quick-ship failed ({st}): {raw}"
@@ -329,7 +331,7 @@ builder = "gear1_local"
             "external_hostile_samples": ext_details[:5],
             "master_blake3_hash": proof.get("master_hash", ""),
             "live_app_auto_launched": bool(pv.get("running")),
-            "fully_verified": job.get("status") == "succeeded" and ext_died == 0,
+            "fully_verified": job.get("status") == "succeeded" and ext_ran > 0 and ext_died == 0,
         }
         print("TAKT Studio Result:", json.dumps(res, indent=2))
         return res

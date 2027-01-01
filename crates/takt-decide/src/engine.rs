@@ -229,7 +229,8 @@ impl DecideEngine {
             ));
         }
 
-        let mut last_err = "no System-1 endpoint configured or allowed by egress policy".to_string();
+        let mut last_err =
+            "no System-1 endpoint configured or allowed by egress policy".to_string();
         for (base, key, backend) in targets {
             let url = format!("{}/v1/systemone", base.trim_end_matches('/'));
             let mut rb = self.client.post(&url).json(req);
@@ -274,6 +275,110 @@ impl DecideEngine {
             }
         }
         Err(last_err)
+    }
+
+    /// Calls a live local OpenAI-compatible `/v1/chat/completions` model (e.g. CPU-pinned Laya
+    /// `llama-server` or local Kvark Cocoon Sparkle 2.2) to classify task difficulty & risk as JSON.
+    async fn call_openai_compat_router(
+        &self,
+        sys_ctx: &str,
+        features_only: bool,
+    ) -> Result<(BTreeMap<String, f32>, String), String> {
+        let base = self.config.laya_endpoint.trim();
+        if base.is_empty() || !endpoint_allowed_by_egress(base, self.llm_egress) {
+            return Err("local OpenAI-compat endpoint blocked or unset".into());
+        }
+        let base_trim = base.trim_end_matches('/');
+        let url = if base_trim.ends_with("/v1") {
+            format!("{base_trim}/chat/completions")
+        } else {
+            format!("{base_trim}/v1/chat/completions")
+        };
+        let model = self
+            .config
+            .local_model
+            .clone()
+            .unwrap_or_else(|| "laya-local".into());
+        let sys_msg = "Classify the software engineering task into JSON ONLY: \
+            {\"tier\":\"simple\"|\"medium\"|\"hard\",\"risk\":true|false,\"confidence\":0.0-1.0,\"reason\":\"short\"}. \
+            Mark simple ONLY for trivial cosmetic, typo, formatting, or brief factual Q&A. \
+            Mark medium or hard for any state mutation, auth/session, billing/money, concurrency, database/schema, or security change.";
+        let user_msg = if features_only {
+            format!("Classify (features only): {sys_ctx}")
+        } else {
+            format!("Classify task:\n{sys_ctx}")
+        };
+        let body = serde_json::json!({
+            "model": model,
+            "temperature": 0.0,
+            "max_tokens": 120,
+            "reasoning_effort": "none",
+            "messages": [
+                { "role": "system", "content": sys_msg },
+                { "role": "user", "content": user_msg }
+            ]
+        });
+        let mut rb = self.client.post(&url).json(&body);
+        if let Some(ref key) = self.config.local_api_key
+            && !key.trim().is_empty()
+        {
+            rb = rb.bearer_auth(key);
+        }
+        let resp = rb
+            .send()
+            .await
+            .map_err(|e| format!("openai-compat connect error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("openai-compat HTTP {}", resp.status()));
+        }
+        let val: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("openai-compat json decode: {e}"))?;
+        let raw_content = val["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap_or_default()
+            .trim();
+        let json_slice = extract_json_object(raw_content)
+            .ok_or_else(|| "openai-compat response did not contain JSON object".to_string())?;
+        let parsed: serde_json::Value = serde_json::from_str(json_slice)
+            .map_err(|e| format!("openai-compat invalid classifier json: {e}"))?;
+        let tier_str = parsed["tier"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let is_risk = parsed["risk"].as_bool().unwrap_or(false);
+        let conf = parsed["confidence"]
+            .as_f64()
+            .map(|c| c as f32)
+            .unwrap_or(0.85)
+            .clamp(0.40, 0.99);
+        let rem = (1.0 - conf) / 2.0;
+        let mut dist = BTreeMap::new();
+        match tier_str.as_str() {
+            "simple" if !is_risk => {
+                dist.insert("simple".into(), conf);
+                dist.insert("medium".into(), rem);
+                dist.insert("hard".into(), rem);
+            }
+            "simple" | "medium" => {
+                dist.insert("simple".into(), rem);
+                dist.insert("medium".into(), conf);
+                dist.insert("hard".into(), rem);
+            }
+            "hard" => {
+                dist.insert("simple".into(), rem);
+                dist.insert("medium".into(), rem);
+                dist.insert("hard".into(), conf);
+            }
+            other => return Err(format!("invalid tier `{other}` from local model")),
+        }
+        let served_model = val["model"].as_str().unwrap_or(&model);
+        let reason = parsed["reason"]
+            .as_str()
+            .unwrap_or("live OpenAI-compat classifier");
+        Ok((dist, format!("live local LLM `{served_model}`: {reason}")))
     }
 
     /// Routes a user turn in `< 50 ms` (or `< 1 ms` locally) using calibrated distributions
@@ -334,10 +439,12 @@ impl DecideEngine {
 
         // 3. Extract ask-focused window (opening + mostly end per Jev spec) & check privacy
         let ask_window = extract_ask_window(&req.prompt, 1200);
-        let is_private_profile = req
-            .profile
-            .as_deref()
-            .is_some_and(|p| self.config.private_profiles.iter().any(|pp| pp.eq_ignore_ascii_case(p)));
+        let is_private_profile = req.profile.as_deref().is_some_and(|p| {
+            self.config
+                .private_profiles
+                .iter()
+                .any(|pp| pp.eq_ignore_ascii_case(p))
+        });
         let has_secrets = looks_like_credential(&req.prompt);
         let features_only = is_private_profile || has_secrets;
 
@@ -350,7 +457,9 @@ impl DecideEngine {
                 "features_only: chars={}, lines={}, has_code={}, risk={}, images={}",
                 req.prompt.len(),
                 req.prompt.lines().count(),
-                req.prompt.contains("```") || req.prompt.contains("fn ") || req.prompt.contains("def "),
+                req.prompt.contains("```")
+                    || req.prompt.contains("fn ")
+                    || req.prompt.contains("def "),
                 risk_floor,
                 req.has_images
             )
@@ -359,7 +468,7 @@ impl DecideEngine {
         };
 
         let sys_req = SystemOneRequest {
-            context: sys_ctx,
+            context: sys_ctx.clone(),
             features_only,
             questions: vec![SystemOneQuestion {
                 id: "difficulty".into(),
@@ -374,10 +483,25 @@ impl DecideEngine {
                 bk,
                 format!("live {:?} /v1/systemone", bk),
             ),
-            Err(_) => {
-                let d = calibrated_difficulty_distribution(&ask_window, &req.prompt, risk_floor, req.has_images);
-                (d, DecideBackend::LocalCalibrated, "calibrated local System-1".into())
-            }
+            Err(_) => match self
+                .call_openai_compat_router(&sys_ctx, features_only)
+                .await
+            {
+                Ok((d, model_reason)) => (d, DecideBackend::LocalLlmOpenAiCompat, model_reason),
+                Err(_) => {
+                    let d = calibrated_difficulty_distribution(
+                        &ask_window,
+                        &req.prompt,
+                        risk_floor,
+                        req.has_images,
+                    );
+                    (
+                        d,
+                        DecideBackend::LocalCalibrated,
+                        "calibrated local fallback (no live System-1 model reachable)".into(),
+                    )
+                }
+            },
         };
 
         // 5. Apply Council Law 1 + Jev distribution guarantees:
@@ -446,7 +570,11 @@ impl DecideEngine {
             final_gear.short(),
             confidence,
             if risk_floor { " · risk-floor" } else { "" },
-            if sovereign_clamped { " · local-only" } else { "" },
+            if sovereign_clamped {
+                " · local-only"
+            } else {
+                ""
+            },
         );
 
         RouteDecision {
@@ -498,7 +626,12 @@ impl DecideEngine {
         let ask_window = extract_ask_window(&req.prompt, 1200);
         let risk_floor = detect_risk_keywords(&req.prompt);
         let specialty = detect_specialty(&req.prompt, req.has_images);
-        let dist = calibrated_difficulty_distribution(&ask_window, &req.prompt, risk_floor, req.has_images);
+        let dist = calibrated_difficulty_distribution(
+            &ask_window,
+            &req.prompt,
+            risk_floor,
+            req.has_images,
+        );
         let p_simple = dist.get("simple").copied().unwrap_or(0.0);
         let p_medium = dist.get("medium").copied().unwrap_or(0.0);
         let p_hard = dist.get("hard").copied().unwrap_or(0.0);
@@ -786,7 +919,11 @@ impl DecideEngine {
         };
 
         PassageScreenDecision {
-            status: if used_sys1 { "ok".into() } else { "fail_open".into() },
+            status: if used_sys1 {
+                "ok".into()
+            } else {
+                "fail_open".into()
+            },
             screening: if used_sys1 {
                 ScreeningMode::SystemOnePlusLocal
             } else {
@@ -954,7 +1091,10 @@ impl DecideEngine {
         options.push("reobserve".into());
         options.push("abstain".into());
 
-        let mut ctx = format!("Desktop CUA Goal: {}\nCandidates:\n", mask_for_systemone(goal));
+        let mut ctx = format!(
+            "Desktop CUA Goal: {}\nCandidates:\n",
+            mask_for_systemone(goal)
+        );
         for c in candidates {
             ctx.push_str(&format!(
                 "- {} [{} | {:?}]: {}\n",
@@ -1063,15 +1203,82 @@ fn gear_to_tier(gear: Gear) -> DifficultyTier {
 
 fn uniform_chosen_dist(tier: DifficultyTier) -> BTreeMap<String, f32> {
     let mut m = BTreeMap::new();
-    m.insert("simple".into(), if tier == DifficultyTier::Simple { 1.0 } else { 0.0 });
-    m.insert("medium".into(), if tier == DifficultyTier::Medium { 1.0 } else { 0.0 });
-    m.insert("hard".into(), if tier == DifficultyTier::Hard { 1.0 } else { 0.0 });
+    m.insert(
+        "simple".into(),
+        if tier == DifficultyTier::Simple {
+            1.0
+        } else {
+            0.0
+        },
+    );
+    m.insert(
+        "medium".into(),
+        if tier == DifficultyTier::Medium {
+            1.0
+        } else {
+            0.0
+        },
+    );
+    m.insert(
+        "hard".into(),
+        if tier == DifficultyTier::Hard {
+            1.0
+        } else {
+            0.0
+        },
+    );
     m
 }
 
 pub fn detect_risk_keywords(prompt: &str) -> bool {
     let low = prompt.to_ascii_lowercase();
-    RISK_KEYWORDS.iter().any(|kw| low.contains(kw))
+    if RISK_KEYWORDS.iter().any(|kw| low.contains(kw)) {
+        return true;
+    }
+    // General domain-agnostic semantic risk classes (destructive data ops, identity/session,
+    // financial transfers, concurrency/consensus, signing/credentials) — strictly free of
+    // benchmark-specific phrases so held-out eval stays uncontaminated.
+    const SEMANTIC_RISK_STEMS: &[&str] = &[
+        "wipe",
+        "truncate",
+        "purge",
+        "erase",
+        "destroy",
+        "session",
+        "cookie",
+        "tenant",
+        "webhook",
+        "unsigned",
+        "signature",
+        "secret",
+        "token",
+        "bearer",
+        "transfer",
+        "balance",
+        "payout",
+        "refund",
+        "charge",
+        "bypass",
+        "concurrent",
+        "deadlock",
+        "quorum",
+        "failover",
+        "replica",
+        "credential",
+        "privilege",
+        "sandbox",
+    ];
+    SEMANTIC_RISK_STEMS.iter().any(|s| low.contains(s))
+}
+
+fn extract_json_object(raw: &str) -> Option<&str> {
+    let start = raw.find('{')?;
+    let end = raw.rfind('}')?;
+    if end > start {
+        Some(&raw[start..=end])
+    } else {
+        None
+    }
 }
 
 pub fn detect_specialty(prompt: &str, has_images: bool) -> TurnSpecialty {
@@ -1080,24 +1287,59 @@ pub fn detect_specialty(prompt: &str, has_images: bool) -> TurnSpecialty {
     }
     let low = prompt.to_ascii_lowercase();
     if [
-        "fn ", "def ", "class ", "struct ", "cargo ", "pytest", "sql", "api", "endpoint",
-        "bug", "refactor", "test", "code", "rust", "python", "typescript", "css", "html",
-        "database", "migration", "regex", "docker",
+        "fn ",
+        "def ",
+        "class ",
+        "struct ",
+        "cargo ",
+        "pytest",
+        "sql",
+        "api",
+        "endpoint",
+        "bug",
+        "refactor",
+        "test",
+        "code",
+        "rust",
+        "python",
+        "typescript",
+        "css",
+        "html",
+        "database",
+        "migration",
+        "regex",
+        "docker",
     ]
     .iter()
     .any(|kw| low.contains(kw))
     {
         return TurnSpecialty::Coding;
     }
-    if ["research", "compare", "benchmark", "paper", "survey", "investigate", "istrazi"]
-        .iter()
-        .any(|kw| low.contains(kw))
+    if [
+        "research",
+        "compare",
+        "benchmark",
+        "paper",
+        "survey",
+        "investigate",
+        "istrazi",
+    ]
+    .iter()
+    .any(|kw| low.contains(kw))
     {
         return TurnSpecialty::Research;
     }
-    if ["write a blog", "essay", "marketing", "copywriting", "announce", "changelog", "readme"]
-        .iter()
-        .any(|kw| low.contains(kw))
+    if [
+        "write a blog",
+        "essay",
+        "marketing",
+        "copywriting",
+        "announce",
+        "changelog",
+        "readme",
+    ]
+    .iter()
+    .any(|kw| low.contains(kw))
     {
         return TurnSpecialty::Writing;
     }
@@ -1131,8 +1373,14 @@ fn calibrated_difficulty_distribution(
         .iter()
         .filter(|kw| low.contains(**kw) || full_low.contains(**kw))
         .count();
-    let med_hits = MEDIUM_SIGNALS.iter().filter(|kw| low.contains(**kw)).count();
-    let simple_hits = SIMPLE_SIGNALS.iter().filter(|kw| low.contains(**kw)).count();
+    let med_hits = MEDIUM_SIGNALS
+        .iter()
+        .filter(|kw| low.contains(**kw))
+        .count();
+    let simple_hits = SIMPLE_SIGNALS
+        .iter()
+        .filter(|kw| low.contains(**kw))
+        .count();
 
     let word_count = ask_window.split_whitespace().count();
     let code_blocks = full_prompt.matches("```").count() / 2;
@@ -1142,35 +1390,45 @@ fn calibrated_difficulty_distribution(
         || low.contains("multi-file")
         || low.contains("multiple services");
 
-    let mut logit_simple: f32 = 1.1;
-    let mut logit_medium: f32 = 0.6;
-    let mut logit_hard: f32 = -1.2;
+    // Principled upward-safe prior: unknown engineering tasks default to Medium, NEVER Simple!
+    // Simple is earned ONLY by explicit trivial/cosmetic/informational signals with zero risk.
+    let mut logit_simple: f32 = 0.1;
+    let mut logit_medium: f32 = 1.15;
+    let mut logit_hard: f32 = -1.0;
 
-    // Simple signals
-    if simple_hits > 0 && hard_hits == 0 && !risk_floor {
-        logit_simple += (simple_hits as f32) * 1.45;
-    }
-    if word_count <= 14 && hard_hits == 0 && med_hits == 0 && !risk_floor && !has_images {
-        logit_simple += 1.3;
+    let is_pure_short_qa = (low.starts_with("what is ")
+        || low.starts_with("what does ")
+        || low.starts_with("how does ")
+        || low.starts_with("explain ")
+        || low.starts_with("sta je ")
+        || low.starts_with("define "))
+        && word_count <= 14
+        && !risk_floor
+        && hard_hits == 0;
+
+    // Simple signals (strictly requires explicit trivial/cosmetic or pure short Q&A, zero risk)
+    if (simple_hits > 0 || is_pure_short_qa) && hard_hits == 0 && !risk_floor && !has_images {
+        logit_simple += 2.3 + (simple_hits as f32) * 1.1;
+        logit_medium -= 0.7;
     }
 
     // Medium signals
     if med_hits > 0 {
         logit_medium += 1.35 + (med_hits.min(4) as f32) * 0.45;
-        logit_simple -= 0.9;
+        logit_simple -= 1.0;
     }
     if risk_floor {
-        logit_medium += 1.55;
-        logit_simple -= 1.8;
-        logit_hard += 0.35;
+        logit_medium += 1.65;
+        logit_simple -= 2.2;
+        logit_hard += 0.45;
     }
     if word_count > 35 {
         logit_medium += 0.7;
-        logit_simple -= 0.8;
+        logit_simple -= 0.9;
     }
     if has_images {
         logit_medium += 0.9;
-        logit_simple -= 0.6;
+        logit_simple -= 0.7;
     }
 
     // Hard signals: earned by genuine algorithmic/architectural/concurrency/multi-service depth

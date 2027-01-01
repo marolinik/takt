@@ -14,7 +14,10 @@ use takt_web::crates_lookup_term;
 fn standalone_filler_words_are_removed() {
     assert_eq!(crates_lookup_term("rust tokio"), "tokio");
     assert_eq!(crates_lookup_term("tokio rust crate"), "tokio");
-    assert_eq!(crates_lookup_term("Cargo crates for serde json"), "for serde json");
+    assert_eq!(
+        crates_lookup_term("Cargo crates for serde json"),
+        "for serde json"
+    );
     assert_eq!(crates_lookup_term("  serde   json  RUST "), "serde json");
 }
 
@@ -22,7 +25,10 @@ fn standalone_filler_words_are_removed() {
 fn words_that_only_contain_a_filler_word_are_kept_intact() {
     assert_eq!(crates_lookup_term("trust-dns crate"), "trust-dns");
     assert_eq!(crates_lookup_term("rustls"), "rustls");
-    assert_eq!(crates_lookup_term("rust crossbeam-crate-utils"), "crossbeam-crate-utils");
+    assert_eq!(
+        crates_lookup_term("rust crossbeam-crate-utils"),
+        "crossbeam-crate-utils"
+    );
 }
 
 #[test]

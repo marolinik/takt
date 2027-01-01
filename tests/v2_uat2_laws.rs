@@ -225,7 +225,12 @@ fn u2_http_crud_extract_restart_persistence_and_hostile_probe() {
         .arg(&uat_path)
         .output()
         .unwrap();
-    assert_eq!(chk.status.code(), Some(0), "check failed: {}", String::from_utf8_lossy(&chk.stdout));
+    assert_eq!(
+        chk.status.code(),
+        Some(0),
+        "check failed: {}",
+        String::from_utf8_lossy(&chk.stdout)
+    );
     assert!(String::from_utf8_lossy(&chk.stdout).contains("valid (http): 1 criteria, 3 cases"));
 
     // 2. `takt uat show` renders plain English sentences
@@ -236,8 +241,14 @@ fn u2_http_crud_extract_restart_persistence_and_hostile_probe() {
         .unwrap();
     assert_eq!(shw.status.code(), Some(0));
     let show_txt = String::from_utf8_lossy(&shw.stdout);
-    assert!(show_txt.contains("restart the server"), "missing restart text: {show_txt}");
-    assert!(show_txt.contains("POST /api/issues"), "missing route text: {show_txt}");
+    assert!(
+        show_txt.contains("restart the server"),
+        "missing restart text: {show_txt}"
+    );
+    assert!(
+        show_txt.contains("POST /api/issues"),
+        "missing route text: {show_txt}"
+    );
 
     // 3. `takt uat run` passes all 3 cases (including restart persistence & sealed auth check!)
     let run = Command::new(takt_bin())
@@ -282,7 +293,11 @@ fn u2_http_crud_extract_restart_persistence_and_hostile_probe() {
     let mut buggy_uat = uat_json.clone();
     buggy_uat["target"]["env"]["BUGGY"] = serde_json::json!("1");
     let buggy_path = dir.join("linear-buggy.uat.json");
-    std::fs::write(&buggy_path, serde_json::to_string_pretty(&buggy_uat).unwrap()).unwrap();
+    std::fs::write(
+        &buggy_path,
+        serde_json::to_string_pretty(&buggy_uat).unwrap(),
+    )
+    .unwrap();
 
     let prb_bad = Command::new(takt_bin())
         .args(["uat", "probe", "--uat"])

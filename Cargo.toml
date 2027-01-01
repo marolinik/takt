@@ -26,7 +26,7 @@ members = [
 ]
 
 [workspace.package]
-version = "3.0.1"
+version = "3.1.0"
 edition = "2024"
 license = "Apache-2.0"
 authors = ["TAKT Contributors"]
@@ -45,7 +45,8 @@ notify = "7.0"
 ratatui = "0.29"
 regex = "1.11"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+ring = "0.17"
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 similar = "2.6"
@@ -131,6 +132,7 @@ takt-admin.workspace = true
 
 [dev-dependencies]
 blake3.workspace = true
+regex.workspace = true
 tempfile = "3.14"
 
 [profile.release]

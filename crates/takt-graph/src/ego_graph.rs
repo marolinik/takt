@@ -132,7 +132,11 @@ impl RepoGraph {
             );
         }
 
-        Ok(Self::from_nodes(files, total_raw_bytes, t0.elapsed().as_millis()))
+        Ok(Self::from_nodes(
+            files,
+            total_raw_bytes,
+            t0.elapsed().as_millis(),
+        ))
     }
 
     /// Computes the transitive impact cone (forward + reverse dependents up to `max_hops`)
@@ -189,9 +193,7 @@ impl RepoGraph {
                     .and_then(|s| s.to_str())
                     .unwrap_or("")
             } else {
-                p.file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
+                p.file_stem().and_then(|s| s.to_str()).unwrap_or("")
             }
         };
 
@@ -209,12 +211,7 @@ impl RepoGraph {
                 }
             }
             // Reverse reference: neighbor imports target stem
-            if !target_stem.is_empty()
-                && node
-                    .imports
-                    .iter()
-                    .any(|imp| imp.contains(target_stem))
-            {
+            if !target_stem.is_empty() && node.imports.iter().any(|imp| imp.contains(target_stem)) {
                 score += 8;
             }
             // Same directory locality bonus
@@ -239,8 +236,8 @@ impl RepoGraph {
     ///   or `NotImplementedError` / `throw new Error("TODO")` in real statement AST nodes.
     pub fn scan_triggers(repo_root: &Path, policy: &PolicyConfig) -> Result<Vec<LoopTrigger>> {
         static LOOP_RE: OnceLock<Regex> = OnceLock::new();
-        let loop_re = LOOP_RE
-            .get_or_init(|| Regex::new(r"(?i)^(?://|#)\s*@loop\s*:\s*(.+)$").unwrap());
+        let loop_re =
+            LOOP_RE.get_or_init(|| Regex::new(r"(?i)^(?://|#)\s*@loop\s*:\s*(.+)$").unwrap());
 
         let mut triggers = Vec::new();
         let walker = ignore::WalkBuilder::new(repo_root)
@@ -315,19 +312,20 @@ fn collect_ast_triggers(
         if let Ok(text) = node.utf8_text(bytes) {
             let trimmed = text.trim();
             // Skip Rust doc comments (`///` and `//!`) to avoid matching documentation examples
-            if !trimmed.starts_with("///") && !trimmed.starts_with("//!") {
-                if let Some(caps) = loop_re.captures(trimmed) {
-                    let goal = caps[1].trim().to_string();
-                    if !goal.is_empty() {
-                        let enclosing = find_enclosing_symbol(syms, line_no);
-                        out.push(LoopTrigger {
-                            rel_path: rel.to_string(),
-                            line: line_no,
-                            kind: TriggerKind::LoopAnnotation,
-                            symbol: enclosing,
-                            goal,
-                        });
-                    }
+            if !trimmed.starts_with("///")
+                && !trimmed.starts_with("//!")
+                && let Some(caps) = loop_re.captures(trimmed)
+            {
+                let goal = caps[1].trim().to_string();
+                if !goal.is_empty() {
+                    let enclosing = find_enclosing_symbol(syms, line_no);
+                    out.push(LoopTrigger {
+                        rel_path: rel.to_string(),
+                        line: line_no,
+                        kind: TriggerKind::LoopAnnotation,
+                        symbol: enclosing,
+                        goal,
+                    });
                 }
             }
         }
@@ -355,23 +353,24 @@ fn collect_ast_triggers(
                 return;
             }
         }
-    } else if kind == "raise_statement" || kind == "throw_statement" {
-        if let Ok(text) = node.utf8_text(bytes) {
-            if text.contains("NotImplementedError") || text.contains("Error(\"TODO") || text.contains("Error('TODO") {
-                let enclosing = find_enclosing_symbol(syms, line_no);
-                let sym_label = enclosing
-                    .clone()
-                    .unwrap_or_else(|| format!("line {}", line_no));
-                out.push(LoopTrigger {
-                    rel_path: rel.to_string(),
-                    line: line_no,
-                    kind: TriggerKind::TodoPlaceholder,
-                    symbol: enclosing,
-                    goal: format!("Implement `{}` (replace TODO placeholder)", sym_label),
-                });
-                return;
-            }
-        }
+    } else if (kind == "raise_statement" || kind == "throw_statement")
+        && let Ok(text) = node.utf8_text(bytes)
+        && (text.contains("NotImplementedError")
+            || text.contains("Error(\"TODO")
+            || text.contains("Error('TODO"))
+    {
+        let enclosing = find_enclosing_symbol(syms, line_no);
+        let sym_label = enclosing
+            .clone()
+            .unwrap_or_else(|| format!("line {}", line_no));
+        out.push(LoopTrigger {
+            rel_path: rel.to_string(),
+            line: line_no,
+            kind: TriggerKind::TodoPlaceholder,
+            symbol: enclosing,
+            goal: format!("Implement `{}` (replace TODO placeholder)", sym_label),
+        });
+        return;
     }
 
     let mut cursor = node.walk();
@@ -393,7 +392,17 @@ pub(crate) fn should_skip_dir(name: &str, is_root: bool) -> bool {
     }
     matches!(
         name,
-        ".git" | ".takt" | "target" | "node_modules" | ".venv" | "venv" | "__pycache__" | "dist" | "build" | ".next" | ".wt"
+        ".git"
+            | ".takt"
+            | "target"
+            | "node_modules"
+            | ".venv"
+            | "venv"
+            | "__pycache__"
+            | "dist"
+            | "build"
+            | ".next"
+            | ".wt"
     )
 }
 
@@ -497,7 +506,18 @@ fn build_dependency_adjacency(
                 && (quoted.starts_with("./") || quoted.starts_with("../"))
             {
                 let norm = normalize_rel_import(node_dir, quoted);
-                for ext in ["", ".ts", ".tsx", ".js", ".mjs", ".py", ".rs", "/index.ts", "/index.js", "/mod.rs"] {
+                for ext in [
+                    "",
+                    ".ts",
+                    ".tsx",
+                    ".js",
+                    ".mjs",
+                    ".py",
+                    ".rs",
+                    "/index.ts",
+                    "/index.js",
+                    "/mod.rs",
+                ] {
                     let cand = format!("{norm}{ext}");
                     if files.contains_key(&cand) && &cand != rel {
                         targets.insert(cand);
@@ -513,7 +533,22 @@ fn build_dependency_adjacency(
                 let low = tok.to_ascii_lowercase();
                 if matches!(
                     low.as_str(),
-                    "use" | "std" | "crate" | "super" | "self" | "import" | "from" | "export" | "require" | "pub" | "mod" | "default" | "async" | "const" | "let" | "type"
+                    "use"
+                        | "std"
+                        | "crate"
+                        | "super"
+                        | "self"
+                        | "import"
+                        | "from"
+                        | "export"
+                        | "require"
+                        | "pub"
+                        | "mod"
+                        | "default"
+                        | "async"
+                        | "const"
+                        | "let"
+                        | "type"
                 ) {
                     continue;
                 }
@@ -609,7 +644,13 @@ mod tests {
 
         let triggers = RepoGraph::scan_triggers(tmp.path(), &pol).unwrap();
         assert_eq!(triggers.len(), 2);
-        assert!(triggers.iter().any(|t| t.kind == TriggerKind::LoopAnnotation && t.goal.contains("2ms")));
-        assert!(triggers.iter().any(|t| t.kind == TriggerKind::TodoPlaceholder && t.symbol.as_deref() == Some("solve")));
+        assert!(
+            triggers
+                .iter()
+                .any(|t| t.kind == TriggerKind::LoopAnnotation && t.goal.contains("2ms"))
+        );
+        assert!(triggers.iter().any(
+            |t| t.kind == TriggerKind::TodoPlaceholder && t.symbol.as_deref() == Some("solve")
+        ));
     }
 }

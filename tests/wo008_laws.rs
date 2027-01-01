@@ -39,12 +39,20 @@ impl Out {
     }
 
     fn last_line(&self) -> String {
-        self.stdout.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string()
+        self.stdout
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .trim()
+            .to_string()
     }
 }
 
 fn run(cmd: &mut Command, secs: u64) -> Out {
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let mut child = cmd.spawn().expect("spawn");
     let mut so = child.stdout.take().unwrap();
     let mut se = child.stderr.take().unwrap();
@@ -70,8 +78,17 @@ fn run(cmd: &mut Command, secs: u64) -> Out {
             None => std::thread::sleep(Duration::from_millis(50)),
         }
     };
-    let out = Out { code, stdout: t_out.join().unwrap_or_default(), stderr: t_err.join().unwrap_or_default() };
-    assert_ne!(code, -999, "did not finish within {secs} s:\n{}", tail(&out.all()));
+    let out = Out {
+        code,
+        stdout: t_out.join().unwrap_or_default(),
+        stderr: t_err.join().unwrap_or_default(),
+    };
+    assert_ne!(
+        code,
+        -999,
+        "did not finish within {secs} s:\n{}",
+        tail(&out.all())
+    );
     out
 }
 
@@ -86,15 +103,26 @@ fn takt() -> Command {
     cmd
 }
 
-
 /// Compiles a small program for the laws of the probe.
 fn compiled(dir: &Path, name: &str, source: &str) -> PathBuf {
     let src = dir.join(format!("{name}.rs"));
     std::fs::write(&src, source).unwrap();
-    let exe = dir.join(if cfg!(windows) { format!("{name}.exe") } else { name.to_string() });
+    let exe = dir.join(if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    });
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
-    let built = run(Command::new(rustc).arg("-O").arg("-o").arg(&exe).arg(&src), 300);
-    assert_eq!(built.code, 0, "the program `{name}` did not compile:\n{}", built.all());
+    let built = run(
+        Command::new(rustc).arg("-O").arg("-o").arg(&exe).arg(&src),
+        300,
+    );
+    assert_eq!(
+        built.code,
+        0,
+        "the program `{name}` did not compile:\n{}",
+        built.all()
+    );
     exe
 }
 
@@ -104,7 +132,12 @@ fn json(text: &str) -> serde_json::Value {
 
 /// The argument lists of the calls a probe result lists, sorted.
 fn died_args(result: &serde_json::Value) -> Vec<String> {
-    let mut v: Vec<String> = result["calls"].as_array().expect("calls is a list").iter().map(|c| c["args"].to_string()).collect();
+    let mut v: Vec<String> = result["calls"]
+        .as_array()
+        .expect("calls is a list")
+        .iter()
+        .map(|c| c["args"].to_string())
+        .collect();
     v.sort();
     v
 }
@@ -182,42 +215,117 @@ fn p1_the_probe_reports_the_calls_that_die_and_only_those() {
 
     // Two visible cases with one argument each: 16 values in its place (the same calls for both
     // cases, counted once) and 16 values after it for each case. 16 + 16 + 16 = 48 calls.
-    let out = run(takt().args(["uat", "probe", "--uat"]).arg(&uat).arg("--program").arg(&dies).arg("--json"), 120);
-    assert_eq!(out.code, 1, "a call died, so the exit code is 1:\n{}", tail(&out.all()));
+    let out = run(
+        takt()
+            .args(["uat", "probe", "--uat"])
+            .arg(&uat)
+            .arg("--program")
+            .arg(&dies)
+            .arg("--json"),
+        120,
+    );
+    assert_eq!(
+        out.code,
+        1,
+        "a call died, so the exit code is 1:\n{}",
+        tail(&out.all())
+    );
     let got = json(&out.stdout);
     assert_eq!(got["format"], "takt-probe/1");
     assert_eq!(got["planned"], 48, "{}", tail(&out.stdout));
     assert_eq!(got["ran"], 48);
     assert_eq!(got["died"], 6);
-    assert_eq!(died_args(&got), six_calls(), "exactly the calls with a number too large for 32 bits");
+    assert_eq!(
+        died_args(&got),
+        six_calls(),
+        "exactly the calls with a number too large for 32 bits"
+    );
     for call in got["calls"].as_array().unwrap() {
         assert_eq!(call["how"], "panic", "{call}");
-        assert!(call["said"].as_str().unwrap_or("").contains("panicked at"), "what the program said goes with the call: {call}");
-        assert!(call["from"] == "AC-1.v1" || call["from"] == "AC-2.v1", "calls are made from visible cases: {call}");
+        assert!(
+            call["said"].as_str().unwrap_or("").contains("panicked at"),
+            "what the program said goes with the call: {call}"
+        );
+        assert!(
+            call["from"] == "AC-1.v1" || call["from"] == "AC-2.v1",
+            "calls are made from visible cases: {call}"
+        );
         assert_eq!(call["step"], 1);
-        assert!(call["stdin"].is_null(), "the step's own standard input: {call}");
+        assert!(
+            call["stdin"].is_null(),
+            "the step's own standard input: {call}"
+        );
     }
-    assert!(!out.stdout.contains("SEALEDMARK"), "nothing of a sealed case is in the result");
+    assert!(
+        !out.stdout.contains("SEALEDMARK"),
+        "nothing of a sealed case is in the result"
+    );
 
-    let text = run(takt().args(["uat", "probe", "--uat"]).arg(&uat).arg("--program").arg(&dies), 120);
+    let text = run(
+        takt()
+            .args(["uat", "probe", "--uat"])
+            .arg(&uat)
+            .arg("--program")
+            .arg(&dies),
+        120,
+    );
     assert_eq!(text.code, 1);
-    assert_eq!(text.stdout.lines().next().unwrap_or("").trim(), "probe: 48 calls, 6 died", "{}", tail(&text.all()));
-    assert!(text.stdout.contains(TOO_LONG), "the calls that died are shown:\n{}", tail(&text.stdout));
+    assert_eq!(
+        text.stdout.lines().next().unwrap_or("").trim(),
+        "probe: 48 calls, 6 died",
+        "{}",
+        tail(&text.all())
+    );
+    assert!(
+        text.stdout.contains(TOO_LONG),
+        "the calls that died are shown:\n{}",
+        tail(&text.stdout)
+    );
 
     // With all cases: the sealed case has two arguments, 16 + 16 + 16 calls more, six of them die.
-    let all = run(takt().args(["uat", "probe", "--uat"]).arg(&uat).arg("--program").arg(&dies).args(["--set", "all", "--json"]), 120);
+    let all = run(
+        takt()
+            .args(["uat", "probe", "--uat"])
+            .arg(&uat)
+            .arg("--program")
+            .arg(&dies)
+            .args(["--set", "all", "--json"]),
+        120,
+    );
     assert_eq!(all.code, 1);
     let got = json(&all.stdout);
     assert_eq!(got["planned"], 96);
     assert_eq!(got["died"], 12);
 
-    let fine = run(takt().args(["uat", "probe", "--uat"]).arg(&uat).arg("--program").arg(&safe).arg("--json"), 120);
+    let fine = run(
+        takt()
+            .args(["uat", "probe", "--uat"])
+            .arg(&uat)
+            .arg("--program")
+            .arg(&safe)
+            .arg("--json"),
+        120,
+    );
     assert_eq!(fine.code, 0, "no call died:\n{}", tail(&fine.all()));
     let got = json(&fine.stdout);
-    assert_eq!((got["planned"].clone(), got["ran"].clone(), got["died"].clone()), (48.into(), 48.into(), 0.into()));
+    assert_eq!(
+        (
+            got["planned"].clone(),
+            got["ran"].clone(),
+            got["died"].clone()
+        ),
+        (48.into(), 48.into(), 0.into())
+    );
     assert_eq!(got["calls"].as_array().map(|c| c.len()), Some(0));
 
-    let none = run(takt().args(["uat", "probe", "--uat"]).arg(tmp.path().join("missing.json")).arg("--program").arg(&safe), 60);
+    let none = run(
+        takt()
+            .args(["uat", "probe", "--uat"])
+            .arg(tmp.path().join("missing.json"))
+            .arg("--program")
+            .arg(&safe),
+        60,
+    );
     assert_eq!(none.code, 2, "a file that cannot be read is a wrong call");
 }
 
@@ -229,15 +337,30 @@ fn p2_a_call_that_does_not_end_has_died() {
     std::fs::write(&uat, COUNT_UAT).unwrap();
 
     let started = Instant::now();
-    let out = run(takt().args(["uat", "probe", "--uat"]).arg(&uat).arg("--program").arg(&exe).arg("--json"), 90);
+    let out = run(
+        takt()
+            .args(["uat", "probe", "--uat"])
+            .arg(&uat)
+            .arg("--program")
+            .arg(&exe)
+            .arg("--json"),
+        90,
+    );
     assert_eq!(out.code, 1, "{}", tail(&out.all()));
     let got = json(&out.stdout);
     assert_eq!(got["planned"], 32);
     assert_eq!(got["died"], 1, "{}", tail(&out.stdout));
     assert_eq!(got["calls"][0]["how"], "timeout");
     assert_eq!(got["calls"][0]["args"], serde_json::json!([LAST_I64]));
-    assert!(started.elapsed() >= Duration::from_secs(4), "a call has 5 seconds to end");
-    assert!(started.elapsed() < Duration::from_secs(60), "and not more: {:?}", started.elapsed());
+    assert!(
+        started.elapsed() >= Duration::from_secs(4),
+        "a call has 5 seconds to end"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(60),
+        "and not more: {:?}",
+        started.elapsed()
+    );
 }
 
 #[test]
@@ -248,13 +371,24 @@ fn p3_hostile_standard_input_is_part_of_the_probe() {
     std::fs::write(&uat, UPPER_UAT).unwrap();
 
     // No argument to replace: 16 values as one more argument, and 6 inputs in place of the step's own.
-    let out = run(takt().args(["uat", "probe", "--uat"]).arg(&uat).arg("--program").arg(&exe).arg("--json"), 120);
+    let out = run(
+        takt()
+            .args(["uat", "probe", "--uat"])
+            .arg(&uat)
+            .arg("--program")
+            .arg(&exe)
+            .arg("--json"),
+        120,
+    );
     assert_eq!(out.code, 1, "{}", tail(&out.all()));
     let got = json(&out.stdout);
     assert_eq!(got["planned"], 22);
     assert_eq!(got["died"], 1, "{}", tail(&out.stdout));
     let call = &got["calls"][0];
-    assert_eq!(call["stdin"], "not-text", "the input that is not valid text, by its name: {call}");
+    assert_eq!(
+        call["stdin"], "not-text",
+        "the input that is not valid text, by its name: {call}"
+    );
     assert_eq!(call["args"], serde_json::json!([]));
     assert_eq!(call["how"], "panic");
 }
@@ -271,11 +405,22 @@ struct Model {
 
 impl Model {
     fn asked(&self, role: &str) -> usize {
-        self.log.lock().unwrap().iter().filter(|(r, _)| r == role).count()
+        self.log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(r, _)| r == role)
+            .count()
     }
 
     fn builder_requests(&self) -> Vec<String> {
-        self.log.lock().unwrap().iter().filter(|(r, _)| r == "builder").map(|(_, t)| t.clone()).collect()
+        self.log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(r, _)| r == "builder")
+            .map(|(_, t)| t.clone())
+            .collect()
     }
 }
 
@@ -307,34 +452,63 @@ fn model(script: Script) -> Model {
                         Ok(n) => n,
                     };
                     buf.extend_from_slice(&chunk[..n]);
-                    if body_start.is_none() {
-                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                            body_start = Some(pos + 4);
-                            let head = String::from_utf8_lossy(&buf[..pos]).to_ascii_lowercase();
-                            content_len = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
-                        }
+                    if body_start.is_none()
+                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        body_start = Some(pos + 4);
+                        let head = String::from_utf8_lossy(&buf[..pos]).to_ascii_lowercase();
+                        content_len = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse().ok())
+                            .unwrap_or(0);
                     }
-                    if let Some(start) = body_start {
-                        if buf.len() >= start + content_len {
-                            break;
-                        }
+                    if let Some(start) = body_start
+                        && buf.len() >= start + content_len
+                    {
+                        break;
                     }
                 }
-                let head = String::from_utf8_lossy(&buf[..body_start.unwrap_or(buf.len())]).to_string();
+                let head =
+                    String::from_utf8_lossy(&buf[..body_start.unwrap_or(buf.len())]).to_string();
                 let line = head.lines().next().unwrap_or("").to_string();
-                let body = body_start.map(|s| String::from_utf8_lossy(&buf[s..]).to_string()).unwrap_or_default();
-                let (status, payload) = if line.starts_with("POST") && line.contains("/chat/completions") {
-                    let request: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
-                    let texts: Vec<String> = request["messages"].as_array().map(|m| m.iter().filter_map(|x| x["content"].as_str().map(str::to_string)).collect()).unwrap_or_default();
+                let body = body_start
+                    .map(|s| String::from_utf8_lossy(&buf[s..]).to_string())
+                    .unwrap_or_default();
+                let (status, payload) = if line.starts_with("POST")
+                    && line.contains("/chat/completions")
+                {
+                    let request: serde_json::Value =
+                        serde_json::from_str(&body).unwrap_or_default();
+                    let texts: Vec<String> = request["messages"]
+                        .as_array()
+                        .map(|m| {
+                            m.iter()
+                                .filter_map(|x| x["content"].as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
                     let all = texts.join("\n\n");
-                    let first = texts.first().and_then(|t| t.lines().next()).unwrap_or("").trim().to_string();
-                    let primer = request["max_tokens"].as_u64().map(|n| n <= 16).unwrap_or(false);
+                    let first = texts
+                        .first()
+                        .and_then(|t| t.lines().next())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let primer = request["max_tokens"]
+                        .as_u64()
+                        .map(|n| n <= 16)
+                        .unwrap_or(false);
                     let role = match first.strip_prefix("TAKT-BUILD-ROLE:") {
                         Some(r) => r.trim().to_string(),
                         None if primer => "primer".to_string(),
                         None => "builder".to_string(),
                     };
-                    let criterion = all.lines().find_map(|l| l.trim().strip_prefix("CRITERION:")).map(|c| c.trim().to_string()).unwrap_or_default();
+                    let criterion = all
+                        .lines()
+                        .find_map(|l| l.trim().strip_prefix("CRITERION:"))
+                        .map(|c| c.trim().to_string())
+                        .unwrap_or_default();
                     let reply = match role.as_str() {
                         "primer" => "READY".to_string(),
                         "questions" => QUESTIONS.to_string(),
@@ -359,9 +533,15 @@ fn model(script: Script) -> Model {
                 } else if line.starts_with("GET") && line.contains("/models") {
                     ("200 OK", serde_json::json!({"object": "list", "data": [{"id": "mock-model", "object": "model", "context_length": 131072}]}).to_string())
                 } else {
-                    ("404 Not Found", r#"{"error":{"message":"not found"}}"#.to_string())
+                    (
+                        "404 Not Found",
+                        r#"{"error":{"message":"not found"}}"#.to_string(),
+                    )
                 };
-                let resp = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}", payload.len());
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
                 let _ = stream.write_all(resp.as_bytes());
                 let _ = stream.flush();
             });
@@ -372,7 +552,8 @@ fn model(script: Script) -> Model {
 
 const SPEC: &str = "# twice\n\nA command-line program that doubles a whole number.\n\n- `twice N` prints two times N and a line break. N is written in digits and is at most 1000.\n- Anything else: `twice: bad number` on standard error, nothing on standard output, exit code 2.\n";
 
-const QUESTIONS: &str = r#"{"questions": [{"id": "Q1", "text": "Is zero allowed?", "default": "Yes"}]}"#;
+const QUESTIONS: &str =
+    r#"{"questions": [{"id": "Q1", "text": "Is zero allowed?", "default": "Yes"}]}"#;
 
 const CRITERIA: &str = r#"{"program": "twice", "criteria": [
   {"id": "AC-1", "text": "twice N prints two times N and ends with exit code 0."},
@@ -402,8 +583,14 @@ fn whole(body: &str) -> String {
 
 /// Changes the one line that reads a number, so that a number too large is a bad number.
 fn repair() -> String {
-    let line = TWICE_DIES_BODY.lines().find(|l| l.contains(READ_DIES)).unwrap();
-    format!("<<<<<<< SEARCH\n{line}\n=======\n{}\n>>>>>>> REPLACE", line.replace(READ_DIES, READ_SAFE))
+    let line = TWICE_DIES_BODY
+        .lines()
+        .find(|l| l.contains(READ_DIES))
+        .unwrap();
+    format!(
+        "<<<<<<< SEARCH\n{line}\n=======\n{}\n>>>>>>> REPLACE",
+        line.replace(READ_DIES, READ_SAFE)
+    )
 }
 
 fn settings(endpoint: &str) -> String {
@@ -427,8 +614,16 @@ impl Site {
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(root.join("spec.md"), SPEC).unwrap();
         std::fs::write(root.join(".takt/takt.toml"), settings(&model.endpoint)).unwrap();
-        std::fs::write(root.join(".takt/policy.toml"), "[sandbox]\ntimeout_secs = 120\n").unwrap();
-        Site { _tmp: tmp, root, home }
+        std::fs::write(
+            root.join(".takt/policy.toml"),
+            "[sandbox]\ntimeout_secs = 120\n",
+        )
+        .unwrap();
+        Site {
+            _tmp: tmp,
+            root,
+            home,
+        }
     }
 
     fn build(&self, model: &Model) -> Out {
@@ -444,22 +639,31 @@ impl Site {
     }
 
     fn record(&self) -> serde_json::Value {
-        let id = std::fs::read_to_string(self.root.join(".takt/build/latest")).expect(".takt/build/latest names the last build");
+        let id = std::fs::read_to_string(self.root.join(".takt/build/latest"))
+            .expect(".takt/build/latest names the last build");
         let dir = self.root.join(".takt/build").join(id.trim());
         json(&std::fs::read_to_string(dir.join("build.json")).expect("build.json"))
     }
 
     fn built_program(&self) -> PathBuf {
-        self.root.join("target/release").join(if cfg!(windows) { "twice.exe" } else { "twice" })
+        self.root
+            .join("target/release")
+            .join(if cfg!(windows) { "twice.exe" } else { "twice" })
     }
 }
 
 /// Nothing of a sealed case and nothing of the check program reaches the builder, with or without a probe.
 fn nothing_sealed_reached_the_model(model: &Model) {
     for (role, text) in model.log.lock().unwrap().iter() {
-        assert!(!text.contains("SEALEDMARK"), "a request of role `{role}` carries text of a sealed case");
+        assert!(
+            !text.contains("SEALEDMARK"),
+            "a request of role `{role}` carries text of a sealed case"
+        );
         if role == "builder" || role == "plan" {
-            assert!(!text.contains("CHECKMARK"), "a request of role `{role}` carries text of the check program");
+            assert!(
+                !text.contains("CHECKMARK"),
+                "a request of role `{role}` carries text of the check program"
+            );
         }
     }
 }
@@ -476,14 +680,30 @@ fn all_criteria_passed(rec: &serde_json::Value) -> bool {
 #[test]
 fn d1_a_program_that_dies_is_not_accepted_though_it_passes_every_test() {
     // The builder writes the dying program and has nothing else to offer.
-    let model = model(Script { first: whole(&twice_dies_body()), shown: None });
+    let model = model(Script {
+        first: whole(&twice_dies_body()),
+        shown: None,
+    });
     let site = Site::new(&model);
     let out = site.build(&model);
     assert_eq!(out.code, 2, "{}", tail(&out.all()));
-    assert_eq!(out.last_line(), "NOT ACCEPTED 2/2 criteria, the program dies", "{}", tail(&out.stdout));
-    assert!(!out.stdout.lines().any(|l| l.trim_start().starts_with("ACCEPTED")), "nothing may read as accepted");
+    assert_eq!(
+        out.last_line(),
+        "NOT ACCEPTED 2/2 criteria, the program dies",
+        "{}",
+        tail(&out.stdout)
+    );
     assert!(
-        out.stdout.lines().any(|l| l.trim_start().starts_with("dies: twice ") && (l.contains(TOO_LONG) || l.contains(LAST_I64))),
+        !out.stdout
+            .lines()
+            .any(|l| l.trim_start().starts_with("ACCEPTED")),
+        "nothing may read as accepted"
+    );
+    assert!(
+        out.stdout
+            .lines()
+            .any(|l| l.trim_start().starts_with("dies: twice ")
+                && (l.contains(TOO_LONG) || l.contains(LAST_I64))),
         "a `dies:` line gives a call to try:\n{}",
         tail(&out.stdout)
     );
@@ -491,19 +711,41 @@ fn d1_a_program_that_dies_is_not_accepted_though_it_passes_every_test() {
 
     let rec = site.record();
     assert_eq!(rec["verdict"]["accepted"], false);
-    assert!(all_criteria_passed(&rec), "every case passes: the tests do not see the fault");
+    assert!(
+        all_criteria_passed(&rec),
+        "every case passes: the tests do not see the fault"
+    );
     assert_eq!(rec["verdict"]["sealed"]["failed"], 0);
-    assert!(rec["stop_reason"].as_str().unwrap_or("").contains("dies"), "the record says why: {}", rec["stop_reason"]);
+    assert!(
+        rec["stop_reason"].as_str().unwrap_or("").contains("dies"),
+        "the record says why: {}",
+        rec["stop_reason"]
+    );
     let probe = &rec["probe"];
-    assert_eq!(probe["planned"], 48, "calls are made from the two visible cases only: {probe}");
+    assert_eq!(
+        probe["planned"], 48,
+        "calls are made from the two visible cases only: {probe}"
+    );
     assert_eq!(probe["ran"], 48);
     assert_eq!(probe["died_at_first"], 6);
     assert_eq!(probe["died"], 6);
     assert_eq!(died_args(probe), six_calls());
-    assert!(probe["calls"].as_array().unwrap().iter().all(|c| c["how"] == "panic" && (c["from"] == "AC-1.v1" || c["from"] == "AC-2.v1")));
-    assert!(probe["repairs"].as_u64().unwrap_or(0) >= 1, "the builder was asked to repair before the build was refused");
     assert!(
-        model.builder_requests().iter().any(|t| t.contains(TOO_LONG) && t.contains("panicked at")),
+        probe["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["how"] == "panic" && (c["from"] == "AC-1.v1" || c["from"] == "AC-2.v1"))
+    );
+    assert!(
+        probe["repairs"].as_u64().unwrap_or(0) >= 1,
+        "the builder was asked to repair before the build was refused"
+    );
+    assert!(
+        model
+            .builder_requests()
+            .iter()
+            .any(|t| t.contains(TOO_LONG) && t.contains("panicked at")),
         "the builder is shown a call that died and what the program said"
     );
 }
@@ -511,18 +753,30 @@ fn d1_a_program_that_dies_is_not_accepted_though_it_passes_every_test() {
 #[test]
 fn d2_the_builder_is_shown_the_calls_and_a_repaired_program_is_accepted() {
     // The builder writes the dying program; shown a call that died, it changes the one line.
-    let model = model(Script { first: whole(&twice_dies_body()), shown: Some(repair()) });
+    let model = model(Script {
+        first: whole(&twice_dies_body()),
+        shown: Some(repair()),
+    });
     let site = Site::new(&model);
     let out = site.build(&model);
     assert_eq!(out.code, 0, "{}", tail(&out.all()));
     assert_eq!(out.last_line(), "ACCEPTED 2/2 criteria");
-    assert!(!out.stdout.lines().any(|l| l.trim_start().starts_with("dies:")), "nothing dies at the end:\n{}", tail(&out.stdout));
+    assert!(
+        !out.stdout
+            .lines()
+            .any(|l| l.trim_start().starts_with("dies:")),
+        "nothing dies at the end:\n{}",
+        tail(&out.stdout)
+    );
     nothing_sealed_reached_the_model(&model);
 
     let rec = site.record();
     assert_eq!(rec["verdict"]["accepted"], true);
     assert!(all_criteria_passed(&rec));
-    assert_eq!(rec["verdict"]["sealed"]["passed"], 4, "the verdict is taken again after the repair");
+    assert_eq!(
+        rec["verdict"]["sealed"]["passed"], 4,
+        "the verdict is taken again after the repair"
+    );
     assert_eq!(rec["verdict"]["sealed"]["failed"], 0);
     let probe = &rec["probe"];
     assert_eq!(probe["died_at_first"], 6, "{probe}");
@@ -531,29 +785,59 @@ fn d2_the_builder_is_shown_the_calls_and_a_repaired_program_is_accepted() {
     assert_eq!(probe["repairs"], 1);
     assert_eq!(probe["calls"].as_array().map(|c| c.len()), Some(0));
 
-    assert!(std::fs::read_to_string(site.root.join("src/main.rs")).unwrap().contains(READ_SAFE));
+    assert!(
+        std::fs::read_to_string(site.root.join("src/main.rs"))
+            .unwrap()
+            .contains(READ_SAFE)
+    );
     let again = run(Command::new(site.built_program()).arg(TOO_LONG), 60);
-    assert_eq!(again.code, 2, "the accepted program ends by itself on that call:\n{}", tail(&again.all()));
+    assert_eq!(
+        again.code,
+        2,
+        "the accepted program ends by itself on that call:\n{}",
+        tail(&again.all())
+    );
     assert!(again.stderr.contains("twice: bad number"));
 }
 
 #[test]
 fn d3_a_program_that_does_not_die_is_accepted_as_before() {
-    let model = model(Script { first: whole(&twice_safe_body()), shown: None });
+    let model = model(Script {
+        first: whole(&twice_safe_body()),
+        shown: None,
+    });
     let site = Site::new(&model);
     let out = site.build(&model);
     assert_eq!(out.code, 0, "{}", tail(&out.all()));
     assert_eq!(out.last_line(), "ACCEPTED 2/2 criteria");
-    assert!(!out.stdout.lines().any(|l| l.trim_start().starts_with("dies:")));
+    assert!(
+        !out.stdout
+            .lines()
+            .any(|l| l.trim_start().starts_with("dies:"))
+    );
     nothing_sealed_reached_the_model(&model);
 
     let rec = site.record();
     assert_eq!(rec["verdict"]["accepted"], true);
     let probe = &rec["probe"];
-    assert_eq!((probe["planned"].clone(), probe["ran"].clone(), probe["died"].clone()), (48.into(), 48.into(), 0.into()), "{probe}");
+    assert_eq!(
+        (
+            probe["planned"].clone(),
+            probe["ran"].clone(),
+            probe["died"].clone()
+        ),
+        (48.into(), 48.into(), 0.into()),
+        "{probe}"
+    );
     assert_eq!(probe["died_at_first"], 0);
     assert_eq!(probe["repairs"], 0);
     assert_eq!(rec["repairs"].as_array().map(|r| r.len()), Some(0));
     assert!(model.asked("builder") >= 1);
-    assert!(!model.builder_requests().iter().any(|t| t.contains(TOO_LONG)), "the probe costs no request when nothing dies");
+    assert!(
+        !model
+            .builder_requests()
+            .iter()
+            .any(|t| t.contains(TOO_LONG)),
+        "the probe costs no request when nothing dies"
+    );
 }

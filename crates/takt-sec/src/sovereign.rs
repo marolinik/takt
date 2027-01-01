@@ -1,5 +1,5 @@
 use anyhow::{Result, bail};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use url::{Host, Url};
 
 /// Sovereign Network & SSRF Guard:
@@ -75,8 +75,8 @@ impl SovereignGuard {
     /// public IP addresses (blocks loopback, RFC1918, `169.254.0.0/16` cloud metadata, CGNAT,
     /// unspecified, multicast, IPv6 ULA/link-local, and IPv4-mapped IPv6 bypasses).
     pub fn validate_public_url_post_dns(raw_url: &str) -> Result<Url> {
-        let parsed = Url::parse(raw_url)
-            .map_err(|e| anyhow::anyhow!("Invalid URL '{}': {}", raw_url, e))?;
+        let parsed =
+            Url::parse(raw_url).map_err(|e| anyhow::anyhow!("Invalid URL '{}': {}", raw_url, e))?;
         match parsed.scheme() {
             "http" | "https" => {}
             other => bail!("Blocked unsupported URL scheme '{}': {}", other, raw_url),
@@ -114,11 +114,13 @@ impl SovereignGuard {
         Ok(parsed)
     }
 
-    /// Resolves DNS for a user-configured connector URL (`http_api` / `mcp_http`):
-    /// - ALWAYS blocks link-local/cloud metadata (`169.254.0.0/16`, `fe80::/10`), unspecified,
-    ///   multicast, and IPv4-mapped metadata addresses.
-    /// - When `sovereign == true`, requires EVERY resolved IP to be strictly loopback or RFC1918 LAN.
-    pub fn validate_connector_url_post_dns(raw_url: &str, sovereign: bool) -> Result<Url> {
+    /// Resolves DNS for a user-configured connector URL (`http_api` / `mcp_http`) and returns
+    /// both the parsed URL and the validated `SocketAddr` list so callers can pin them with
+    /// `reqwest::ClientBuilder::resolve_to_addrs` (eliminating DNS-rebinding TOCTOU).
+    pub fn resolve_and_validate_connector_addrs(
+        raw_url: &str,
+        sovereign: bool,
+    ) -> Result<(Url, Vec<SocketAddr>)> {
         // In sovereign mode, enforce hostname/IP local-only policy BEFORE issuing any DNS query
         // (prevents DNS exfiltration and blocks public domains proxied onto internal DNS subnets).
         if sovereign {
@@ -136,19 +138,27 @@ impl SovereignGuard {
         let port = parsed.port_or_known_default().unwrap_or(80);
         if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
             check_connector_ip(ip, sovereign, raw_url)?;
-            return Ok(parsed);
+            return Ok((parsed, vec![SocketAddr::new(ip, port)]));
         }
-        let addrs: Vec<_> = (host, port)
+        let addrs: Vec<SocketAddr> = (host, port)
             .to_socket_addrs()
             .map_err(|e| anyhow::anyhow!("DNS resolution failed for '{}': {}", host, e))?
             .collect();
         if addrs.is_empty() {
             bail!("DNS resolution returned no addresses for '{}'", host);
         }
-        for sa in addrs {
+        for sa in &addrs {
             check_connector_ip(sa.ip(), sovereign, raw_url)?;
         }
-        Ok(parsed)
+        Ok((parsed, addrs))
+    }
+
+    /// Resolves DNS for a user-configured connector URL (`http_api` / `mcp_http`):
+    /// - ALWAYS blocks link-local/cloud metadata (`169.254.0.0/16`, `fe80::/10`), unspecified,
+    ///   multicast, and IPv4-mapped metadata addresses.
+    /// - When `sovereign == true`, requires EVERY resolved IP to be strictly loopback or RFC1918 LAN.
+    pub fn validate_connector_url_post_dns(raw_url: &str, sovereign: bool) -> Result<Url> {
+        Ok(Self::resolve_and_validate_connector_addrs(raw_url, sovereign)?.0)
     }
 }
 
@@ -265,8 +275,14 @@ mod tests {
         assert!(SovereignGuard::check_endpoint("https://192.168.1.50/v1", true).is_ok());
 
         // Cloud metadata & link-local MUST ALWAYS be blocked even when sovereign=false!
-        assert!(SovereignGuard::check_endpoint("http://169.254.169.254/latest/meta-data", false).is_err());
-        assert!(SovereignGuard::check_endpoint("http://169.254.169.254/latest/meta-data", true).is_err());
+        assert!(
+            SovereignGuard::check_endpoint("http://169.254.169.254/latest/meta-data", false)
+                .is_err()
+        );
+        assert!(
+            SovereignGuard::check_endpoint("http://169.254.169.254/latest/meta-data", true)
+                .is_err()
+        );
         assert!(!SovereignGuard::is_local_url("http://169.254.169.254/"));
 
         // Spoofed prefix MUST be blocked!
@@ -281,17 +297,34 @@ mod tests {
         assert!(SovereignGuard::validate_public_url_post_dns("http://localhost:3847/").is_err());
         assert!(SovereignGuard::validate_public_url_post_dns("http://10.0.0.1/").is_err());
         assert!(SovereignGuard::validate_public_url_post_dns("http://169.254.169.254/").is_err());
-        assert!(SovereignGuard::validate_public_url_post_dns("http://[::ffff:127.0.0.1]/").is_err());
-        assert!(SovereignGuard::validate_public_url_post_dns("http://[::ffff:169.254.169.254]/").is_err());
+        assert!(
+            SovereignGuard::validate_public_url_post_dns("http://[::ffff:127.0.0.1]/").is_err()
+        );
+        assert!(
+            SovereignGuard::validate_public_url_post_dns("http://[::ffff:169.254.169.254]/")
+                .is_err()
+        );
         assert!(SovereignGuard::validate_public_url_post_dns("http://93.184.216.34/").is_ok());
     }
 
     #[test]
     fn domain_allowlist_blocks_substring_spoof() {
         let allowed = vec!["docs.rs".into()];
-        assert!(SovereignGuard::is_domain_allowed("https://docs.rs/tokio", &allowed));
-        assert!(SovereignGuard::is_domain_allowed("https://sub.docs.rs/tokio", &allowed));
-        assert!(!SovereignGuard::is_domain_allowed("https://evil.com/?q=docs.rs", &allowed));
-        assert!(!SovereignGuard::is_domain_allowed("https://fakedocs.rs/x", &allowed));
+        assert!(SovereignGuard::is_domain_allowed(
+            "https://docs.rs/tokio",
+            &allowed
+        ));
+        assert!(SovereignGuard::is_domain_allowed(
+            "https://sub.docs.rs/tokio",
+            &allowed
+        ));
+        assert!(!SovereignGuard::is_domain_allowed(
+            "https://evil.com/?q=docs.rs",
+            &allowed
+        ));
+        assert!(!SovereignGuard::is_domain_allowed(
+            "https://fakedocs.rs/x",
+            &allowed
+        ));
     }
 }

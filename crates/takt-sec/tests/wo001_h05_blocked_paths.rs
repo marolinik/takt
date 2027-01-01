@@ -42,13 +42,19 @@ fn files_that_merely_mention_a_secret_name_are_not_blocked() {
         "src/pem_reader.py",
         "README.md",
     ] {
-        assert!(!blocked(path), "{path} is ordinary source and must not be blocked");
+        assert!(
+            !blocked(path),
+            "{path} is ordinary source and must not be blocked"
+        );
     }
 }
 
 #[test]
 fn env_templates_stay_readable() {
     for path in [".env.example", ".env.sample", "config/.env.template"] {
-        assert!(!blocked(path), "{path} is a template and must not be blocked");
+        assert!(
+            !blocked(path),
+            "{path} is a template and must not be blocked"
+        );
     }
 }

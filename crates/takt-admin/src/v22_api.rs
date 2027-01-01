@@ -14,9 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
-use takt_build::{
-    LiveLogEvent, sanitize_capability_id, seal_project_proof, verify_project_proof,
-};
+use takt_build::{LiveLogEvent, sanitize_capability_id, seal_project_proof, verify_project_proof};
 use takt_cocoon_mgr::{HardwareProfile, download_and_verify_cocoon, recommend_models};
 use takt_core::TaktConfig;
 use takt_memory::{
@@ -69,7 +67,15 @@ pub(crate) async fn handle_get_memory_stats(
     .await?;
     match res {
         Ok(v) => write_json(stream, 200, "OK", &v).await,
-        Err(e) => write_json(stream, 500, "Internal Server Error", &json!({"error": e.to_string()})).await,
+        Err(e) => {
+            write_json(
+                stream,
+                500,
+                "Internal Server Error",
+                &json!({"error": e.to_string()}),
+            )
+            .await
+        }
     }
 }
 
@@ -113,16 +119,18 @@ pub(crate) async fn handle_get_memory_frames(
         let mut frames = Vec::new();
         match scope_q.as_deref().unwrap_or("all") {
             "personal" => {
-                frames.extend(
-                    hub.personal_store
-                        .list_frames(Some(&MemoryScope::Personal), false, 80)?,
-                );
+                frames.extend(hub.personal_store.list_frames(
+                    Some(&MemoryScope::Personal),
+                    false,
+                    80,
+                )?);
             }
             "private" => {
-                frames.extend(
-                    hub.personal_store
-                        .list_frames(Some(&MemoryScope::Private), false, 80)?,
-                );
+                frames.extend(hub.personal_store.list_frames(
+                    Some(&MemoryScope::Private),
+                    false,
+                    80,
+                )?);
             }
             "project" => {
                 frames.extend(hub.project_store.list_frames(None, false, 80)?);
@@ -141,7 +149,15 @@ pub(crate) async fn handle_get_memory_frames(
 
     match res {
         Ok(v) => write_json(stream, 200, "OK", &v).await,
-        Err(e) => write_json(stream, 500, "Internal Server Error", &json!({"error": e.to_string()})).await,
+        Err(e) => {
+            write_json(
+                stream,
+                500,
+                "Internal Server Error",
+                &json!({"error": e.to_string()}),
+            )
+            .await
+        }
     }
 }
 
@@ -171,10 +187,18 @@ pub(crate) async fn handle_post_memory_commit(
 ) -> Result<()> {
     let parsed: CommitMemoryBody = match serde_json::from_str(body) {
         Ok(b) => b,
-        Err(e) => return write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await,
+        Err(e) => {
+            return write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await;
+        }
     };
     if parsed.content.trim().is_empty() {
-        return write_json(stream, 400, "Bad Request", &json!({"error": "content cannot be empty"})).await;
+        return write_json(
+            stream,
+            400,
+            "Bad Request",
+            &json!({"error": "content cannot be empty"}),
+        )
+        .await;
     }
     let (dir, pid, _) = resolve_target_dir_and_id(state, parsed.project_id.as_deref());
     let ws_id = strip_unc_prefix(&state.current_workspace());
@@ -245,7 +269,9 @@ pub(crate) async fn handle_post_memory_action(
 ) -> Result<()> {
     let parsed: MemoryFrameActionBody = match serde_json::from_str(body) {
         Ok(b) => b,
-        Err(e) => return write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await,
+        Err(e) => {
+            return write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await;
+        }
     };
     let (dir, _, _) = resolve_target_dir_and_id(state, parsed.project_id.as_deref());
     let fid = parsed.frame_id.clone();
@@ -274,7 +300,10 @@ pub(crate) async fn handle_post_memory_action(
                 let frame = hub
                     .project_store
                     .correct(&fid, txt, Provenance::UserDirect)
-                    .or_else(|_| hub.personal_store.correct(&fid, txt, Provenance::UserDirect))?;
+                    .or_else(|_| {
+                        hub.personal_store
+                            .correct(&fid, txt, Provenance::UserDirect)
+                    })?;
                 Ok(json!({ "ok": true, "frame": frame }))
             }
             other => anyhow::bail!("unknown memory action `{other}`"),
@@ -366,11 +395,19 @@ pub(crate) async fn handle_post_cocoon_install(
                     &jid,
                     LiveLogEvent::new(
                         "done",
-                        format!("Verified SHA-256 {} -> {}", &res.sha256[..16], res.binary_path),
+                        format!(
+                            "Verified SHA-256 {} -> {}",
+                            &res.sha256[..16],
+                            res.binary_path
+                        ),
                         None,
                     ),
                 );
-                jobs.finish(&jid, true, format!("Installed kvark-cocoon v{}", res.version));
+                jobs.finish(
+                    &jid,
+                    true,
+                    format!("Installed kvark-cocoon v{}", res.version),
+                );
             }
             Err(e) => {
                 jobs.push(&jid, LiveLogEvent::new("error", e.to_string(), None));
@@ -387,6 +424,8 @@ struct CocoonStartBody {
     model: String,
     #[serde(default)]
     port: Option<u16>,
+    #[serde(default)]
+    max_seq: Option<usize>,
     #[serde(default = "default_true")]
     bind_gear1: bool,
 }
@@ -402,21 +441,41 @@ pub(crate) async fn handle_post_cocoon_start(
 ) -> Result<()> {
     let parsed: CocoonStartBody = match serde_json::from_str(body) {
         Ok(b) => b,
-        Err(e) => return write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await,
+        Err(e) => {
+            return write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await;
+        }
     };
     let sup = Arc::clone(&state.cocoon);
     let ws = state.current_workspace();
     let ks = Arc::clone(&state.key_store);
     let model = parsed.model.clone();
     let port = parsed.port;
+    let max_seq = parsed
+        .max_seq
+        .unwrap_or(takt_cocoon_mgr::DEFAULT_COCOON_MAX_SEQ);
     let bind_g1 = parsed.bind_gear1;
+    let events = Arc::clone(&state.events);
 
     let res = tokio::task::spawn_blocking(move || -> Result<Value> {
-        let (endpoint, api_key, payload) = sup.start_model(&model, port)?;
+        let opts = takt_cocoon_mgr::CocoonStartOptions {
+            requested_port: port,
+            max_seq,
+            ..Default::default()
+        };
+        let (endpoint, api_key, payload) = sup.start_model_with_options(&model, opts, |line| {
+            events.publish("cocoon_progress", json!({ "line": line }));
+        })?;
         if bind_g1 {
-            let mut cfg = TaktConfig::load_or_default(&ws).unwrap_or_default();
+            // Load strictly from trusted `<TAKT_HOME>/takt.toml` — NEVER from an untrusted
+            // workspace `.takt/takt.toml` so repo endpoints cannot poison home config.
+            let _ = &ws;
+            let mut cfg = TaktConfig::load_home_or_default().unwrap_or_default();
             cfg.gearbox.gear1_local.endpoint = endpoint;
-            cfg.gearbox.gear1_local.model = model;
+            cfg.gearbox.gear1_local.model = payload["model"].as_str().unwrap_or(&model).to_string();
+            cfg.gearbox.gear1_local.context_length = payload["context_length"]
+                .as_u64()
+                .map(|v| v as usize)
+                .or(Some(max_seq));
             let _ = cfg.save_to_home();
             let _ = ks.set_key("gear1_local", &api_key);
         }
@@ -455,19 +514,37 @@ pub(crate) async fn handle_post_proof_seal(
     let pid_opt = val.get("project_id").and_then(|v| v.as_str());
     let (dir, _, _) = resolve_target_dir_and_id(state, pid_opt);
     let ks = Arc::clone(&state.key_store);
-    let browser_verdict = if takt_uat::has_local_browser() {
-        "PASSED"
-    } else {
-        "DEGRADED_NO_BROWSER"
-    };
-
     let res = tokio::task::spawn_blocking(move || {
-        takt_build::seal_project_proof_with_store(&dir, browser_verdict, None, ks.as_ref())
+        let latest_roast = takt_build::StudioDb::open(&dir)
+            .ok()
+            .and_then(|db| db.list_roast_runs("", 1).ok())
+            .and_then(|mut rows| rows.pop())
+            .filter(|r| r.attacks_ran > 0);
+        let (stats, bv) = if let Some(r) = latest_roast {
+            let bv_str = r
+                .report_json
+                .get("browser_verdict")
+                .and_then(|v| v.as_str())
+                .unwrap_or("NOT_APPLICABLE")
+                .to_string();
+            (Some((r.attacks_ran, r.escapes_found)), bv_str)
+        } else {
+            (None, "NOT_APPLICABLE".to_string())
+        };
+        takt_build::seal_project_proof_with_store(&dir, &bv, stats, ks.as_ref())
     })
     .await?;
 
     match res {
-        Ok(receipt) => write_json(stream, 200, "OK", &json!({ "ok": true, "receipt": receipt })).await,
+        Ok(receipt) => {
+            write_json(
+                stream,
+                200,
+                "OK",
+                &json!({ "ok": true, "receipt": receipt }),
+            )
+            .await
+        }
         Err(e) => write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await,
     }
 }
@@ -524,7 +601,9 @@ pub(crate) async fn handle_post_git_checkout(
 ) -> Result<()> {
     let parsed: GitCheckoutBody = match serde_json::from_str(body) {
         Ok(b) => b,
-        Err(e) => return write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await,
+        Err(e) => {
+            return write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await;
+        }
     };
     let (dir, _, _) = resolve_target_dir_and_id(state, parsed.project_id.as_deref());
     let res = tokio::task::spawn_blocking(move || {
@@ -553,7 +632,9 @@ pub(crate) async fn handle_post_git_worktree(
 ) -> Result<()> {
     let parsed: GitWorktreeBody = match serde_json::from_str(body) {
         Ok(b) => b,
-        Err(e) => return write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await,
+        Err(e) => {
+            return write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await;
+        }
     };
     let (dir, _, _) = resolve_target_dir_and_id(state, parsed.project_id.as_deref());
     let res = tokio::task::spawn_blocking(move || {
@@ -589,11 +670,18 @@ pub(crate) async fn handle_post_git_push(
 ) -> Result<()> {
     let parsed: GitPushBody = match serde_json::from_str(body) {
         Ok(b) => b,
-        Err(e) => return write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await,
+        Err(e) => {
+            return write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await;
+        }
     };
     let (dir, _, _) = resolve_target_dir_and_id(state, parsed.project_id.as_deref());
     let res = tokio::task::spawn_blocking(move || {
-        git_push_branch(&dir, &parsed.remote, parsed.branch.as_deref(), parsed.confirmed)
+        git_push_branch(
+            &dir,
+            &parsed.remote,
+            parsed.branch.as_deref(),
+            parsed.confirmed,
+        )
     })
     .await?;
     match res {
@@ -626,11 +714,19 @@ pub(crate) async fn handle_post_git_pr(
 ) -> Result<()> {
     let parsed: GitPrBody = match serde_json::from_str(body) {
         Ok(b) => b,
-        Err(e) => return write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await,
+        Err(e) => {
+            return write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await;
+        }
     };
     let (dir, _, _) = resolve_target_dir_and_id(state, parsed.project_id.as_deref());
     let res = tokio::task::spawn_blocking(move || {
-        git_create_pr(&dir, &parsed.title, &parsed.base, &parsed.body, parsed.confirmed)
+        git_create_pr(
+            &dir,
+            &parsed.title,
+            &parsed.base,
+            &parsed.body,
+            parsed.confirmed,
+        )
     })
     .await?;
     match res {
@@ -671,7 +767,15 @@ pub(crate) async fn handle_get_graph_stats(
     .await?;
     match res {
         Ok(v) => write_json(stream, 200, "OK", &v).await,
-        Err(e) => write_json(stream, 500, "Internal Server Error", &json!({"error": e.to_string()})).await,
+        Err(e) => {
+            write_json(
+                stream,
+                500,
+                "Internal Server Error",
+                &json!({"error": e.to_string()}),
+            )
+            .await
+        }
     }
 }
 

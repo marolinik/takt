@@ -260,9 +260,13 @@ impl Engine {
 "#;
         let syms = extract_symbols(Path::new("engine.rs"), rust_src);
         assert!(syms.iter().any(|s| s.name == "Engine"));
-        assert!(syms.iter().any(|s| s.name == "run" && !s.signature.contains("secret_body_var")));
+        assert!(
+            syms.iter()
+                .any(|s| s.name == "run" && !s.signature.contains("secret_body_var"))
+        );
 
-        let py_src = "class Worker:\n    def execute(self, task: str) -> bool:\n        return True\n";
+        let py_src =
+            "class Worker:\n    def execute(self, task: str) -> bool:\n        return True\n";
         let py_syms = extract_symbols(Path::new("worker.py"), py_src);
         assert!(py_syms.iter().any(|s| s.name == "Worker"));
         assert!(py_syms.iter().any(|s| s.name == "execute"));
@@ -277,7 +281,9 @@ impl Engine {
     fn syntax_error_count_does_not_saturate_at_ten() {
         let mut src = String::from("pub fn f(raw: &str) -> usize { raw.len() }\n");
         for i in 0..12 {
-            src.push_str(&format!("pub fn c{i}(raw: String) -> usize {{ f(&raw) }}\n"));
+            src.push_str(&format!(
+                "pub fn c{i}(raw: String) -> usize {{ f(&raw) }}\n"
+            ));
         }
         let before = verify_syntax(Path::new("src/lib.rs"), &src);
         let mut after_src = src.clone();

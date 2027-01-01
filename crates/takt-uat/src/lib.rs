@@ -20,7 +20,7 @@ pub use v2::{
     StepExpectV2, TargetV2, UatCaseV2, UatDocV2, UatStepV2, UiSmokeAuditReport, detect_format,
     evaluate_html_structure, format_quiet_v2, format_show_v2, json_contains, load_and_validate_v2,
     resolve_json_path, run_case_v2, run_http_probe, run_http_probe_with_events, run_selected_v2,
-    run_ui_smoke_audit, validate_v2_value,
+    run_ui_smoke_audit, run_ui_smoke_audit_if_html, validate_v2_value,
 };
 
 use regex::RegexBuilder;
@@ -287,7 +287,11 @@ pub fn validate_value(doc: &Value, lenient: bool) -> Vec<String> {
     };
     let mut bad_case_id_type = false;
     for c in cases_slice {
-        if let Some(id) = c.as_object().and_then(|o| o.get("id")).and_then(Value::as_str) {
+        if let Some(id) = c
+            .as_object()
+            .and_then(|o| o.get("id"))
+            .and_then(Value::as_str)
+        {
             case_ids.push(id.to_string());
         } else {
             bad_case_id_type = true;
@@ -311,10 +315,7 @@ pub fn validate_value(doc: &Value, lenient: bool) -> Vec<String> {
             out.push("case must be an object".into());
             continue;
         };
-        let cid_label = co
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or("?");
+        let cid_label = co.get("id").and_then(Value::as_str).unwrap_or("?");
         let w = format!("case {cid_label}");
 
         if co
@@ -330,10 +331,7 @@ pub fn validate_value(doc: &Value, lenient: bool) -> Vec<String> {
         if let Some(files_val) = co.get("files") {
             match files_val.as_object() {
                 Some(fmap) => {
-                    if fmap
-                        .iter()
-                        .any(|(p, v)| !safe_path(p) || !v.is_string())
-                    {
+                    if fmap.iter().any(|(p, v)| !safe_path(p) || !v.is_string()) {
                         out.push(format!("{w}: files must map safe relative paths to text"));
                     }
                 }
@@ -369,7 +367,9 @@ pub fn validate_value(doc: &Value, lenient: bool) -> Vec<String> {
             if let Some(t_v) = so.get("timeout_s") {
                 match t_v.as_i64() {
                     Some(t) if (1..=60).contains(&t) => {}
-                    _ => out.push(format!("{ws}: timeout_s must be a whole number from 1 to 60")),
+                    _ => out.push(format!(
+                        "{ws}: timeout_s must be a whole number from 1 to 60"
+                    )),
                 }
             }
             let Some(eo) = so.get("expect").and_then(Value::as_object) else {
@@ -465,9 +465,10 @@ fn validate_matcher(v: &Value, where_lbl: &str, out: &mut Vec<String>) {
     }
     for k in ["contains", "not_contains"] {
         if let Some(val) = m.get(k) {
-            let ok = val
-                .as_array()
-                .is_some_and(|arr| arr.iter().all(|s| s.as_str().is_some_and(|t| !t.is_empty())));
+            let ok = val.as_array().is_some_and(|arr| {
+                arr.iter()
+                    .all(|s| s.as_str().is_some_and(|t| !t.is_empty()))
+            });
             if !ok {
                 out.push(format!(
                     "{where_lbl}.{k} must be a list of non-empty strings"
@@ -488,8 +489,8 @@ fn validate_matcher(v: &Value, where_lbl: &str, out: &mut Vec<String>) {
 
 /// Parses JSON text and validates it against `takt-uat/1`.
 pub fn parse_and_validate(raw: &str, lenient: bool) -> Result<UatDoc, Vec<String>> {
-    let val: Value = serde_json::from_str(raw)
-        .map_err(|e| vec![format!("not readable as JSON: {e}")])?;
+    let val: Value =
+        serde_json::from_str(raw).map_err(|e| vec![format!("not readable as JSON: {e}")])?;
     let probs = validate_value(&val, lenient);
     if !probs.is_empty() {
         return Err(probs);
@@ -499,8 +500,8 @@ pub fn parse_and_validate(raw: &str, lenient: bool) -> Result<UatDoc, Vec<String
 
 /// Loads and validates a UAT JSON file from disk.
 pub fn load_and_validate(path: &Path, lenient: bool) -> Result<UatDoc, Vec<String>> {
-    let raw = std::fs::read_to_string(path)
-        .map_err(|e| vec![format!("not readable as JSON: {e}")])?;
+    let raw =
+        std::fs::read_to_string(path).map_err(|e| vec![format!("not readable as JSON: {e}")])?;
     parse_and_validate(&raw, lenient)
 }
 
@@ -855,7 +856,13 @@ pub fn run_case(case: &UatCase, program: &Path) -> CaseOutcome {
             match expected_opt {
                 None => {
                     if full.exists() {
-                        return fail(&reason_key, &out_str, &err_str, Some(code), Some("(the file exists)"));
+                        return fail(
+                            &reason_key,
+                            &out_str,
+                            &err_str,
+                            Some(code),
+                            Some("(the file exists)"),
+                        );
                     }
                 }
                 Some(m) => {
@@ -995,7 +1002,11 @@ pub fn format_cli_arg(arg: &str) -> String {
         return "\"\"".into();
     }
     let needs_quote = arg.chars().any(|c| {
-        c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '$' | '`' | '|' | '&' | ';' | '<' | '>')
+        c.is_whitespace()
+            || matches!(
+                c,
+                '"' | '\'' | '\\' | '$' | '`' | '|' | '&' | ';' | '<' | '>'
+            )
     });
     if !needs_quote {
         arg.to_string()
@@ -1093,7 +1104,9 @@ pub fn format_step_actual_plain(step: &UatStep, actual: Option<&StepActual>) -> 
         Some(c) => format!("exits {c}"),
         None => "exits none".into(),
     }];
-    if step.expect.stdout.is_some() || (!act.stdout.is_empty() && step.expect.stderr.is_none() && step.expect.files.is_empty()) {
+    if step.expect.stdout.is_some()
+        || (!act.stdout.is_empty() && step.expect.stderr.is_none() && step.expect.files.is_empty())
+    {
         if act.stdout.is_empty() {
             parts.push("stdout is empty".into());
         } else {
@@ -1108,17 +1121,13 @@ pub fn format_step_actual_plain(step: &UatStep, actual: Option<&StepActual>) -> 
         }
     }
     for rel in step.expect.files.keys() {
-        let got = act
-            .files
-            .get(rel)
-            .and_then(|o| o.as_deref())
-            .or_else(|| {
-                if act.file_path.as_deref() == Some(rel.as_str()) {
-                    act.file_content.as_deref()
-                } else {
-                    None
-                }
-            });
+        let got = act.files.get(rel).and_then(|o| o.as_deref()).or_else(|| {
+            if act.file_path.as_deref() == Some(rel.as_str()) {
+                act.file_content.as_deref()
+            } else {
+                None
+            }
+        });
         match got {
             None => parts.push(format!("file {rel} does not exist")),
             Some("") => parts.push(format!("file {rel} is empty")),

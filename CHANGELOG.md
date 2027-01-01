@@ -2,6 +2,25 @@
 
 All notable milestones of **TAKT** are documented here.
 
+## [3.1.0] — 2027-01-01 — Security Hardening, Asymmetric Ed25519 Proofs, Sparkle 2.2 Integration & Honest Evidence
+- **Asymmetric Ed25519 Signed Proof Receipts (`takt-proof/3`, `crates/takt-build/src/proof.rs`):**
+  - Replaced symmetric HMAC-SHA256 (`takt-proof/2`) with audited `ring` Ed25519 signatures verifiable offline with `--pubkey <64-hex>` (no private key required on verifier).
+  - Refuses sealing or verifying if `checks_executed == 0`, any milestone verification failed, or `hostile_escapes > 0`; CI `--ci` mode trusts strictly out-of-band pinned keys (`--pubkey` / `TAKT_TRUSTED_PUBKEYS`) and NEVER unions untrusted repo-local `.takt/trusted-signers.json`.
+  - Records exact `isolation_level` (`staged_os_isolated` on Linux `bwrap`/macOS `sandbox-exec`, `staged_host_no_os_sandbox` on Windows).
+- **Sovereign Lock & Inbound HTTP Hardening (`takt-sec`, `takt-build`, `takt-admin`, `takt-sovereign`, `takt-lsp`):**
+  - Unified `connector_sovereign_locked` with DNS-pinned IP validation and `.no_proxy()`, blocking non-local `@web` and external connectors whenever `sovereign = true`; quarantined unapproved repo-local `.takt/connectors.json` executable connectors (`CliTool` / `McpStdio`) unless explicitly approved outside the repo; disabled HTTP redirects on local/gateway clients.
+  - Hardened inbound HTTP parsing against `Content-Length: u64::MAX` overflow/OOM (`400`/`413`/`408`, 15s timeouts, connection semaphores); preserved valid JSON quotes in `SecretAirlock::redact`; removed the 500-frame `.mind` export clamp across library, CLI, and Studio; upgraded encrypted `.mind` archives to `takt-mind-archive/2` (`ring` PBKDF2-HMAC-SHA256 `600,000` rounds + ChaCha20-Poly1305 AEAD).
+- **Content-Based Hostile Probes, Isolated Staging & Zero-Config 6-Framework Roast (`takt-uat`, `takt-build/src/roast.rs`):**
+  - Rewrote hostile probes to judge response body content (reflected/stored XSS, `/etc/passwd` + canary path traversal, error & boolean-differential SQLi, unauth admin routes excluding SPA 404 shells).
+  - Disabled automatic contract rewriting by default (`allow_contract_heal = false`), stripped sealed cases before audit prompts, blocked `.takt/project/{milestones,guards}/*.uat.json` in Studio `/api/fs/*`, canonicalized macOS Seatbelt deny paths, and added Roast support for Vite+React, Next.js, TanStack Start, FastAPI (`uvicorn`), Flask (`flask run` + `methods=[...]`), Express/Node, and Rust.
+- **Sparkle 2.2 Defaults & Managed Cocoon Sidecar (`takt-cocoon-mgr`, `takt-core`, `takt-router`):**
+  - Aligned advisor VRAM tiers to Kvark Cocoon doctor (`UD-Q4_K_XL` 8–32 GB, `UD-Q6_K_XL` 48 GB, `Q8_0` >=76 GB) with measured-only throughput reporting, added `takt cocoon start/stop` (`--max-seq >= 32768`, CSPRNG `COCOON_API_KEY` via env, streaming progress, authenticated `/v1/models` ID + context discovery), and added `<think>` stripping + empty-content retry. *(Note: Sparkle 2.2 GGUF requires Cocoon `>= 0.9.1` or `TAKT_COCOON_BIN`.)*
+- **Completed `/goal`, `takt-decide`, `takt-cua`, Live `takt demo` & Real Escape Board:**
+  - Wired production `LlmGoalPhaseExecutor` (with mandatory oracle/guard verification, case-insensitive `PolicyGate` path checks, cloud cost estimation, and `PausedBudget`/`Cancelled` preservation across crash recovery).
+  - Upgraded `takt-decide` with live OpenAI-compat local classification, upward-safe defaults, and uncontaminated held-out eval; fixed `takt-cua` Ed25519 approval receipts, verified Win32 `SetForegroundWindow` + `SendInput` / macOS `osascript` / Linux `xdotool` native actuation, and 500 distinct adversarial cases.
+  - Switched `takt demo` to live model repair by default (`takt demo --replay` explicitly labeled `[SCRIPTED REPLAY — No LLM Call]`) and removed all hardcoded rows from `takt escape-board`.
+- **Supply-Chain & CI Hygiene:** Fail-closed `SHA256SUMS.txt` installers (`install.sh` / `install.ps1`, deleted CWD `.\Cargo.toml` build RCE), bumped `rusqlite 0.44` (`libsqlite3-sys 0.41.0`, fixing `RUSTSEC-2026-0459`), enforced `cargo fmt --check` + `cargo clippy -- -D warnings` in CI, archived scrubbed public evidence (including unfavourable WO-001 G1 & PROOF-003 results) under `docs/evidence/`, and fixed real framework templates (`FastAPI`, `TypeScript+SQLite`, `Axum+rusqlite`).
+
 ## [3.0.1] — macOS `takt demo` Fast Loopback Bind & Cross-OS Python 3 Resolver Fix
 - **macOS `takt demo` Zero-Delay HTTP Bind (`crates/takt-build/src/demo.rs`):** Subclassed `http.server.ThreadingHTTPServer` (`FastSrv`) overriding `server_bind` to bypass `socket.getfqdn()` reverse-DNS/mDNS stalls (`15–30 s` on macOS runners), added explicit `Content-Length` on `/health`, and accepted positional `${PORT}` alongside `PORT` env.
 - **Verified Cross-OS Python 3 Auto-Detection (`crates/takt-build/src/roast.rs`):** Replaced raw PATH presence checks with verified `Python 3` executable probing (`python3` / `python` / `py`, plus `%LOCALAPPDATA%\Programs\Python` fallback on Windows) so broken OS shims never hijack `takt roast` or `takt demo`; bumped non-Rust roast readiness timeout from `12 s` to `20 s`.

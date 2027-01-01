@@ -39,20 +39,35 @@ fn blobs_dir(project_dir: &Path) -> PathBuf {
 fn is_skipped_dir(name: &str) -> bool {
     matches!(
         name,
-        ".git" | ".takt" | "target" | "node_modules" | "__pycache__" | ".venv" | "venv" | ".wt" | "dist" | "build"
+        ".git"
+            | ".takt"
+            | "target"
+            | "node_modules"
+            | "__pycache__"
+            | ".venv"
+            | "venv"
+            | ".wt"
+            | "dist"
+            | "build"
     )
 }
 
 fn is_sqlite_sidecar(rel: &str) -> bool {
     let low = rel.to_ascii_lowercase();
-    low.ends_with("-wal") || low.ends_with("-shm") || low.ends_with("-journal") || low.ends_with(".pyc")
+    low.ends_with("-wal")
+        || low.ends_with("-shm")
+        || low.ends_with("-journal")
+        || low.ends_with(".pyc")
 }
 
 fn is_sqlite_db_file(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
         return false;
     };
-    if !matches!(ext.to_ascii_lowercase().as_str(), "db" | "sqlite" | "sqlite3") {
+    if !matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "db" | "sqlite" | "sqlite3"
+    ) {
         return false;
     }
     // Check SQLite magic header `SQLite format 3\0`
@@ -275,9 +290,18 @@ mod tests {
         }
 
         let chk = capture_blob_checkpoint(dir, "baseline").unwrap();
-        assert!(chk.files.contains_key("large_asset.txt"), ">512KB file must be checkpointed");
-        assert!(!chk.files.contains_key("ignored_cache/skip.txt"), ".gitignore must be honored");
-        assert!(chk.sqlite_dbs.contains_key("app.sqlite"), "SQLite DB must be captured via VACUUM INTO");
+        assert!(
+            chk.files.contains_key("large_asset.txt"),
+            ">512KB file must be checkpointed"
+        );
+        assert!(
+            !chk.files.contains_key("ignored_cache/skip.txt"),
+            ".gitignore must be honored"
+        );
+        assert!(
+            chk.sqlite_dbs.contains_key("app.sqlite"),
+            "SQLite DB must be captured via VACUUM INTO"
+        );
 
         // Mutate BOTH the large file in-place (verifying zero hard-link corruption of the blob!)
         // AND mutate the SQLite database AND create an extra stray file.
@@ -285,19 +309,26 @@ mod tests {
         std::fs::write(dir.join("stray.txt"), "remove me on restore").unwrap();
         {
             let conn = Connection::open(&db_path).unwrap();
-            conn.execute("UPDATE items SET name = 'corrupted' WHERE id = 1", []).unwrap();
+            conn.execute("UPDATE items SET name = 'corrupted' WHERE id = 1", [])
+                .unwrap();
         }
 
         let restored = restore_blob_checkpoint(dir, &chk).unwrap();
         assert!(restored >= 2);
-        assert_eq!(std::fs::read(dir.join("large_asset.txt")).unwrap(), big_payload);
+        assert_eq!(
+            std::fs::read(dir.join("large_asset.txt")).unwrap(),
+            big_payload
+        );
         assert!(!dir.join("stray.txt").exists());
         {
             let conn = Connection::open(&db_path).unwrap();
             let name: String = conn
                 .query_row("SELECT name FROM items WHERE id = 1", [], |r| r.get(0))
                 .unwrap();
-            assert_eq!(name, "before_edit", "VACUUM INTO snapshot must restore clean DB state");
+            assert_eq!(
+                name, "before_edit",
+                "VACUUM INTO snapshot must restore clean DB state"
+            );
         }
     }
 }

@@ -25,7 +25,10 @@ pub struct StudioSseEvent {
 impl StudioSseEvent {
     pub fn to_sse_frame(&self) -> String {
         let payload = serde_json::to_string(&self.data).unwrap_or_else(|_| "{}".into());
-        format!("id: {}\nevent: {}\ndata: {}\n\n", self.id, self.event, payload)
+        format!(
+            "id: {}\nevent: {}\ndata: {}\n\n",
+            self.id, self.event, payload
+        )
     }
 }
 
@@ -69,10 +72,7 @@ impl EventBus {
 
     pub fn replay_since(&self, last_id: u64) -> Vec<StudioSseEvent> {
         let ring = self.ring.lock().unwrap();
-        ring.iter()
-            .filter(|e| e.id > last_id)
-            .cloned()
-            .collect()
+        ring.iter().filter(|e| e.id > last_id).cloned().collect()
     }
 }
 

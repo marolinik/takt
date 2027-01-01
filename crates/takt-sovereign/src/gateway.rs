@@ -8,9 +8,36 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
-use takt_sec::{AuditLedger, SovereignGuard};
+use std::time::Duration;
+use takt_sec::{AuditLedger, SecretAirlock, SovereignGuard};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
+
+const MAX_HEADER_BYTES: usize = 64 * 1024;
+const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+const READ_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_CONCURRENT_CONNS: usize = 128;
+
+pub(crate) enum HttpReadError {
+    BadRequest(&'static str),
+    PayloadTooLarge(&'static str),
+    Timeout,
+    Io(std::io::Error),
+}
+
+fn ct_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TeamQuota {
@@ -58,6 +85,7 @@ pub async fn start_gateway(
 
     let client = Client::builder()
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(90))
         .build()?;
 
@@ -69,13 +97,19 @@ pub async fn start_gateway(
         client,
     });
 
+    let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS));
     let handle = tokio::spawn(async move {
         loop {
             let Ok((stream, _peer)) = listener.accept().await else {
                 break;
             };
+            let Ok(permit) = Arc::clone(&sem).try_acquire_owned() else {
+                drop(stream);
+                continue;
+            };
             let st = Arc::clone(&state);
             tokio::spawn(async move {
+                let _permit = permit;
                 let _ = handle_gateway_conn(stream, st).await;
             });
         }
@@ -85,8 +119,30 @@ pub async fn start_gateway(
 }
 
 async fn handle_gateway_conn(mut stream: TcpStream, state: Arc<GatewayInner>) -> Result<()> {
-    let Some((method, path, headers, body)) = read_http_request(&mut stream).await? else {
-        return Ok(());
+    let (method, path, headers, body) = match read_http_request(&mut stream).await {
+        Ok(Some(v)) => v,
+        Ok(None) => return Ok(()),
+        Err(HttpReadError::BadRequest(msg)) => {
+            let j = serde_json::json!({"error": msg}).to_string();
+            let _ = write_http_json(&mut stream, 400, "Bad Request", &j).await;
+            return Ok(());
+        }
+        Err(HttpReadError::PayloadTooLarge(msg)) => {
+            let j = serde_json::json!({"error": msg}).to_string();
+            let _ = write_http_json(&mut stream, 413, "Payload Too Large", &j).await;
+            return Ok(());
+        }
+        Err(HttpReadError::Timeout) => {
+            let _ = write_http_json(
+                &mut stream,
+                408,
+                "Request Timeout",
+                r#"{"error":"request_read_timeout"}"#,
+            )
+            .await;
+            return Ok(());
+        }
+        Err(HttpReadError::Io(e)) => return Err(e.into()),
     };
 
     if method == "GET" && path == "/health" {
@@ -112,11 +168,22 @@ async fn handle_gateway_conn(mut stream: TcpStream, state: Arc<GatewayInner>) ->
         .map(String::as_str)
         .unwrap_or("");
     let presented = auth_header.strip_prefix("Bearer ").unwrap_or("").trim();
-    let Some(team) = state.cfg.teams.iter().find(|t| t.bearer_token == presented) else {
+    let Some(team) = state
+        .cfg
+        .teams
+        .iter()
+        .find(|t| ct_eq(&t.bearer_token, presented))
+    else {
         if let Ok(mut a) = state.audit.lock() {
             let _ = a.record("GATEWAY_AUTH_DENIED", "invalid_bearer_token");
         }
-        write_http_json(&mut stream, 401, "Unauthorized", r#"{"error":"unauthorized"}"#).await?;
+        write_http_json(
+            &mut stream,
+            401,
+            "Unauthorized",
+            r#"{"error":"unauthorized"}"#,
+        )
+        .await?;
         return Ok(());
     };
 
@@ -146,13 +213,18 @@ async fn handle_gateway_conn(mut stream: TcpStream, state: Arc<GatewayInner>) ->
         return Ok(());
     }
 
-    // 3. Centralized DLP Secret Airlock Redaction (JSON-aware)
-    let mut clean_body = body.clone();
-    if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&body) {
-        redact_json_value(&mut val);
-        clean_body = serde_json::to_string(&val).unwrap_or_else(|_| body.clone());
-    }
-    let redaction_count = (body.len() as i32 - clean_body.len() as i32).max(0);
+    // 3. Centralized DLP Secret Airlock Redaction (JSON-aware, preserves ordinary code)
+    let (clean_body, redaction_count) =
+        if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&body) {
+            let n = redact_json_value(&mut val);
+            (
+                serde_json::to_string(&val).unwrap_or_else(|_| body.clone()),
+                n,
+            )
+        } else {
+            let rep = SecretAirlock::redact(&body);
+            (rep.sanitized, rep.count)
+        };
 
     // 4. Round-Robin On-Prem GPU Backend Routing
     let idx = state.rr_counter.fetch_add(1, Ordering::Relaxed) % state.cfg.upstreams.len();
@@ -185,7 +257,8 @@ async fn handle_gateway_conn(mut stream: TcpStream, state: Arc<GatewayInner>) ->
             write_http_json(&mut stream, status, reason, &resp_body).await?;
         }
         Err(e) => {
-            let err_json = serde_json::json!({"error": format!("upstream_failed: {}", e)}).to_string();
+            let err_json =
+                serde_json::json!({"error": format!("upstream_failed: {}", e)}).to_string();
             write_http_json(&mut stream, 502, "Bad Gateway", &err_json).await?;
         }
     }
@@ -195,47 +268,89 @@ async fn handle_gateway_conn(mut stream: TcpStream, state: Arc<GatewayInner>) ->
 
 pub(crate) async fn read_http_request(
     stream: &mut TcpStream,
-) -> Result<Option<(String, String, HashMap<String, String>, String)>> {
-    let mut buf = vec![0u8; 128 * 1024];
-    let mut total = 0usize;
-    let mut hdr_end_opt = None;
+) -> std::result::Result<Option<(String, String, HashMap<String, String>, String)>, HttpReadError> {
+    let mut buf = Vec::with_capacity(8192);
+    let mut chunk = [0u8; 8192];
+    let mut hdr_end_opt: Option<usize> = None;
     let mut content_len = 0usize;
 
-    loop {
-        // Grow buffer if needed before reading
-        if total >= buf.len() {
-            let new_len = (buf.len() * 2).max(128 * 1024);
-            buf.resize(new_len, 0);
-        }
+    let read_res = tokio::time::timeout(READ_TIMEOUT, async {
+        loop {
+            let n = stream.read(&mut chunk).await.map_err(HttpReadError::Io)?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
 
-        let n = stream.read(&mut buf[total..]).await?;
-        if n == 0 {
-            break;
-        }
-        total += n;
-
-        if hdr_end_opt.is_none() {
-            if let Some(pos) = find_header_end(&buf[..total]) {
-                hdr_end_opt = Some(pos);
-                let hdr_str = String::from_utf8_lossy(&buf[..pos]);
-                for line in hdr_str.lines().skip(1) {
-                    if let Some((k, v)) = line.split_once(':') {
-                        if k.trim().eq_ignore_ascii_case("content-length") {
-                            content_len = v.trim().parse::<usize>().unwrap_or(0);
+            if hdr_end_opt.is_none() {
+                if let Some(pos) = find_header_end(&buf) {
+                    if pos > MAX_HEADER_BYTES {
+                        return Err(HttpReadError::BadRequest("request headers too large"));
+                    }
+                    hdr_end_opt = Some(pos);
+                    let hdr_str = String::from_utf8_lossy(&buf[..pos]);
+                    let mut seen_cl: Option<usize> = None;
+                    for line in hdr_str.lines().skip(1) {
+                        if let Some((k, v)) = line.split_once(':')
+                            && k.trim().eq_ignore_ascii_case("content-length")
+                        {
+                            let raw_v = v.trim();
+                            if raw_v.is_empty() || !raw_v.bytes().all(|b| b.is_ascii_digit()) {
+                                return Err(HttpReadError::BadRequest(
+                                    "invalid Content-Length header",
+                                ));
+                            }
+                            let parsed = raw_v.parse::<usize>().map_err(|_| {
+                                HttpReadError::PayloadTooLarge("Content-Length exceeds limit")
+                            })?;
+                            if parsed > MAX_BODY_BYTES {
+                                return Err(HttpReadError::PayloadTooLarge(
+                                    "Content-Length exceeds maximum allowed body size",
+                                ));
+                            }
+                            if let Some(prev) = seen_cl
+                                && prev != parsed
+                            {
+                                return Err(HttpReadError::BadRequest(
+                                    "conflicting Content-Length headers",
+                                ));
+                            }
+                            seen_cl = Some(parsed);
+                            content_len = parsed;
                         }
                     }
+                } else if buf.len() > MAX_HEADER_BYTES {
+                    return Err(HttpReadError::BadRequest("request headers too large"));
+                }
+            }
+
+            if buf.len() > MAX_HEADER_BYTES + 4 + MAX_BODY_BYTES {
+                return Err(HttpReadError::PayloadTooLarge(
+                    "request body exceeds maximum allowed size",
+                ));
+            }
+
+            if let Some(pos) = hdr_end_opt {
+                let needed = pos
+                    .checked_add(4)
+                    .and_then(|s| s.checked_add(content_len))
+                    .ok_or(HttpReadError::PayloadTooLarge("Content-Length overflow"))?;
+                if buf.len() >= needed {
+                    break;
                 }
             }
         }
+        Ok(())
+    })
+    .await;
 
-        if let Some(pos) = hdr_end_opt {
-            if total >= pos + 4 + content_len {
-                break;
-            }
-        }
+    match read_res {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return Err(e),
+        Err(_) => return Err(HttpReadError::Timeout),
     }
 
-    if total == 0 {
+    if buf.is_empty() {
         return Ok(None);
     }
     let Some(hdr_end) = hdr_end_opt else {
@@ -257,33 +372,27 @@ pub(crate) async fn read_http_request(
     }
 
     let body_start = hdr_end + 4;
-    let body_end = (body_start + content_len).min(total);
+    let body_end = body_start
+        .checked_add(content_len)
+        .ok_or(HttpReadError::PayloadTooLarge("Content-Length overflow"))?
+        .min(buf.len());
     let body = String::from_utf8_lossy(&buf[body_start..body_end]).to_string();
 
     Ok(Some((method, path, headers, body)))
 }
 
-fn redact_json_value(val: &mut serde_json::Value) {
+fn redact_json_value(val: &mut serde_json::Value) -> usize {
     match val {
         serde_json::Value::String(s) => {
-            if let Some(eq_pos) = s.find('=') {
-                let value_part = &s[eq_pos + 1..];
-                if value_part.len() >= 16 && !value_part.starts_with("[REDACTED") {
-                    *s = format!("{}=[REDACTED]", &s[..eq_pos]);
-                }
+            let rep = SecretAirlock::redact(s);
+            if rep.count > 0 {
+                *s = rep.sanitized;
             }
+            rep.count
         }
-        serde_json::Value::Array(arr) => {
-            for item in arr.iter_mut() {
-                redact_json_value(item);
-            }
-        }
-        serde_json::Value::Object(map) => {
-            for v in map.values_mut() {
-                redact_json_value(v);
-            }
-        }
-        _ => {}
+        serde_json::Value::Array(arr) => arr.iter_mut().map(redact_json_value).sum(),
+        serde_json::Value::Object(map) => map.values_mut().map(redact_json_value).sum(),
+        _ => 0,
     }
 }
 
@@ -375,7 +484,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r_ok.status().as_u16(), 200);
-        assert_eq!(saw_secret.load(Ordering::SeqCst), 0, "Gateway DLP failed to redact secret!");
+        assert_eq!(
+            saw_secret.load(Ordering::SeqCst),
+            0,
+            "Gateway DLP failed to redact secret!"
+        );
 
         // 3. Exceeding team quota -> 429
         let r_quota = client

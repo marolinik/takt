@@ -33,7 +33,10 @@ fn host_names_are_not_trusted_as_local() {
         "http://127.0.0.1.evil.com/v1",
         "https://api.openai.com/v1",
     ] {
-        assert!(!SovereignGuard::is_local_url(url), "{url} must not be local");
+        assert!(
+            !SovereignGuard::is_local_url(url),
+            "{url} must not be local"
+        );
     }
 }
 
@@ -46,7 +49,10 @@ fn link_local_public_and_unspecified_addresses_are_not_local() {
         "http://172.32.0.1/v1",
         "http://[2001:db8::1]/v1",
     ] {
-        assert!(!SovereignGuard::is_local_url(url), "{url} must not be local");
+        assert!(
+            !SovereignGuard::is_local_url(url),
+            "{url} must not be local"
+        );
     }
 }
 

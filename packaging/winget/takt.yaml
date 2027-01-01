@@ -1,10 +1,10 @@
 PackageIdentifier: marolinik.Takt
-PackageVersion: 3.0.0
+PackageVersion: 3.1.0
 PackageLocale: en-US
 Publisher: TAKT Contributors
 PackageName: TAKT
 License: Apache-2.0
-ShortDescription: The Anti-Vibe-Coding Studio - pure-Rust autonomous coding workbench with sealed checks, BLAKE3 locks, hostile fuzzing, and inline MCP/Skills
+ShortDescription: Pure-Rust verification-driven coding workbench with sealed checks, Ed25519 proofs, hostile fuzzing, and inline MCP/Skills
 Tags:
   - ai
   - coding
@@ -20,6 +20,8 @@ Installers:
     NestedInstallerFiles:
       - RelativeFilePath: takt.exe
         PortableCommandAlias: takt
-    InstallerUrl: https://github.com/marolinik/takt/releases/download/v3.0.0/takt-x86_64-pc-windows-msvc.zip
+    InstallerUrl: https://github.com/marolinik/takt/releases/download/v3.1.0/takt-x86_64-pc-windows-msvc.zip
+    # Release CI populates exact SHA-256 from SHA256SUMS.txt prior to winget-pkgs submission.
+    InstallerSha256: REPLACE_WITH_RELEASE_SHA256_X86_64_PC_WINDOWS_MSVC
 ManifestType: singleton
 ManifestVersion: 1.6.0

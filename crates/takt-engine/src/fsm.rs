@@ -1,7 +1,5 @@
 use crate::aside::{SetAsideOutcome, detect_and_apply_set_aside};
-use crate::look::{
-    LookRequest, execute_look_request, format_look_summary, parse_look_requests,
-};
+use crate::look::{LookRequest, execute_look_request, format_look_summary, parse_look_requests};
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -28,9 +26,7 @@ use takt_router::{
     ChatMessage, FilePatch, GearboxRouter, apply_strict_plan_scoped, compute_diff_stats,
     multi_unified_diff, parse_edit_plan,
 };
-use takt_sandbox::{
-    CoWSandbox, ShadowWorkspace, atomic_apply_with_undo,
-};
+use takt_sandbox::{CoWSandbox, ShadowWorkspace, atomic_apply_with_undo};
 use takt_scars::ScarStore;
 use takt_sec::{AuditLedger, PolicyGate};
 use tokio::sync::broadcast;
@@ -332,7 +328,10 @@ async fn run_loop_inner(ctx: &EngineContext, contract: LoopContract) -> Result<L
         run_dir.join("run.json"),
         serde_json::to_string_pretty(&run_meta)?,
     )?;
-    std::fs::write(run_dir.join("baseline_oracle.log"), &baseline_goal.raw_output)?;
+    std::fs::write(
+        run_dir.join("baseline_oracle.log"),
+        &baseline_goal.raw_output,
+    )?;
 
     // Capture baseline originals & hashes for atomic repo write check
     let mut baseline_originals: HashMap<String, Option<String>> = HashMap::new();
@@ -361,8 +360,12 @@ async fn run_loop_inner(ctx: &EngineContext, contract: LoopContract) -> Result<L
     // Collect frozen file paths (for SPEC-4 §1.1 failing-test extraction on non-cargo oracles)
     // and fallback static goal test files (used only when the baseline fails to compile).
     let frozen_file_paths: Vec<String> = frozen.frozen_file_hashes.keys().cloned().collect();
-    let fallback_frozen_tests =
-        collect_goal_test_files(&ctx.repo_root, &contract.oracle_cmd, &target_rel, &ctx.policy);
+    let fallback_frozen_tests = collect_goal_test_files(
+        &ctx.repo_root,
+        &contract.oracle_cmd,
+        &target_rel,
+        &ctx.policy,
+    );
 
     let mut binary_sources: BTreeMap<String, String> = baseline_goal.binary_sources.clone();
     if let Some(ref bg) = baseline_guard {
@@ -471,17 +474,21 @@ async fn run_loop_inner(ctx: &EngineContext, contract: LoopContract) -> Result<L
         });
 
     let max_ticks = if contract.max_ticks == 0 {
-        if contract.max_minutes.is_some() { 2000 } else { 6 }
+        if contract.max_minutes.is_some() {
+            2000
+        } else {
+            6
+        }
     } else {
         contract.max_ticks
     };
 
     let mut tick: usize = 0;
     while tick < max_ticks {
-        if let Some(dl) = deadline {
-            if std::time::Instant::now() >= dl {
-                break;
-            }
+        if let Some(dl) = deadline
+            && std::time::Instant::now() >= dl
+        {
+            break;
         }
         let next_tick = tick + 1;
 
@@ -507,7 +514,11 @@ async fn run_loop_inner(ctx: &EngineContext, contract: LoopContract) -> Result<L
                 }
             }
             for pat in &contract.editable_scopes {
-                let norm = pat.trim().replace('\\', "/").trim_start_matches("./").to_string();
+                let norm = pat
+                    .trim()
+                    .replace('\\', "/")
+                    .trim_start_matches("./")
+                    .to_string();
                 if !norm.is_empty()
                     && !norm.contains('*')
                     && !norm.contains('?')
@@ -612,12 +623,8 @@ async fn run_loop_inner(ctx: &EngineContext, contract: LoopContract) -> Result<L
                 (false, true) => g_text.to_string(),
                 (true, false) => r_text.to_string(),
                 (true, true) => {
-                    let fb = format_failures_detailed(
-                        active_verdict,
-                        failure_rotation,
-                        8,
-                        line_budget,
-                    );
+                    let fb =
+                        format_failures_detailed(active_verdict, failure_rotation, 8, line_budget);
                     for id in fb.shown_tests {
                         if !shown.contains(&id) {
                             shown.push(id);
@@ -718,12 +725,8 @@ async fn run_loop_inner(ctx: &EngineContext, contract: LoopContract) -> Result<L
         total_secrets_redacted += conv.redacted_secrets;
 
         // Determine active execution gear, temperature, and reasoning (§6.11)
-        let active_provider_gear = select_provider_gear(
-            &ctx.cfg,
-            effort_gear,
-            contract.force_escalate,
-            &mut router,
-        );
+        let active_provider_gear =
+            select_provider_gear(&ctx.cfg, effort_gear, contract.force_escalate, &mut router);
         let temperature = if effort_gear == 4 {
             0.7
         } else {
@@ -806,7 +809,9 @@ async fn run_loop_inner(ctx: &EngineContext, contract: LoopContract) -> Result<L
 
             // §6.2: If truncated (`finish_reason == "length"`), retry once with doubled max_tokens
             if resp.finish_reason == "length" {
-                let doubled = (default_max_tokens * 2).min(ep_ctx_window / 2).max(default_max_tokens);
+                let doubled = (default_max_tokens * 2)
+                    .min(ep_ctx_window / 2)
+                    .max(default_max_tokens);
                 if let Ok(retry) = router
                     .send_messages(
                         active_provider_gear,
@@ -873,7 +878,10 @@ async fn run_loop_inner(ctx: &EngineContext, contract: LoopContract) -> Result<L
                         let detail = if *prev_tick == 0 {
                             format!("state already tried at baseline ({})", prev_summary)
                         } else {
-                            format!("state already tried at tick {} ({})", prev_tick, prev_summary)
+                            format!(
+                                "state already tried at tick {} ({})",
+                                prev_tick, prev_summary
+                            )
                         };
                         last_refusal = Some((RefusalReason::Repeat, detail));
                     } else {
@@ -1007,7 +1015,9 @@ async fn run_loop_inner(ctx: &EngineContext, contract: LoopContract) -> Result<L
 
         // SPEC-4 §1.4 (Change 2): Candidate went back to where the draft started (best_files).
         // Drop the draft, skip the oracle, count the tick, refuse nothing.
-        if valid_candidates.is_empty() && let Some(back_plan) = going_back {
+        if valid_candidates.is_empty()
+            && let Some(back_plan) = going_back
+        {
             shadow.restore_state(&baseline_originals, &best_files, &touched_paths)?;
             draft_files = None;
             draft_verdict = None;
@@ -1058,18 +1068,14 @@ async fn run_loop_inner(ctx: &EngineContext, contract: LoopContract) -> Result<L
 
         // If every candidate was refused -> record REJECTED tick, increment stalled/patience
         if valid_candidates.is_empty() {
-            let (reason, detail) = last_refusal.unwrap_or((
-                RefusalReason::NoEdits,
-                "no valid edits produced".into(),
-            ));
+            let (reason, detail) =
+                last_refusal.unwrap_or((RefusalReason::NoEdits, "no valid edits produced".into()));
             *refusals_by_reason
                 .entry(reason.as_str().to_string())
                 .or_insert(0) += 1;
 
-            let (cur_passed, cur_failed) = (
-                active_verdict.passed_count(),
-                active_verdict.failed_count(),
-            );
+            let (cur_passed, cur_failed) =
+                (active_verdict.passed_count(), active_verdict.failed_count());
             let mut tick_line = format!("REJECTED {} ({})", reason.as_str(), detail);
             stalled += 1;
             if stalled >= patience {
@@ -1181,7 +1187,11 @@ async fn run_loop_inner(ctx: &EngineContext, contract: LoopContract) -> Result<L
                     let verdict = parse_oracle_run(&run, mt.as_ref());
                     let diff_lines = patches_diff_lines(&origs, &patches);
                     let fit = if verdict.is_green() {
-                        compute_fitness_score(verdict.duration_ms, diff_lines, verdict.warning_count)
+                        compute_fitness_score(
+                            verdict.duration_ms,
+                            diff_lines,
+                            verdict.warning_count,
+                        )
                     } else {
                         0
                     };
@@ -1234,7 +1244,8 @@ async fn run_loop_inner(ctx: &EngineContext, contract: LoopContract) -> Result<L
             }
         }
 
-        let (_best_idx, plan_line, patches, goal_verdict, fit_score) = eval.into_iter().next().unwrap();
+        let (_best_idx, plan_line, patches, goal_verdict, fit_score) =
+            eval.into_iter().next().unwrap();
         last_plan_line = plan_line.clone().or(last_plan_line);
         let _ = std::fs::write(tick_dir.join("oracle.log"), &goal_verdict.raw_output);
 
@@ -1343,7 +1354,10 @@ async fn run_loop_inner(ctx: &EngineContext, contract: LoopContract) -> Result<L
                 &ctx.policy,
             )
             .await?;
-            let _ = std::fs::write(tick_dir.join("oracle-confirm.log"), &confirm_verdict.raw_output);
+            let _ = std::fs::write(
+                tick_dir.join("oracle-confirm.log"),
+                &confirm_verdict.raw_output,
+            );
             if !oracle_meets_green(&confirm_verdict) {
                 let unstable_fp = canonical_state_fingerprint(&baseline_originals, &next_state);
                 tried_states
@@ -1545,9 +1559,12 @@ async fn run_loop_inner(ctx: &EngineContext, contract: LoopContract) -> Result<L
 
         // Record judged non-green state so the loop never tries it again (SPEC-4 §1.4).
         let judged_fp = canonical_state_fingerprint(&baseline_originals, &next_state);
-        tried_states
-            .entry(judged_fp)
-            .or_insert_with(|| (tick, summarize_verdict_short(&goal_verdict, guard_regressed)));
+        tried_states.entry(judged_fp).or_insert_with(|| {
+            (
+                tick,
+                summarize_verdict_short(&goal_verdict, guard_regressed),
+            )
+        });
 
         // Check BANKED (ratchet click forward!)
         let is_banked = goal_improved && !guard_regressed;
@@ -1555,7 +1572,11 @@ async fn run_loop_inner(ctx: &EngineContext, contract: LoopContract) -> Result<L
             let fixed_delta = best_verdict
                 .failed_count()
                 .saturating_sub(goal_verdict.failed_count())
-                .max(goal_verdict.passed_count().saturating_sub(best_verdict.passed_count()));
+                .max(
+                    goal_verdict
+                        .passed_count()
+                        .saturating_sub(best_verdict.passed_count()),
+                );
             best_files = next_state;
             best_verdict = goal_verdict.clone();
             if goal_verdict.metric_value.is_some() {
@@ -1572,8 +1593,10 @@ async fn run_loop_inner(ctx: &EngineContext, contract: LoopContract) -> Result<L
             // With --bank, mirror every ratchet click atomically to the working tree (§6.5)!
             if contract.bank {
                 frozen.verify_repo_digest(&ctx.repo_root)?;
-                let mut sorted_files: Vec<(String, String)> =
-                    best_files.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                let mut sorted_files: Vec<(String, String)> = best_files
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
                 sorted_files.sort_by(|a, b| a.0.cmp(&b.0));
                 atomic_apply_with_undo(
                     &ctx.repo_root,
@@ -1636,7 +1659,8 @@ async fn run_loop_inner(ctx: &EngineContext, contract: LoopContract) -> Result<L
         }
 
         // Neither green nor banked: check draft progress vs patience (§5)
-        let progressed = goal_verdict.draft_score() > active_verdict.draft_score() && !guard_regressed;
+        let progressed =
+            goal_verdict.draft_score() > active_verdict.draft_score() && !guard_regressed;
         if progressed {
             stalled = 0;
         } else {
@@ -1647,7 +1671,10 @@ async fn run_loop_inner(ctx: &EngineContext, contract: LoopContract) -> Result<L
             let why = if guard_regressed {
                 "guard regression — keeping draft for repair".to_string()
             } else if !goal_verdict.built {
-                format!("build failed ({} errors) — keeping draft", goal_verdict.compile_errors)
+                format!(
+                    "build failed ({} errors) — keeping draft",
+                    goal_verdict.compile_errors
+                )
             } else {
                 format!(
                     "{} passed, {} failing (stalled {}/{})",
@@ -1937,10 +1964,10 @@ fn validate_model_response(
 
     // 7. Inline Rust test tamper check (§6.3)
     for p in &patches {
-        if p.rel_path.ends_with(".rs") {
-            if let Err(msg) = frozen.verify_inline_tests_intact(&p.rel_path, &p.content) {
-                return Err((RefusalReason::OracleTamper, msg));
-            }
+        if p.rel_path.ends_with(".rs")
+            && let Err(msg) = frozen.verify_inline_tests_intact(&p.rel_path, &p.content)
+        {
+            return Err((RefusalReason::OracleTamper, msg));
         }
     }
 
@@ -2064,14 +2091,10 @@ fn has_guard_regression(
 }
 
 fn next_effort_gear(current: u8, cfg: &TaktConfig) -> u8 {
-    let has_cloud =
-        !cfg.general.sovereign && (cfg.gearbox.gear3_frontier.is_some() || cfg.gearbox.gear2_fast.is_some());
+    let has_cloud = !cfg.general.sovereign
+        && (cfg.gearbox.gear3_frontier.is_some() || cfg.gearbox.gear2_fast.is_some());
     let max_gear = if has_cloud { 5 } else { 4 };
-    if current < max_gear {
-        current + 1
-    } else {
-        2
-    }
+    if current < max_gear { current + 1 } else { 2 }
 }
 
 fn select_provider_gear(
@@ -2117,7 +2140,10 @@ fn summarize_verdict_short(verdict: &ParsedOracleVerdict, guard_regressed: bool)
     if verdict.timed_out {
         "oracle timed out".into()
     } else if !verdict.built {
-        format!("build failed ({} compiler error(s))", verdict.compile_errors)
+        format!(
+            "build failed ({} compiler error(s))",
+            verdict.compile_errors
+        )
     } else if guard_regressed {
         "guard regression".into()
     } else if !verdict.abnormal_binaries.is_empty() && verdict.failed_tests.is_empty() {
@@ -2305,11 +2331,7 @@ pub async fn apply_winning_files(repo_root: &Path, files: &[CandidatePatchFile])
 }
 
 /// Backwards-compatible single-file patch applier.
-pub async fn apply_winning_code(
-    repo_root: &Path,
-    target_rel_path: &str,
-    code: &str,
-) -> Result<()> {
+pub async fn apply_winning_code(repo_root: &Path, target_rel_path: &str, code: &str) -> Result<()> {
     apply_winning_files(
         repo_root,
         &[CandidatePatchFile {

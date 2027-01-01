@@ -140,16 +140,47 @@ fn enterprise_55k_loc_incremental_graph_sound_merkle_parallel_guards_and_zero_fa
     assert!(total_loc >= 50_000, "expected >= 50k LOC, got {total_loc}");
 
     // 2. Verify `StackProfile::Repo` + incremental AST+SQL indexing breaks 2,000-file cap
-    let mut rec = init_project(root, "enterprise-mono", StackProfile::parse("repo").unwrap(), "55k LOC monorepo").unwrap();
+    let mut rec = init_project(
+        root,
+        "enterprise-mono",
+        StackProfile::parse("repo").unwrap(),
+        "55k LOC monorepo",
+    )
+    .unwrap();
     assert_eq!(rec.stack, StackProfile::Repo);
 
     let g1 = write_cmd_guard(root, "M1", "services/auth/check_auth.py", "AUTH_OK");
-    let g2 = write_cmd_guard(root, "M2", "services/billing/check_billing.py", "BILLING_OK");
-    let g3 = write_cmd_guard(root, "M3", "services/catalog/check_catalog.py", "CATALOG_OK");
+    let g2 = write_cmd_guard(
+        root,
+        "M2",
+        "services/billing/check_billing.py",
+        "BILLING_OK",
+    );
+    let g3 = write_cmd_guard(
+        root,
+        "M3",
+        "services/catalog/check_catalog.py",
+        "CATALOG_OK",
+    );
     for (id, title, goal, gh) in [
-        ("M1", "Auth Service", "Verify services/auth/check_auth.py", g1),
-        ("M2", "Billing Service", "Verify services/billing/check_billing.py", g2),
-        ("M3", "Catalog Service", "Verify services/catalog/check_catalog.py", g3),
+        (
+            "M1",
+            "Auth Service",
+            "Verify services/auth/check_auth.py",
+            g1,
+        ),
+        (
+            "M2",
+            "Billing Service",
+            "Verify services/billing/check_billing.py",
+            g2,
+        ),
+        (
+            "M3",
+            "Catalog Service",
+            "Verify services/catalog/check_catalog.py",
+            g3,
+        ),
     ] {
         rec.milestones.push(MilestoneRecord {
             id: id.into(),
@@ -167,10 +198,20 @@ fn enterprise_55k_loc_incremental_graph_sound_merkle_parallel_guards_and_zero_fa
 
     let pol = PolicyConfig::default();
     let s1 = sync_incremental_graph(root, &pol).unwrap();
-    assert!(s1.stats.total_files >= 2106, "must index all >2,100 files, got {}", s1.stats.total_files);
+    assert!(
+        s1.stats.total_files >= 2106,
+        "must index all >2,100 files, got {}",
+        s1.stats.total_files
+    );
 
     // Surgical symbol capsule compresses 55k+ LOC cleanly within budget!
-    let (capsule, _) = build_repo_symbol_capsule(&s1.graph, root, "billing apply_tax invoices", &["shared/tax_rate.py".into()], 20_000);
+    let (capsule, _) = build_repo_symbol_capsule(
+        &s1.graph,
+        root,
+        "billing apply_tax invoices",
+        &["shared/tax_rate.py".into()],
+        20_000,
+    );
     assert!(capsule.len() <= 22_000);
     assert!(capsule.contains("apply_tax"));
 
@@ -195,7 +236,11 @@ fn enterprise_55k_loc_incremental_graph_sound_merkle_parallel_guards_and_zero_fa
         warm.results
     );
     assert_eq!(warm.cache_misses, 3);
-    assert!(warm.workers_used >= 2, "expected parallel workers >= 2, got {}", warm.workers_used);
+    assert!(
+        warm.workers_used >= 2,
+        "expected parallel workers >= 2, got {}",
+        warm.workers_used
+    );
 
     // 4. Unchanged incremental run hits Merkle cache across all 3 isolated guards!
     let cached_run = run_locked_guards_smart(
@@ -244,10 +289,16 @@ fn enterprise_55k_loc_incremental_graph_sound_merkle_parallel_guards_and_zero_fa
         cross_run.executed_order
     );
     assert!(
-        cross_run.results.iter().any(|r| r.milestone_id == "M2" && !r.ok),
+        cross_run
+            .results
+            .iter()
+            .any(|r| r.milestone_id == "M2" && !r.ok),
         "cross-file shared helper regression MUST be caught with 0 false skips!"
     );
-    assert!(ff_ms < 10_000, "fail-fast incremental guard check exceeded budget: {ff_ms}ms");
+    assert!(
+        ff_ms < 10_000,
+        "fail-fast incremental guard check exceeded budget: {ff_ms}ms"
+    );
 
     // Restore `shared/tax_rate.py` and re-warm cache
     std::thread::sleep(std::time::Duration::from_millis(25));
@@ -256,7 +307,8 @@ fn enterprise_55k_loc_incremental_graph_sound_merkle_parallel_guards_and_zero_fa
         "TAX_PCT = 20\ndef apply_tax(cents: int) -> int:\n    return cents + (cents * TAX_PCT) // 100\n",
     )
     .unwrap();
-    let healed = run_locked_guards_smart(root, &rec.milestones, None, &GuardRunOptions::default()).unwrap();
+    let healed =
+        run_locked_guards_smart(root, &rec.milestones, None, &GuardRunOptions::default()).unwrap();
     assert!(
         healed.results.iter().all(|r| r.ok),
         "healed results failed: {:?}",
@@ -269,8 +321,12 @@ fn enterprise_55k_loc_incremental_graph_sound_merkle_parallel_guards_and_zero_fa
         "CREATE TABLE invoices (id INTEGER PRIMARY KEY, cents INTEGER NOT NULL, currency TEXT DEFAULT 'EUR');\n",
     )
     .unwrap();
-    let sql_run = run_locked_guards_smart(root, &rec.milestones, None, &GuardRunOptions::default()).unwrap();
-    assert!(sql_run.global_invalidated, "SQL migration edit MUST invalidate global Merkle digest!");
+    let sql_run =
+        run_locked_guards_smart(root, &rec.milestones, None, &GuardRunOptions::default()).unwrap();
+    assert!(
+        sql_run.global_invalidated,
+        "SQL migration edit MUST invalidate global Merkle digest!"
+    );
     assert_eq!(sql_run.cache_hits, 0, "SQL edit MUST skip 0 guards!");
 
     // 7. Middleware regression mutation -> MUST trigger conservative global invalidation AND catch M1 failure!
@@ -279,10 +335,19 @@ fn enterprise_55k_loc_incremental_graph_sound_merkle_parallel_guards_and_zero_fa
         "def require_role(role: str) -> bool:\n    return False\n",
     )
     .unwrap();
-    let mw_run = run_locked_guards_smart(root, &rec.milestones, None, &GuardRunOptions::default()).unwrap();
-    assert!(mw_run.global_invalidated, "middleware edit MUST trigger conservative global invalidation!");
+    let mw_run =
+        run_locked_guards_smart(root, &rec.milestones, None, &GuardRunOptions::default()).unwrap();
+    assert!(
+        mw_run.global_invalidated,
+        "middleware edit MUST trigger conservative global invalidation!"
+    );
     assert_eq!(mw_run.cache_hits, 0);
-    assert!(mw_run.results.iter().any(|r| r.milestone_id == "M1" && !r.ok));
+    assert!(
+        mw_run
+            .results
+            .iter()
+            .any(|r| r.milestone_id == "M1" && !r.ok)
+    );
 
     // Fix middleware back and test mandatory full sweep before sealing (`mandatory_full_sweep: true`)
     std::fs::write(
@@ -290,7 +355,8 @@ fn enterprise_55k_loc_incremental_graph_sound_merkle_parallel_guards_and_zero_fa
         "def require_role(role: str) -> bool:\n    return role in ('admin', 'member')\n",
     )
     .unwrap();
-    let _ = run_locked_guards_smart(root, &rec.milestones, None, &GuardRunOptions::default()).unwrap();
+    let _ =
+        run_locked_guards_smart(root, &rec.milestones, None, &GuardRunOptions::default()).unwrap();
     let seal_sweep = run_locked_guards_smart(
         root,
         &rec.milestones,
@@ -305,7 +371,10 @@ fn enterprise_55k_loc_incremental_graph_sound_merkle_parallel_guards_and_zero_fa
     )
     .unwrap();
     assert!(seal_sweep.mandatory_full_sweep);
-    assert_eq!(seal_sweep.cache_hits, 0, "mandatory full sweep before sealing MUST bypass all cache hits!");
+    assert_eq!(
+        seal_sweep.cache_hits, 0,
+        "mandatory full sweep before sealing MUST bypass all cache hits!"
+    );
     assert_eq!(seal_sweep.cache_misses, 3);
     assert!(seal_sweep.results.iter().all(|r| r.ok));
 
@@ -316,5 +385,8 @@ fn enterprise_55k_loc_incremental_graph_sound_merkle_parallel_guards_and_zero_fa
     assert!(chk.files.contains_key("big_bundle.js"));
     std::fs::write(root.join("big_bundle.js"), b"broken").unwrap();
     restore_blob_checkpoint(root, &chk).unwrap();
-    assert_eq!(std::fs::read(root.join("big_bundle.js")).unwrap(), large_bytes);
+    assert_eq!(
+        std::fs::read(root.join("big_bundle.js")).unwrap(),
+        large_bytes
+    );
 }

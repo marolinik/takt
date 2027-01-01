@@ -41,12 +41,11 @@ impl PlaybookStore {
         for entry in std::fs::read_dir(&self.dir)? {
             let entry = entry?;
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("toml") {
-                if let Ok(raw) = std::fs::read_to_string(&path) {
-                    if let Ok(pb) = toml::from_str::<Playbook>(&raw) {
-                        out.push(pb);
-                    }
-                }
+            if path.extension().and_then(|e| e.to_str()) == Some("toml")
+                && let Ok(raw) = std::fs::read_to_string(&path)
+                && let Ok(pb) = toml::from_str::<Playbook>(&raw)
+            {
+                out.push(pb);
             }
         }
         out.sort_by(|a, b| a.domain.cmp(&b.domain));
@@ -149,7 +148,12 @@ mod tests {
         assert!(store.matching_for_path("src/main.rs").unwrap().is_empty());
 
         let second = store
-            .record_success("rust", "*.rs", "cargo test", "Prefer borrowing over cloning")
+            .record_success(
+                "rust",
+                "*.rs",
+                "cargo test",
+                "Prefer borrowing over cloning",
+            )
             .unwrap();
         assert_eq!(second.success_count, 2);
 

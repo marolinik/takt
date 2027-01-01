@@ -167,25 +167,25 @@ impl ScarStore {
         }
 
         // 2. Fill remaining slots with FTS5 BM25 full-text matches
-        if results.len() < limit {
-            if let Some(hint) = query_hint {
-                let fts_query = build_fts_query(hint);
-                if !fts_query.is_empty() {
-                    let rem = (limit - results.len()) as i64;
-                    let mut stmt = self.conn.prepare(
-                        "SELECT s.id, s.error_signature, s.symbol_scope, s.lesson, s.source,
-                                s.valid_from, s.valid_to, s.hits, s.confidence
-                         FROM scars_fts f
-                         JOIN scars s ON s.rowid = f.rowid
-                         WHERE scars_fts MATCH ?1 AND s.valid_to IS NULL
-                         ORDER BY bm25(scars_fts), s.hits DESC
-                         LIMIT ?2",
-                    )?;
-                    if let Ok(rows) = stmt.query_map(params![fts_query, rem], row_to_scar) {
-                        for scar in rows.flatten() {
-                            if seen.insert(scar.id.clone()) {
-                                results.push(scar);
-                            }
+        if results.len() < limit
+            && let Some(hint) = query_hint
+        {
+            let fts_query = build_fts_query(hint);
+            if !fts_query.is_empty() {
+                let rem = (limit - results.len()) as i64;
+                let mut stmt = self.conn.prepare(
+                    "SELECT s.id, s.error_signature, s.symbol_scope, s.lesson, s.source,
+                            s.valid_from, s.valid_to, s.hits, s.confidence
+                     FROM scars_fts f
+                     JOIN scars s ON s.rowid = f.rowid
+                     WHERE scars_fts MATCH ?1 AND s.valid_to IS NULL
+                     ORDER BY bm25(scars_fts), s.hits DESC
+                     LIMIT ?2",
+                )?;
+                if let Ok(rows) = stmt.query_map(params![fts_query, rem], row_to_scar) {
+                    for scar in rows.flatten() {
+                        if seen.insert(scar.id.clone()) {
+                            results.push(scar);
                         }
                     }
                 }

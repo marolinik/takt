@@ -78,10 +78,7 @@ pub fn extract_failing_test_snippets(
         return Vec::new();
     }
 
-    let editable_set: HashSet<String> = editable_paths
-        .iter()
-        .map(|p| normalize_rel(p))
-        .collect();
+    let editable_set: HashSet<String> = editable_paths.iter().map(|p| normalize_rel(p)).collect();
     let is_cargo = is_cargo_test_oracle(oracle_cmd);
     let crate_index = if is_cargo {
         CargoTestIndex::build(repo_root, oracle_cmd)
@@ -103,8 +100,7 @@ pub fn extract_failing_test_snippets(
             continue;
         }
 
-        let (bin_opt, mod_segments, fn_name) =
-            split_test_id(test_id, binary_sources, &crate_index);
+        let (bin_opt, mod_segments, fn_name) = split_test_id(test_id, binary_sources, &crate_index);
         if fn_name.is_empty() {
             continue;
         }
@@ -135,15 +131,14 @@ pub fn extract_failing_test_snippets(
                     lf
                 }
             };
-            let matches = find_test_functions_in_file(
-                rel_path,
-                &content,
-                file_mods,
-                &mod_segments,
-                &fn_name,
-            );
+            let matches =
+                find_test_functions_in_file(rel_path, &content, file_mods, &mod_segments, &fn_name);
             for cand in matches {
-                if best.as_ref().map(|b| is_better_match(&cand, b)).unwrap_or(true) {
+                if best
+                    .as_ref()
+                    .map(|b| is_better_match(&cand, b))
+                    .unwrap_or(true)
+                {
                     best = Some(cand);
                 }
             }
@@ -160,7 +155,10 @@ pub fn extract_failing_test_snippets(
                         &mod_segments,
                         &fn_name,
                     )
-                    && best.as_ref().map(|b| is_better_match(&cand, b)).unwrap_or(true)
+                    && best
+                        .as_ref()
+                        .map(|b| is_better_match(&cand, b))
+                        .unwrap_or(true)
                 {
                     best = Some(cand);
                 }
@@ -536,11 +534,7 @@ fn collect_cargo_binary_files(
     out.into_iter().collect()
 }
 
-fn resolve_cargo_source_path(
-    repo_root: &Path,
-    src: &str,
-    pkg_dirs: &[String],
-) -> Option<String> {
+fn resolve_cargo_source_path(repo_root: &Path, src: &str, pkg_dirs: &[String]) -> Option<String> {
     let norm = normalize_rel(src);
     if repo_root.join(&norm).is_file() {
         return Some(norm);
@@ -568,10 +562,7 @@ fn expand_rust_target_files(
         out.entry(root_rel.to_string()).or_default();
     }
 
-    let file_name = root_abs
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("");
+    let file_name = root_abs.file_name().and_then(|s| s.to_str()).unwrap_or("");
     let Some(parent_dir) = root_abs.parent() else {
         return;
     };
@@ -661,7 +652,9 @@ fn extract_external_mod_decls(source: &str) -> Vec<String> {
             .strip_prefix("pub mod ")
             .or_else(|| t.strip_prefix("pub(crate) mod "))
             .or_else(|| t.strip_prefix("mod "));
-        if let Some(r) = rest && let Some(name) = r.strip_suffix(';') {
+        if let Some(r) = rest
+            && let Some(name) = r.strip_suffix(';')
+        {
             let name = name.trim();
             if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
                 out.push(name.to_string());
@@ -803,7 +796,9 @@ fn walk_rust_functions(
                     .child_by_field_name("name")
                     .and_then(|n| n.utf8_text(bytes).ok())
                     .map(str::to_string);
-                if let Some(body) = node.child_by_field_name("body") && let Some(mn) = mod_name {
+                if let Some(body) = node.child_by_field_name("body")
+                    && let Some(mn) = mod_name
+                {
                     inline_mods.push(mn);
                     walk_rust_functions(
                         body,
@@ -934,15 +929,7 @@ fn walk_other_lang_functions(
     let mut cursor = container.walk();
     for child in container.children(&mut cursor) {
         walk_other_lang_functions(
-            child,
-            bytes,
-            content_lf,
-            rel_path,
-            file_lines,
-            file_mods,
-            want_mods,
-            fn_name,
-            lang,
+            child, bytes, content_lf, rel_path, file_lines, file_mods, want_mods, fn_name, lang,
             out,
         );
     }
@@ -1010,7 +997,11 @@ fn score_mod_path(full_mods: &[String], want_mods: &[String]) -> (bool, bool, us
     (exact, suffix, overlap)
 }
 
-fn slice_full_lines(content_lf: &str, start_byte: usize, end_byte: usize) -> (usize, usize, String) {
+fn slice_full_lines(
+    content_lf: &str,
+    start_byte: usize,
+    end_byte: usize,
+) -> (usize, usize, String) {
     let sb = start_byte.min(content_lf.len());
     let eb = end_byte.min(content_lf.len()).max(sb);
     let line_start = content_lf[..sb].rfind('\n').map(|i| i + 1).unwrap_or(0);
@@ -1018,7 +1009,11 @@ fn slice_full_lines(content_lf: &str, start_byte: usize, end_byte: usize) -> (us
         .find('\n')
         .map(|i| eb + i)
         .unwrap_or(content_lf.len());
-    let start_line = content_lf[..line_start].bytes().filter(|&b| b == b'\n').count() + 1;
+    let start_line = content_lf[..line_start]
+        .bytes()
+        .filter(|&b| b == b'\n')
+        .count()
+        + 1;
     let slice = &content_lf[line_start..line_end];
     let end_line = start_line + slice.lines().count().saturating_sub(1);
     (start_line, end_line, slice.to_string())

@@ -65,7 +65,9 @@ impl StackProfile {
             Self::NodeTsSqlite => "Node.js + TypeScript + SQLite + web frontend",
             Self::PythonFastapi => "Python + FastAPI/stdlib HTTP + SQLite + web frontend",
             Self::RustCli => "Pure Rust CLI workspace",
-            Self::Repo => "Existing multi-service or monorepo codebase (React+TS+Postgres, Rust, Python, Go)",
+            Self::Repo => {
+                "Existing multi-service or monorepo codebase (React+TS+Postgres, Rust, Python, Go)"
+            }
             Self::Custom => "Custom polyglot stack",
         }
     }
@@ -177,10 +179,7 @@ pub fn milestone_guard_rel_path(id: &str) -> String {
 pub fn is_valid_milestone_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 32
-        && id
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphanumeric())
+        && id.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
@@ -219,7 +218,10 @@ pub fn save_project(project_dir: &Path, rec: &ProjectRecord) -> Result<()> {
     let json = serde_json::to_string_pretty(rec)?;
     atomic_write_bytes(&project_record_path(project_dir), json.as_bytes())?;
     let report = render_project_report_md(rec);
-    atomic_write_bytes(&project_meta_dir(project_dir).join("REPORT.md"), report.as_bytes())?;
+    atomic_write_bytes(
+        &project_meta_dir(project_dir).join("REPORT.md"),
+        report.as_bytes(),
+    )?;
     Ok(())
 }
 
@@ -256,10 +258,7 @@ pub fn init_project(
         bail!("project goal cannot be empty");
     }
     if project_record_path(project_dir).exists() {
-        bail!(
-            "a TAKT project already exists in {}",
-            project_dir.display()
-        );
+        bail!("a TAKT project already exists in {}", project_dir.display());
     }
 
     let meta = project_meta_dir(project_dir);
@@ -270,7 +269,10 @@ pub fn init_project(
     let arch_rel = "ARCHITECTURE.md".to_string();
     let arch_path = project_dir.join(&arch_rel);
     if !arch_path.exists() {
-        std::fs::write(&arch_path, render_initial_architecture_md(name, stack, goal))?;
+        std::fs::write(
+            &arch_path,
+            render_initial_architecture_md(name, stack, goal),
+        )?;
     }
 
     let now = now_rfc3339_utc();
@@ -328,8 +330,8 @@ pub fn add_milestone(
         }
         let rel = milestone_uat_rel_path(id);
         let dst = project_dir.join(&rel);
-        let bytes = std::fs::read(src)
-            .with_context(|| format!("failed to read {}", src.display()))?;
+        let bytes =
+            std::fs::read(src).with_context(|| format!("failed to read {}", src.display()))?;
         atomic_write_bytes(&dst, &bytes)?;
         Some(rel)
     } else {
@@ -533,9 +535,9 @@ fn detect_milestone_ui_route(m: &MilestoneRecord, doc: &UatDocV2) -> Option<Stri
                     })
                     || e.headers.iter().any(|(k, v)| {
                         k.eq_ignore_ascii_case("content-type")
-                            && v.contains
-                                .as_ref()
-                                .is_some_and(|arr| arr.iter().any(|s| s.to_ascii_lowercase().contains("html")))
+                            && v.contains.as_ref().is_some_and(|arr| {
+                                arr.iter().any(|s| s.to_ascii_lowercase().contains("html"))
+                            })
                     })
             });
             if ui_meta || expects_html {
@@ -574,9 +576,7 @@ pub fn verify_milestone(
             .find(|m| m.id == *dep)
             .is_some_and(|m| m.status == MilestoneStatus::Accepted);
         if !dep_ok {
-            bail!(
-                "cannot verify milestone `{id}`: dependency `{dep}` is not accepted yet"
-            );
+            bail!("cannot verify milestone `{id}`: dependency `{dep}` is not accepted yet");
         }
     }
 
@@ -685,9 +685,18 @@ pub fn verify_milestone(
         let low = rec.milestones[target_idx].title.to_ascii_lowercase();
         let has_later_ui = rec.milestones[target_idx + 1..].iter().any(|later| {
             let lm = format!("{} {}", later.title, later.goal).to_ascii_lowercase();
-            ["ui", "frontend", "dashboard", "polish", "interface", "screen", "board", "play"]
-                .iter()
-                .any(|kw| lm.contains(kw))
+            [
+                "ui",
+                "frontend",
+                "dashboard",
+                "polish",
+                "interface",
+                "screen",
+                "board",
+                "play",
+            ]
+            .iter()
+            .any(|kw| lm.contains(kw))
         });
         has_later_ui
             && (low.contains("bootstrap") || low.contains("scaffold") || low.contains("health"))
@@ -905,8 +914,8 @@ fn extract_plan_value(raw: &str) -> Result<serde_json::Value> {
 
 pub fn parse_milestone_plan_json(raw: &str) -> Result<MilestonePlanPayload> {
     let val = extract_plan_value(raw)?;
-    let payload: MilestonePlanPayload = serde_json::from_value(val)
-        .with_context(|| "failed to parse milestone plan JSON")?;
+    let payload: MilestonePlanPayload =
+        serde_json::from_value(val).with_context(|| "failed to parse milestone plan JSON")?;
     if payload.milestones.is_empty() {
         bail!("milestone plan contained 0 milestones");
     }
@@ -931,10 +940,7 @@ pub fn parse_milestone_plan_json(raw: &str) -> Result<MilestonePlanPayload> {
 }
 
 /// Uses the configured analyst model gear to decompose `project.goal` into `ARCHITECTURE.md` + `M1..MN`.
-pub async fn plan_project_with_llm(
-    project_dir: &Path,
-    cfg: &TaktConfig,
-) -> Result<ProjectRecord> {
+pub async fn plan_project_with_llm(project_dir: &Path, cfg: &TaktConfig) -> Result<ProjectRecord> {
     plan_project_with_llm_and_capabilities(
         project_dir,
         cfg,
@@ -1003,7 +1009,7 @@ pub async fn plan_project_with_llm_and_capabilities(
             0.2,
             &resolved,
             project_dir,
-            cfg.general.sovereign,
+            &cfg.general,
             None,
             on_log,
         )

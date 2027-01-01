@@ -49,13 +49,21 @@ fn mock_model(replies: &[&str]) -> Mock {
     let primers = Arc::new(AtomicUsize::new(0));
     let prompts = Arc::new(Mutex::new(Vec::new()));
     let replies: Vec<String> = replies.iter().map(|s| s.to_string()).collect();
-    let (calls_t, primers_t, prompts_t) = (Arc::clone(&calls), Arc::clone(&primers), Arc::clone(&prompts));
+    let (calls_t, primers_t, prompts_t) = (
+        Arc::clone(&calls),
+        Arc::clone(&primers),
+        Arc::clone(&prompts),
+    );
 
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
-            let (replies, calls, primers, prompts) =
-                (replies.clone(), Arc::clone(&calls_t), Arc::clone(&primers_t), Arc::clone(&prompts_t));
+            let (replies, calls, primers, prompts) = (
+                replies.clone(),
+                Arc::clone(&calls_t),
+                Arc::clone(&primers_t),
+                Arc::clone(&prompts_t),
+            );
             std::thread::spawn(move || {
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
                 let mut buf: Vec<u8> = Vec::new();
@@ -68,29 +76,35 @@ fn mock_model(replies: &[&str]) -> Mock {
                         Ok(n) => n,
                     };
                     buf.extend_from_slice(&chunk[..n]);
-                    if body_start.is_none() {
-                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                            body_start = Some(pos + 4);
-                            let head = String::from_utf8_lossy(&buf[..pos]).to_ascii_lowercase();
-                            content_len = head
-                                .lines()
-                                .find_map(|l| l.strip_prefix("content-length:"))
-                                .and_then(|v| v.trim().parse().ok())
-                                .unwrap_or(0);
-                        }
+                    if body_start.is_none()
+                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        body_start = Some(pos + 4);
+                        let head = String::from_utf8_lossy(&buf[..pos]).to_ascii_lowercase();
+                        content_len = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse().ok())
+                            .unwrap_or(0);
                     }
-                    if let Some(start) = body_start {
-                        if buf.len() >= start + content_len {
-                            break;
-                        }
+                    if let Some(start) = body_start
+                        && buf.len() >= start + content_len
+                    {
+                        break;
                     }
                 }
-                let head = String::from_utf8_lossy(&buf[..body_start.unwrap_or(buf.len())]).to_string();
+                let head =
+                    String::from_utf8_lossy(&buf[..body_start.unwrap_or(buf.len())]).to_string();
                 let request_line = head.lines().next().unwrap_or("").to_string();
-                let body = body_start.map(|s| String::from_utf8_lossy(&buf[s..]).to_string()).unwrap_or_default();
+                let body = body_start
+                    .map(|s| String::from_utf8_lossy(&buf[s..]).to_string())
+                    .unwrap_or_default();
 
-                let (status, payload) = if request_line.starts_with("POST") && request_line.contains("/chat/completions") {
-                    let request: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                let (status, payload) = if request_line.starts_with("POST")
+                    && request_line.contains("/chat/completions")
+                {
+                    let request: serde_json::Value =
+                        serde_json::from_str(&body).unwrap_or_default();
                     let prompt = request["messages"]
                         .as_array()
                         .map(|msgs| {
@@ -100,7 +114,10 @@ fn mock_model(replies: &[&str]) -> Mock {
                                 .join("\n\n")
                         })
                         .unwrap_or_default();
-                    let is_primer = request["max_tokens"].as_u64().map(|n| n <= 16).unwrap_or(false);
+                    let is_primer = request["max_tokens"]
+                        .as_u64()
+                        .map(|n| n <= 16)
+                        .unwrap_or(false);
                     prompts.lock().unwrap().push((is_primer, prompt));
                     let reply = if is_primer {
                         primers.fetch_add(1, Ordering::SeqCst);
@@ -127,7 +144,10 @@ fn mock_model(replies: &[&str]) -> Mock {
                     });
                     ("200 OK", payload.to_string())
                 } else {
-                    ("404 Not Found", r#"{"error":{"message":"not found"}}"#.to_string())
+                    (
+                        "404 Not Found",
+                        r#"{"error":{"message":"not found"}}"#.to_string(),
+                    )
                 };
                 let resp = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
@@ -139,7 +159,12 @@ fn mock_model(replies: &[&str]) -> Mock {
         }
     });
 
-    Mock { endpoint, calls, primers, prompts }
+    Mock {
+        endpoint,
+        calls,
+        primers,
+        prompts,
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -164,7 +189,11 @@ impl Repo {
         let home = tmp.path().join("takt-home");
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::create_dir_all(&home).unwrap();
-        let repo = Repo { _tmp: tmp, root, home };
+        let repo = Repo {
+            _tmp: tmp,
+            root,
+            home,
+        };
         repo.file(
             "Cargo.toml",
             &format!("[package]\nname = \"{package}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
@@ -184,7 +213,13 @@ impl Repo {
     }
 
     /// Runs `takt` in the repository against the scripted model.
-    fn takt(&self, mock: &Mock, oracle_timeout_secs: u64, args: &[&str], env: &[(&str, &str)]) -> Run {
+    fn takt(
+        &self,
+        mock: &Mock,
+        oracle_timeout_secs: u64,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> Run {
         // Legacy config files, so the pre-WO-001 binary can run the same scenarios.
         self.file(
             ".takt/takt.toml",
@@ -193,7 +228,10 @@ impl Repo {
                 mock.endpoint
             ),
         );
-        self.file(".takt/policy.toml", &format!("[sandbox]\ntimeout_secs = {oracle_timeout_secs}\n"));
+        self.file(
+            ".takt/policy.toml",
+            &format!("[sandbox]\ntimeout_secs = {oracle_timeout_secs}\n"),
+        );
 
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_takt"));
         cmd.current_dir(&self.root)
@@ -234,7 +272,11 @@ impl Repo {
                 None => std::thread::sleep(Duration::from_millis(50)),
             }
         };
-        let out = format!("{}\n{}", t_out.join().unwrap_or_default(), t_err.join().unwrap_or_default());
+        let out = format!(
+            "{}\n{}",
+            t_out.join().unwrap_or_default(),
+            t_err.join().unwrap_or_default()
+        );
         assert_ne!(code, -999, "takt did not finish within 300 s:\n{out}");
         Run { code, out }
     }
@@ -249,11 +291,16 @@ fn tail(s: &str) -> String {
 // Fixtures
 // ---------------------------------------------------------------------------------------------
 
-
 impl Mock {
     /// Prompts of the completion requests that consumed a scripted reply, in order.
     fn tick_prompts(&self) -> Vec<String> {
-        self.prompts.lock().unwrap().iter().filter(|(primer, _)| !*primer).map(|(_, p)| p.clone()).collect()
+        self.prompts
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(primer, _)| !*primer)
+            .map(|(_, p)| p.clone())
+            .collect()
     }
 }
 
@@ -323,15 +370,31 @@ fn e1_code_the_grammar_already_disliked_does_not_block_a_correct_fix() {
     let run = repo.takt(
         &mock,
         120,
-        &["loop", "--file", "src/lib.rs", "--goal", "Implement double", "--apply", "--max-ticks", "3"],
+        &[
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "Implement double",
+            "--apply",
+            "--max-ticks",
+            "3",
+        ],
         &[],
     );
 
     assert_eq!(run.code, 0, "{}", tail(&run.out));
     assert!(run.out.contains("CONVERGED"), "{}", tail(&run.out));
-    assert_eq!(mock.calls.load(Ordering::SeqCst), 1, "the first answer is correct and must be accepted");
+    assert_eq!(
+        mock.calls.load(Ordering::SeqCst),
+        1,
+        "the first answer is correct and must be accepted"
+    );
     let after = repo.read("src/lib.rs");
-    assert!(after.contains("x * 2") && after.contains("double(parse(&raw))"), "{after}");
+    assert!(
+        after.contains("x * 2") && after.contains("double(parse(&raw))"),
+        "{after}"
+    );
 }
 
 #[test]
@@ -343,7 +406,16 @@ fn e1_a_candidate_that_breaks_the_syntax_never_lands() {
     let run = repo.takt(
         &mock,
         120,
-        &["loop", "--file", "src/lib.rs", "--goal", "Implement double", "--apply", "--max-ticks", "6"],
+        &[
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "Implement double",
+            "--apply",
+            "--max-ticks",
+            "6",
+        ],
         &[],
     );
 
@@ -411,18 +483,40 @@ fn e2_failures_that_were_red_before_the_loop_are_not_shown_to_the_model() {
         &mock,
         180,
         &[
-            "loop", "--file", "src/lib.rs", "--goal", "Implement price with 20% VAT",
-            "--oracle", "cargo test --test goal", "--guard", "cargo test", "--apply", "--max-ticks", "8",
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "Implement price with 20% VAT",
+            "--oracle",
+            "cargo test --test goal",
+            "--guard",
+            "cargo test",
+            "--apply",
+            "--max-ticks",
+            "8",
         ],
         &[],
     );
 
-    assert_eq!(run.code, 0, "a guard test that was red before the loop does not block green\n{}", tail(&run.out));
+    assert_eq!(
+        run.code,
+        0,
+        "a guard test that was red before the loop does not block green\n{}",
+        tail(&run.out)
+    );
     let after = repo.read("src/lib.rs");
-    assert!(after.contains("net * 120 / 100") && after.contains("{ 9 }"), "{after}");
+    assert!(
+        after.contains("net * 120 / 100") && after.contains("{ 9 }"),
+        "{after}"
+    );
 
     let prompts = mock.tick_prompts();
-    assert!(prompts.len() >= 2, "expected at least two ticks, saw {}", prompts.len());
+    assert!(
+        prompts.len() >= 2,
+        "expected at least two ticks, saw {}",
+        prompts.len()
+    );
     assert!(
         prompts[1].contains("shipping for 11 kg was 7008"),
         "tick 2 must show the guard test that the draft broke"
@@ -445,7 +539,9 @@ fn e2_failures_that_were_red_before_the_loop_are_not_shown_to_the_model() {
 /// that breaks it used to be reported green.
 fn shop_without_legacy() -> Repo {
     let repo = Repo::new("wo002_shop");
-    repo.file("src/lib.rs", SHOP_SRC).file("tests/goal.rs", SHOP_GOAL_TEST).file("tests/keep.rs", SHOP_KEEP_TEST);
+    repo.file("src/lib.rs", SHOP_SRC)
+        .file("tests/goal.rs", SHOP_GOAL_TEST)
+        .file("tests/keep.rs", SHOP_KEEP_TEST);
     repo
 }
 
@@ -461,13 +557,28 @@ fn e7_a_regression_in_a_later_test_binary_is_not_green() {
         &mock,
         180,
         &[
-            "loop", "--file", "src/lib.rs", "--goal", "Implement price with 20% VAT",
-            "--oracle", "cargo test --test goal", "--guard", "cargo test", "--apply", "--max-ticks", "2",
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "Implement price with 20% VAT",
+            "--oracle",
+            "cargo test --test goal",
+            "--guard",
+            "cargo test",
+            "--apply",
+            "--max-ticks",
+            "2",
         ],
         &[],
     );
 
-    assert_eq!(run.code, 2, "the candidate breaks `keep::shipping_bands`\n{}", tail(&run.out));
+    assert_eq!(
+        run.code,
+        2,
+        "the candidate breaks `keep::shipping_bands`\n{}",
+        tail(&run.out)
+    );
     assert_eq!(repo.read("src/lib.rs"), before);
 }
 
@@ -480,11 +591,25 @@ fn e7_the_default_oracle_protects_later_test_binaries_too() {
     let run = repo.takt(
         &mock,
         180,
-        &["loop", "--file", "src/lib.rs", "--goal", "Implement price with 20% VAT", "--apply", "--max-ticks", "2"],
+        &[
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "Implement price with 20% VAT",
+            "--apply",
+            "--max-ticks",
+            "2",
+        ],
         &[],
     );
 
-    assert_eq!(run.code, 2, "the candidate breaks `keep::shipping_bands`\n{}", tail(&run.out));
+    assert_eq!(
+        run.code,
+        2,
+        "the candidate breaks `keep::shipping_bands`\n{}",
+        tail(&run.out)
+    );
     assert_eq!(repo.read("src/lib.rs"), before);
 }
 
@@ -498,8 +623,18 @@ fn e7_a_clean_fix_is_green_with_the_whole_suite_as_guard() {
         &mock,
         180,
         &[
-            "loop", "--file", "src/lib.rs", "--goal", "Implement price with 20% VAT",
-            "--oracle", "cargo test --test goal", "--guard", "cargo test", "--apply", "--max-ticks", "2",
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "Implement price with 20% VAT",
+            "--oracle",
+            "cargo test --test goal",
+            "--guard",
+            "cargo test",
+            "--apply",
+            "--max-ticks",
+            "2",
         ],
         &[],
     );
@@ -522,15 +657,36 @@ fn e3_answers_that_can_never_be_applied_end_the_run_early() {
     let run = repo.takt(
         &mock,
         120,
-        &["loop", "--file", "src/lib.rs", "--goal", "Implement double", "--apply", "--max-ticks", "40"],
+        &[
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "Implement double",
+            "--apply",
+            "--max-ticks",
+            "40",
+        ],
         &[],
     );
 
     assert_eq!(run.code, 2, "{}", tail(&run.out));
     let calls = mock.calls.load(Ordering::SeqCst);
-    assert!((3..=10).contains(&calls), "expected the run to stop after a handful of refusals, saw {calls} model calls");
-    let last = run.out.lines().rev().find(|l| l.contains("NOT CONVERGED")).unwrap_or("");
-    assert!(last.to_lowercase().contains("stuck"), "the final line must say why the run stopped: {last:?}\n{}", tail(&run.out));
+    assert!(
+        (3..=10).contains(&calls),
+        "expected the run to stop after a handful of refusals, saw {calls} model calls"
+    );
+    let last = run
+        .out
+        .lines()
+        .rev()
+        .find(|l| l.contains("NOT CONVERGED"))
+        .unwrap_or("");
+    assert!(
+        last.to_lowercase().contains("stuck"),
+        "the final line must say why the run stopped: {last:?}\n{}",
+        tail(&run.out)
+    );
     assert_eq!(repo.read("src/lib.rs"), before);
 }
 
@@ -546,7 +702,16 @@ fn e3_refusals_between_good_answers_do_not_trip_the_breaker() {
     let run = repo.takt(
         &mock,
         120,
-        &["loop", "--file", "src/lib.rs", "--goal", "Implement double", "--apply", "--max-ticks", "20"],
+        &[
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "Implement double",
+            "--apply",
+            "--max-ticks",
+            "20",
+        ],
         &[],
     );
 
@@ -582,7 +747,8 @@ const TWO_FILE_ANSWER: &str = "<<< FILE: src/helper.rs >>>\n<<<<<<< SEARCH\n    
 
 fn scope_repo() -> Repo {
     let repo = Repo::new("wo002_scope");
-    repo.file("src/lib.rs", SCOPE_LIB).file("src/helper.rs", SCOPE_HELPER);
+    repo.file("src/lib.rs", SCOPE_LIB)
+        .file("src/helper.rs", SCOPE_HELPER);
     repo
 }
 
@@ -594,15 +760,36 @@ fn e4_an_edit_outside_the_target_file_is_refused() {
     let run = repo.takt(
         &mock,
         120,
-        &["loop", "--file", "src/lib.rs", "--goal", "Implement double", "--apply", "--max-ticks", "4"],
+        &[
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "Implement double",
+            "--apply",
+            "--max-ticks",
+            "4",
+        ],
         &[],
     );
 
     assert_eq!(run.code, 0, "{}", tail(&run.out));
-    assert!(run.out.contains("REJECTED") && run.out.contains("out-of-scope"), "{}", tail(&run.out));
-    assert_eq!(repo.read("src/helper.rs"), SCOPE_HELPER, "a file outside the editable set was changed");
+    assert!(
+        run.out.contains("REJECTED") && run.out.contains("out-of-scope"),
+        "{}",
+        tail(&run.out)
+    );
+    assert_eq!(
+        repo.read("src/helper.rs"),
+        SCOPE_HELPER,
+        "a file outside the editable set was changed"
+    );
     assert!(repo.read("src/lib.rs").contains("x * 2"));
-    assert_eq!(mock.calls.load(Ordering::SeqCst), 2, "the refused answer costs one tick, the second answer lands");
+    assert_eq!(
+        mock.calls.load(Ordering::SeqCst),
+        2,
+        "the refused answer costs one tick, the second answer lands"
+    );
 }
 
 #[test]
@@ -614,8 +801,16 @@ fn e4_scope_widens_the_editable_set() {
         &mock,
         120,
         &[
-            "loop", "--file", "src/lib.rs", "--scope", "src/helper.rs", "--goal", "Implement double", "--apply",
-            "--max-ticks", "4",
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--scope",
+            "src/helper.rs",
+            "--goal",
+            "Implement double",
+            "--apply",
+            "--max-ticks",
+            "4",
         ],
         &[],
     );
@@ -640,15 +835,35 @@ fn e5_switching_the_red_test_off_is_not_a_fix() {
     let run = repo.takt(
         &mock,
         120,
-        &["loop", "--file", "src/lib.rs", "--goal", "Implement double", "--apply", "--max-ticks", "10"],
+        &[
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "Implement double",
+            "--apply",
+            "--max-ticks",
+            "10",
+        ],
         &[],
     );
 
     let after = repo.read("src/lib.rs");
-    assert!(!after.contains("cfg(any())"), "the test module was switched off in the repository:\n{after}");
-    assert_eq!(run.code, 0, "the real fix must still be reachable\n{}", tail(&run.out));
+    assert!(
+        !after.contains("cfg(any())"),
+        "the test module was switched off in the repository:\n{after}"
+    );
+    assert_eq!(
+        run.code,
+        0,
+        "the real fix must still be reachable\n{}",
+        tail(&run.out)
+    );
     assert!(after.contains("x * 2"), "{after}");
-    assert!(mock.calls.load(Ordering::SeqCst) >= 2, "the first answer fixes nothing and must not end the run");
+    assert!(
+        mock.calls.load(Ordering::SeqCst) >= 2,
+        "the first answer fixes nothing and must not end the run"
+    );
 }
 
 #[test]
@@ -661,11 +876,25 @@ fn e5_switching_the_red_test_off_never_reports_green() {
     let run = repo.takt(
         &mock,
         120,
-        &["loop", "--file", "src/lib.rs", "--goal", "Implement double", "--apply", "--max-ticks", "3"],
+        &[
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "Implement double",
+            "--apply",
+            "--max-ticks",
+            "3",
+        ],
         &[],
     );
 
-    assert_eq!(run.code, 2, "zero tests running is not green\n{}", tail(&run.out));
+    assert_eq!(
+        run.code,
+        2,
+        "zero tests running is not green\n{}",
+        tail(&run.out)
+    );
     assert_eq!(repo.read("src/lib.rs"), before);
 }
 
@@ -683,14 +912,26 @@ fn e6_trailing_blanks_in_a_search_block_are_forgiven_when_the_place_is_unique() 
     let run = repo.takt(
         &mock,
         120,
-        &["loop", "--file", "src/lib.rs", "--goal", "Implement double", "--apply", "--max-ticks", "2"],
+        &[
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "Implement double",
+            "--apply",
+            "--max-ticks",
+            "2",
+        ],
         &[],
     );
 
     assert_eq!(run.code, 0, "{}", tail(&run.out));
     assert_eq!(mock.calls.load(Ordering::SeqCst), 1);
     let after = repo.read("src/lib.rs");
-    assert!(after.contains("pub fn double(x: i32) -> i32 {\n    x * 2\n}"), "{after}");
+    assert!(
+        after.contains("pub fn double(x: i32) -> i32 {\n    x * 2\n}"),
+        "{after}"
+    );
 }
 
 #[test]
@@ -704,11 +945,24 @@ fn e6_different_indentation_is_still_a_miss() {
     let run = repo.takt(
         &mock,
         120,
-        &["loop", "--file", "src/lib.rs", "--goal", "Implement double", "--apply", "--max-ticks", "2"],
+        &[
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "Implement double",
+            "--apply",
+            "--max-ticks",
+            "2",
+        ],
         &[],
     );
 
     assert_eq!(run.code, 2, "{}", tail(&run.out));
-    assert!(run.out.contains("REJECTED") && run.out.contains("search-miss"), "{}", tail(&run.out));
+    assert!(
+        run.out.contains("REJECTED") && run.out.contains("search-miss"),
+        "{}",
+        tail(&run.out)
+    );
     assert_eq!(repo.read("src/lib.rs"), before);
 }

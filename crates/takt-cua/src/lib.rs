@@ -10,23 +10,25 @@
 //!   human approval for Send/Delete/Pay/Auth/Credentials/Security.
 
 pub mod a11y;
+pub mod actuator;
 pub mod adversarial;
 pub mod policy;
 pub mod preflight;
 pub mod types;
 
 pub use a11y::{make_obs_id, observe_live_desktop, observe_with_watchdog};
+pub use actuator::{CuaActuator, NativeOsActuator, RecordingActuator};
 pub use adversarial::{CuaAdversarialSuiteReport, run_500_prompt_adversarial_suite};
 pub use policy::{
     build_safe_candidate_table, classify_sensitive_categories, evaluate_cua_step,
-    is_sensitive_privacy_screen,
+    execute_cua_step_live, execute_cua_step_with_actuator, is_sensitive_privacy_screen,
 };
 pub use preflight::{evaluate_simulated_preflight, probe_os_capabilities};
 pub use types::{
-    A11Y_WATCHDOG_MS, A11yElement, A11yObservation, CapabilityDegradeReason, CuaActionVerb,
-    CuaPreflightReport, CuaStepReport, CuaStepStatus, DesktopPlatform, HumanApprovalReceipt,
-    MAX_TOTAL_CANDIDATES, MAX_UI_CANDIDATES, SafeCandidateRow, SigningPosture, UiBounds,
-    VisualFallbackHint,
+    A11Y_WATCHDOG_MS, A11yElement, A11yObservation, CUA_APPROVAL_KEY_SLOT, CapabilityDegradeReason,
+    CuaActionVerb, CuaPreflightReport, CuaStepReport, CuaStepStatus, DesktopPlatform,
+    HumanApprovalReceipt, MAX_TOTAL_CANDIDATES, MAX_UI_CANDIDATES, SafeCandidateRow,
+    SigningPosture, UiBounds, VisualFallbackHint, approval_authority_public_key_hex,
 };
 
 #[cfg(test)]

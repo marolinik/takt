@@ -18,7 +18,10 @@ fn close(got: Option<f64>, want: f64) -> bool {
 
 #[test]
 fn time_units_are_normalized_to_milliseconds() {
-    assert!(close(extract_metric_value("result: p99=1.84ms ok", "p99"), 1.84));
+    assert!(close(
+        extract_metric_value("result: p99=1.84ms ok", "p99"),
+        1.84
+    ));
     assert!(close(extract_metric_value("p99=1840us", "p99"), 1.84));
     assert!(close(extract_metric_value("p99=1840µs", "p99"), 1.84));
     assert!(close(extract_metric_value("p99=1840000ns", "p99"), 1.84));
@@ -28,11 +31,23 @@ fn time_units_are_normalized_to_milliseconds() {
 
 #[test]
 fn values_without_a_unit_are_returned_unchanged() {
-    assert!(close(extract_metric_value("latency = 12.5", "latency"), 12.5));
-    assert!(close(extract_metric_value("BENCH_METRIC=420.5\n", "latency"), 420.5));
-    assert!(close(extract_metric_value("throughput=1,250", "throughput"), 1250.0));
+    assert!(close(
+        extract_metric_value("latency = 12.5", "latency"),
+        12.5
+    ));
+    assert!(close(
+        extract_metric_value("BENCH_METRIC=420.5\n", "latency"),
+        420.5
+    ));
+    assert!(close(
+        extract_metric_value("throughput=1,250", "throughput"),
+        1250.0
+    ));
     // "s" here starts a word, it is not the unit "seconds".
-    assert!(close(extract_metric_value("p99=2 samples collected", "p99"), 2.0));
+    assert!(close(
+        extract_metric_value("p99=2 samples collected", "p99"),
+        2.0
+    ));
 }
 
 #[test]

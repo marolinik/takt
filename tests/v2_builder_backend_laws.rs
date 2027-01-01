@@ -1,10 +1,10 @@
 //! TAKT v2 Phase 3 laws — Multi-Language Oracle Parsing & Pluggable `BuilderBackend` (`L8-Backend`):
 //! - B1: `parse_oracle_output` natively parses `pytest`, `vitest`, `playwright`, `go test`, `tsc`,
-//!       and `takt uat run` into exact per-test verdicts and failure sections.
+//!   and `takt uat run` into exact per-test verdicts and failure sections.
 //! - B2: `takt project run --builder-cmd ...` runs an external coding agent inside an isolated
-//!       staging workspace with ZERO access to `.takt/project/guards/` or sealed cases, blocks
-//!       attempts to tamper with `.takt/`, feeds back safe failure summaries (never leaking sealed
-//!       case secrets), and locks each milestone guard on acceptance.
+//!   staging workspace with ZERO access to `.takt/project/guards/` or sealed cases, blocks
+//!   attempts to tamper with `.takt/`, feeds back safe failure summaries (never leaking sealed
+//!   case secrets), and locks each milestone guard on acceptance.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -193,7 +193,16 @@ fn b2_external_builder_runs_isolated_repairs_regression_and_cannot_tamper_guards
 
     // Init project + M1 & M2 with a sealed secret marker that must NEVER leak to the builder!
     let init = Command::new(takt_bin())
-        .args(["project", "init", "safe-app", "--stack", "python-fastapi", "--goal", "Safe app", "--dir"])
+        .args([
+            "project",
+            "init",
+            "safe-app",
+            "--stack",
+            "python-fastapi",
+            "--goal",
+            "Safe app",
+            "--dir",
+        ])
         .arg(&dir)
         .output()
         .unwrap();
@@ -286,7 +295,16 @@ fn b2_external_builder_runs_isolated_repairs_regression_and_cannot_tamper_guards
 
     assert_eq!(
         Command::new(takt_bin())
-            .args(["project", "add-milestone", "M1", "--title", "Core", "--goal", "CRUD", "--uat"])
+            .args([
+                "project",
+                "add-milestone",
+                "M1",
+                "--title",
+                "Core",
+                "--goal",
+                "CRUD",
+                "--uat"
+            ])
             .arg(&m1_file)
             .arg("--dir")
             .arg(&dir)
@@ -298,7 +316,18 @@ fn b2_external_builder_runs_isolated_repairs_regression_and_cannot_tamper_guards
     );
     assert_eq!(
         Command::new(takt_bin())
-            .args(["project", "add-milestone", "M2", "--title", "Search", "--goal", "Search", "--depends-on", "M1", "--uat"])
+            .args([
+                "project",
+                "add-milestone",
+                "M2",
+                "--title",
+                "Search",
+                "--goal",
+                "Search",
+                "--depends-on",
+                "M1",
+                "--uat"
+            ])
             .arg(&m2_file)
             .arg("--dir")
             .arg(&dir)

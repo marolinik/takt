@@ -14,7 +14,9 @@ fn normalize_symbol_id(symbol_id: &str) -> String {
 
     // Replace all `\` with `/` and strip leading `./`.
     let normalized_file = file_part.replace('\\', "/");
-    let normalized_file = normalized_file.strip_prefix("./").unwrap_or(&normalized_file);
+    let normalized_file = normalized_file
+        .strip_prefix("./")
+        .unwrap_or(&normalized_file);
 
     format!("{}{}", normalized_file, sym_part)
 }
@@ -114,11 +116,31 @@ mod tests {
     fn symbol_lease_blocks_other_owner_and_allows_release() {
         let tmp = tempfile::tempdir().unwrap();
         let table = SymbolLeaseTable::open(tmp.path()).unwrap();
-        assert!(table.acquire("src/auth.rs::verify_jwt", "alice", "loop-1", 60).unwrap().is_ok());
-        assert!(table.acquire("src/auth.rs::verify_jwt", "bob", "loop-2", 60).unwrap().is_err());
+        assert!(
+            table
+                .acquire("src/auth.rs::verify_jwt", "alice", "loop-1", 60)
+                .unwrap()
+                .is_ok()
+        );
+        assert!(
+            table
+                .acquire("src/auth.rs::verify_jwt", "bob", "loop-2", 60)
+                .unwrap()
+                .is_err()
+        );
         // Different symbol in same file succeeds!
-        assert!(table.acquire("src/auth.rs::issue_jwt", "bob", "loop-2", 60).unwrap().is_ok());
+        assert!(
+            table
+                .acquire("src/auth.rs::issue_jwt", "bob", "loop-2", 60)
+                .unwrap()
+                .is_ok()
+        );
         table.release("src/auth.rs::verify_jwt", "alice").unwrap();
-        assert!(table.acquire("src/auth.rs::verify_jwt", "bob", "loop-3", 60).unwrap().is_ok());
+        assert!(
+            table
+                .acquire("src/auth.rs::verify_jwt", "bob", "loop-3", 60)
+                .unwrap()
+                .is_ok()
+        );
     }
 }

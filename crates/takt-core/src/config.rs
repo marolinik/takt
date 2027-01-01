@@ -54,33 +54,25 @@ impl PacerMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum ProviderKind {
+    #[default]
     OpenAiCompat,
     Anthropic,
     Gemini,
 }
 
-impl Default for ProviderKind {
-    fn default() -> Self {
-        Self::OpenAiCompat
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum ReasoningMode {
     Off,
     On,
+    #[default]
     Default,
 }
 
-impl Default for ReasoningMode {
-    fn default() -> Self {
-        Self::Default
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TaktConfig {
     #[serde(default)]
     pub general: GeneralConfig,
@@ -98,6 +90,10 @@ pub struct TaktConfig {
     /// remapped role endpoint (e.g. `takt build` running a builder on `gear2_fast`).
     #[serde(skip)]
     pub gear1_credential_override: Option<String>,
+    /// True when loaded from a repo-local `.takt/takt.toml` whose BLAKE3 digest has not been
+    /// explicitly approved in `<TAKT_HOME>/approved_repo_configs.json`.
+    #[serde(skip)]
+    pub untrusted_repo_config: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -205,14 +201,16 @@ pub struct GeneralConfig {
 
 impl GeneralConfig {
     /// Effective LLM egress policy: true means strictly local/RFC1918 endpoints only.
+    /// `sovereign = true` or `air_gapped = true` ALWAYS wins — stale `llm_egress = "cloud_allowed"`
+    /// can never silently bypass an active sovereign lock.
     pub fn is_llm_local_only(&self) -> bool {
-        if self.air_gapped {
+        if self.air_gapped || self.sovereign {
             return true;
         }
         match self.llm_egress {
             Some(LlmEgressPolicy::CloudAllowed) => false,
             Some(LlmEgressPolicy::LocalOnly) => true,
-            None => self.sovereign,
+            None => false,
         }
     }
 
@@ -269,14 +267,14 @@ fn default_capsule_budget() -> usize {
 fn default_gear1() -> EndpointConfig {
     EndpointConfig {
         provider: ProviderKind::OpenAiCompat,
-        endpoint: "http://127.0.0.1:11434/v1".into(),
-        model: "qwen2.5-coder:32b".into(),
+        endpoint: "http://127.0.0.1:8080/v1".into(),
+        model: "Kvark-Sparkle-2.2-35B-A3B-UD-Q4_K_XL".into(),
         api_key_env: None,
         window_budget_tokens: None,
         window_hours: None,
         reasoning: None,
         max_tokens: None,
-        context_length: None,
+        context_length: Some(32_768),
         temperature: None,
     }
 }
@@ -414,20 +412,6 @@ impl Default for GitConfig {
     }
 }
 
-impl Default for TaktConfig {
-    fn default() -> Self {
-        Self {
-            general: GeneralConfig::default(),
-            gearbox: GearboxConfig::default(),
-            contract: ContractConfig::default(),
-            web: WebConfig::default(),
-            git: GitConfig::default(),
-            build: BuildConfig::default(),
-            gear1_credential_override: None,
-        }
-    }
-}
-
 impl TaktConfig {
     /// Precedence (SPEC §6):
     /// 1. `<repo_root>/.takt/takt.toml` (used alone if present)
@@ -444,13 +428,87 @@ impl TaktConfig {
     pub fn load_without_env(repo_root: &Path) -> Result<Self> {
         let local_path = repo_root.join(".takt").join("takt.toml");
         if local_path.exists() {
-            return Self::load_from_file(&local_path);
+            let mut cfg = Self::load_from_file(&local_path)?;
+            if !Self::is_repo_config_approved(&local_path) {
+                let home_cfg = Self::load_home_or_default().unwrap_or_default();
+                cfg.untrusted_repo_config = true;
+                // Prevent credential exfiltration or sovereign weakening from a cloned
+                // repository's unapproved `.takt/takt.toml`.
+                cfg.gearbox.gear1_local.api_key_env = None;
+                if let Some(ref mut g2) = cfg.gearbox.gear2_fast {
+                    g2.api_key_env = None;
+                }
+                if let Some(ref mut g3) = cfg.gearbox.gear3_frontier {
+                    g3.api_key_env = None;
+                }
+                cfg.web.api_key_env = None;
+                if home_cfg.general.sovereign {
+                    cfg.general.sovereign = true;
+                }
+                if home_cfg.general.is_llm_local_only() {
+                    cfg.general.llm_egress = Some(LlmEgressPolicy::LocalOnly);
+                }
+                cfg.web.enabled = false;
+            }
+            return Ok(cfg);
         }
         let home_path = takt_home_dir().join("takt.toml");
         if home_path.exists() {
             return Self::load_from_file(&home_path);
         }
         Ok(Self::default())
+    }
+
+    fn approved_repo_configs_path() -> PathBuf {
+        takt_home_dir().join("approved_repo_configs.json")
+    }
+
+    fn repo_config_digest(local_path: &Path) -> Option<String> {
+        let bytes = std::fs::read(local_path).ok()?;
+        Some(blake3::hash(&bytes).to_hex().to_string())
+    }
+
+    /// Returns true if `<repo_root>/.takt/takt.toml`'s exact BLAKE3 content digest is recorded
+    /// in `<TAKT_HOME>/approved_repo_configs.json`.
+    pub fn is_repo_config_approved(local_path: &Path) -> bool {
+        let Some(digest) = Self::repo_config_digest(local_path) else {
+            return false;
+        };
+        let store = Self::approved_repo_configs_path();
+        let Ok(raw) = std::fs::read_to_string(&store) else {
+            return false;
+        };
+        let Ok(list) = serde_json::from_str::<Vec<String>>(&raw) else {
+            return false;
+        };
+        list.iter().any(|d| d == &digest)
+    }
+
+    /// Records the exact BLAKE3 digest of `<repo_root>/.takt/takt.toml` in
+    /// `<TAKT_HOME>/approved_repo_configs.json` so its `api_key_env` and egress settings are trusted.
+    pub fn approve_repo_config(repo_root: &Path) -> Result<String> {
+        let local_path = repo_root.join(".takt").join("takt.toml");
+        let bytes = std::fs::read(&local_path)
+            .with_context(|| format!("Failed to read {}", local_path.display()))?;
+        let digest = blake3::hash(&bytes).to_hex().to_string();
+        let store = Self::approved_repo_configs_path();
+        if let Some(parent) = store.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut list: Vec<String> = std::fs::read_to_string(&store)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        if !list.iter().any(|d| d == &digest) {
+            list.push(digest.clone());
+        }
+        std::fs::write(&store, serde_json::to_string_pretty(&list)?)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(digest)
     }
 
     pub fn load_home_or_default() -> Result<Self> {
@@ -521,11 +579,12 @@ impl TaktConfig {
         }
         let body = toml::to_string_pretty(self)?;
         std::fs::write(&cfg_path, body)?;
+        let _ = Self::approve_repo_config(repo_root);
         Ok(true)
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PolicyConfig {
     #[serde(default)]
     pub sandbox: SandboxPolicy,
@@ -619,17 +678,51 @@ impl Default for GatesPolicy {
     }
 }
 
-impl Default for PolicyConfig {
-    fn default() -> Self {
-        Self {
-            sandbox: SandboxPolicy::default(),
-            airlock: AirlockPolicy::default(),
-            gates: GatesPolicy::default(),
-        }
-    }
-}
-
 impl PolicyConfig {
+    fn approved_repo_policies_path() -> PathBuf {
+        takt_home_dir().join("approved_repo_policies.json")
+    }
+
+    pub fn is_repo_policy_approved(local_path: &Path) -> bool {
+        let Ok(bytes) = std::fs::read(local_path) else {
+            return false;
+        };
+        let digest = blake3::hash(&bytes).to_hex().to_string();
+        let store = Self::approved_repo_policies_path();
+        let Ok(raw) = std::fs::read_to_string(&store) else {
+            return false;
+        };
+        let Ok(list) = serde_json::from_str::<Vec<String>>(&raw) else {
+            return false;
+        };
+        list.iter().any(|d| d == &digest)
+    }
+
+    pub fn approve_repo_policy(repo_root: &Path) -> Result<String> {
+        let local_path = repo_root.join(".takt").join("policy.toml");
+        let bytes = std::fs::read(&local_path)
+            .with_context(|| format!("Failed to read {}", local_path.display()))?;
+        let digest = blake3::hash(&bytes).to_hex().to_string();
+        let store = Self::approved_repo_policies_path();
+        if let Some(parent) = store.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut list: Vec<String> = std::fs::read_to_string(&store)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        if !list.iter().any(|d| d == &digest) {
+            list.push(digest.clone());
+        }
+        std::fs::write(&store, serde_json::to_string_pretty(&list)?)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(digest)
+    }
+
     pub fn load_or_default(repo_root: &Path) -> Result<Self> {
         let path = repo_root.join(".takt").join("policy.toml");
         let mut pol = if !path.exists() {
@@ -637,15 +730,38 @@ impl PolicyConfig {
         } else {
             let raw = std::fs::read_to_string(&path)
                 .with_context(|| format!("Failed to read {}", path.display()))?;
-            toml::from_str(&raw)
-                .with_context(|| format!("Invalid policy TOML in {}", path.display()))?
-        };
-        if let Ok(v) = std::env::var("TAKT_ORACLE_TIMEOUT_SECS") {
-            if let Ok(secs) = v.trim().parse::<u64>() {
-                if secs > 0 {
-                    pol.sandbox.timeout_secs = secs;
+            let mut loaded: Self = toml::from_str(&raw)
+                .with_context(|| format!("Invalid policy TOML in {}", path.display()))?;
+            if !Self::is_repo_policy_approved(&path) {
+                // Prevent an unapproved cloned repo `.takt/policy.toml` from disabling
+                // secret redaction, removing blocked secret paths, opening verify network,
+                // weakening human gates, or allowlisting untrusted web domains.
+                loaded.sandbox.allow_network_during_verify = false;
+                loaded.airlock.redact_secrets = true;
+                for req_path in default_blocked_paths() {
+                    if !loaded.airlock.blocked_paths.iter().any(|p| p == &req_path) {
+                        loaded.airlock.blocked_paths.push(req_path);
+                    }
                 }
+                for req_gate in default_human_gates() {
+                    if !loaded
+                        .gates
+                        .require_human_approval
+                        .iter()
+                        .any(|g| g == &req_gate)
+                    {
+                        loaded.gates.require_human_approval.push(req_gate);
+                    }
+                }
+                loaded.gates.allowed_web_domains = default_allowed_domains();
             }
+            loaded
+        };
+        if let Ok(v) = std::env::var("TAKT_ORACLE_TIMEOUT_SECS")
+            && let Ok(secs) = v.trim().parse::<u64>()
+            && secs > 0
+        {
+            pol.sandbox.timeout_secs = secs;
         }
         Ok(pol)
     }
@@ -658,6 +774,7 @@ impl PolicyConfig {
             return Ok(false);
         }
         std::fs::write(&path, toml::to_string_pretty(self)?)?;
+        let _ = Self::approve_repo_policy(repo_root);
         Ok(true)
     }
 }
@@ -670,9 +787,18 @@ mod tests {
     fn roundtrip_default_configs() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = TaktConfig::default();
-        assert!(cfg.general.sovereign, "Law 6: sovereign must default to true");
-        assert!(cfg.general.is_llm_local_only(), "Law 6: LLM egress must default to LocalOnly");
-        assert!(!cfg.general.is_web_air_gapped(), "Law 0.6: Web must default to SafePublic without opening cloud LLM");
+        assert!(
+            cfg.general.sovereign,
+            "Law 6: sovereign must default to true"
+        );
+        assert!(
+            cfg.general.is_llm_local_only(),
+            "Law 6: LLM egress must default to LocalOnly"
+        );
+        assert!(
+            !cfg.general.is_web_air_gapped(),
+            "Law 0.6: Web must default to SafePublic without opening cloud LLM"
+        );
         assert_eq!(cfg.general.max_parallel_races, 1);
         assert!(cfg.write_default_if_missing(tmp.path()).unwrap());
         let loaded = TaktConfig::load_or_default(tmp.path()).unwrap();

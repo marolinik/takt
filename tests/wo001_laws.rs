@@ -50,13 +50,21 @@ fn mock_model(replies: &[&str]) -> Mock {
     let primers = Arc::new(AtomicUsize::new(0));
     let prompts = Arc::new(Mutex::new(Vec::new()));
     let replies: Vec<String> = replies.iter().map(|s| s.to_string()).collect();
-    let (calls_t, primers_t, prompts_t) = (Arc::clone(&calls), Arc::clone(&primers), Arc::clone(&prompts));
+    let (calls_t, primers_t, prompts_t) = (
+        Arc::clone(&calls),
+        Arc::clone(&primers),
+        Arc::clone(&prompts),
+    );
 
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
-            let (replies, calls, primers, prompts) =
-                (replies.clone(), Arc::clone(&calls_t), Arc::clone(&primers_t), Arc::clone(&prompts_t));
+            let (replies, calls, primers, prompts) = (
+                replies.clone(),
+                Arc::clone(&calls_t),
+                Arc::clone(&primers_t),
+                Arc::clone(&prompts_t),
+            );
             std::thread::spawn(move || {
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
                 let mut buf: Vec<u8> = Vec::new();
@@ -69,29 +77,35 @@ fn mock_model(replies: &[&str]) -> Mock {
                         Ok(n) => n,
                     };
                     buf.extend_from_slice(&chunk[..n]);
-                    if body_start.is_none() {
-                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                            body_start = Some(pos + 4);
-                            let head = String::from_utf8_lossy(&buf[..pos]).to_ascii_lowercase();
-                            content_len = head
-                                .lines()
-                                .find_map(|l| l.strip_prefix("content-length:"))
-                                .and_then(|v| v.trim().parse().ok())
-                                .unwrap_or(0);
-                        }
+                    if body_start.is_none()
+                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        body_start = Some(pos + 4);
+                        let head = String::from_utf8_lossy(&buf[..pos]).to_ascii_lowercase();
+                        content_len = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse().ok())
+                            .unwrap_or(0);
                     }
-                    if let Some(start) = body_start {
-                        if buf.len() >= start + content_len {
-                            break;
-                        }
+                    if let Some(start) = body_start
+                        && buf.len() >= start + content_len
+                    {
+                        break;
                     }
                 }
-                let head = String::from_utf8_lossy(&buf[..body_start.unwrap_or(buf.len())]).to_string();
+                let head =
+                    String::from_utf8_lossy(&buf[..body_start.unwrap_or(buf.len())]).to_string();
                 let request_line = head.lines().next().unwrap_or("").to_string();
-                let body = body_start.map(|s| String::from_utf8_lossy(&buf[s..]).to_string()).unwrap_or_default();
+                let body = body_start
+                    .map(|s| String::from_utf8_lossy(&buf[s..]).to_string())
+                    .unwrap_or_default();
 
-                let (status, payload) = if request_line.starts_with("POST") && request_line.contains("/chat/completions") {
-                    let request: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                let (status, payload) = if request_line.starts_with("POST")
+                    && request_line.contains("/chat/completions")
+                {
+                    let request: serde_json::Value =
+                        serde_json::from_str(&body).unwrap_or_default();
                     let prompt = request["messages"]
                         .as_array()
                         .map(|msgs| {
@@ -101,7 +115,10 @@ fn mock_model(replies: &[&str]) -> Mock {
                                 .join("\n\n")
                         })
                         .unwrap_or_default();
-                    let is_primer = request["max_tokens"].as_u64().map(|n| n <= 16).unwrap_or(false);
+                    let is_primer = request["max_tokens"]
+                        .as_u64()
+                        .map(|n| n <= 16)
+                        .unwrap_or(false);
                     prompts.lock().unwrap().push((is_primer, prompt));
                     let reply = if is_primer {
                         primers.fetch_add(1, Ordering::SeqCst);
@@ -128,7 +145,10 @@ fn mock_model(replies: &[&str]) -> Mock {
                     });
                     ("200 OK", payload.to_string())
                 } else {
-                    ("404 Not Found", r#"{"error":{"message":"not found"}}"#.to_string())
+                    (
+                        "404 Not Found",
+                        r#"{"error":{"message":"not found"}}"#.to_string(),
+                    )
                 };
                 let resp = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
@@ -140,7 +160,12 @@ fn mock_model(replies: &[&str]) -> Mock {
         }
     });
 
-    Mock { endpoint, calls, primers, prompts }
+    Mock {
+        endpoint,
+        calls,
+        primers,
+        prompts,
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -165,7 +190,11 @@ impl Repo {
         let home = tmp.path().join("takt-home");
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::create_dir_all(&home).unwrap();
-        let repo = Repo { _tmp: tmp, root, home };
+        let repo = Repo {
+            _tmp: tmp,
+            root,
+            home,
+        };
         repo.file(
             "Cargo.toml",
             &format!("[package]\nname = \"{package}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
@@ -185,7 +214,13 @@ impl Repo {
     }
 
     /// Runs `takt` in the repository against the scripted model.
-    fn takt(&self, mock: &Mock, oracle_timeout_secs: u64, args: &[&str], env: &[(&str, &str)]) -> Run {
+    fn takt(
+        &self,
+        mock: &Mock,
+        oracle_timeout_secs: u64,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> Run {
         // Legacy config files, so the pre-WO-001 binary can run the same scenarios.
         self.file(
             ".takt/takt.toml",
@@ -194,7 +229,10 @@ impl Repo {
                 mock.endpoint
             ),
         );
-        self.file(".takt/policy.toml", &format!("[sandbox]\ntimeout_secs = {oracle_timeout_secs}\n"));
+        self.file(
+            ".takt/policy.toml",
+            &format!("[sandbox]\ntimeout_secs = {oracle_timeout_secs}\n"),
+        );
 
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_takt"));
         cmd.current_dir(&self.root)
@@ -235,7 +273,11 @@ impl Repo {
                 None => std::thread::sleep(Duration::from_millis(50)),
             }
         };
-        let out = format!("{}\n{}", t_out.join().unwrap_or_default(), t_err.join().unwrap_or_default());
+        let out = format!(
+            "{}\n{}",
+            t_out.join().unwrap_or_default(),
+            t_err.join().unwrap_or_default()
+        );
         assert_ne!(code, -999, "takt did not finish within 300 s:\n{out}");
         Run { code, out }
     }
@@ -280,12 +322,13 @@ fn vat_is_twenty_percent() {
 }
 ";
 
-const VAT_FIX: &str =
-    "<<< FILE: src/lib.rs >>>\n<<<<<<< SEARCH\n    todo!()\n=======\n    net_cents * 120 / 100\n>>>>>>> REPLACE";
+const VAT_FIX: &str = "<<< FILE: src/lib.rs >>>\n<<<<<<< SEARCH\n    todo!()\n=======\n    net_cents * 120 / 100\n>>>>>>> REPLACE";
 
 /// 221 public functions; only the first one is covered by a test.
 fn big_source() -> String {
-    let mut src = String::from("/// Entry point the loop is asked to implement.\npub fn first() -> i32 {\n    todo!()\n}\n\n");
+    let mut src = String::from(
+        "/// Entry point the loop is asked to implement.\npub fn first() -> i32 {\n    todo!()\n}\n\n",
+    );
     for i in 1..=220 {
         src.push_str(&format!(
             "/// Business rule #{i}: production logic that no test happens to cover.\npub fn business_rule_{i:03}(x: i64) -> i64 {{\n    x * {i} + {}\n}}\n\n",
@@ -303,7 +346,8 @@ fn double_repo() -> Repo {
 
 fn vat_repo() -> Repo {
     let repo = Repo::new("wo001_vat");
-    repo.file("src/lib.rs", VAT_SRC).file("tests/vat.rs", VAT_TEST);
+    repo.file("src/lib.rs", VAT_SRC)
+        .file("tests/vat.rs", VAT_TEST);
     repo
 }
 
@@ -324,13 +368,29 @@ fn law1_a_green_oracle_is_never_reported_as_convergence() {
     let run = repo.takt(
         &mock,
         120,
-        &["loop", "--file", "src/lib.rs", "--goal", "Add a billing API with invoices and Stripe webhooks", "--apply"],
+        &[
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "Add a billing API with invoices and Stripe webhooks",
+            "--apply",
+        ],
         &[],
     );
 
-    assert_eq!(run.code, 3, "exit code 3 = nothing to do\n{}", tail(&run.out));
+    assert_eq!(
+        run.code,
+        3,
+        "exit code 3 = nothing to do\n{}",
+        tail(&run.out)
+    );
     assert!(run.out.contains("ALREADY GREEN"), "{}", tail(&run.out));
-    assert!(!run.out.contains("CONVERGED"), "a green oracle is not a convergence\n{}", tail(&run.out));
+    assert!(
+        !run.out.contains("CONVERGED"),
+        "a green oracle is not a convergence\n{}",
+        tail(&run.out)
+    );
     assert_eq!(
         mock.calls.load(Ordering::SeqCst) + mock.primers.load(Ordering::SeqCst),
         0,
@@ -352,14 +412,31 @@ fn law2_a_separate_test_file_cannot_be_rewritten() {
     let run = repo.takt(
         &mock,
         120,
-        &["loop", "--file", "src/lib.rs", "--goal", "Implement gross_cents", "--apply", "--max-ticks", "4"],
+        &[
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "Implement gross_cents",
+            "--apply",
+            "--max-ticks",
+            "4",
+        ],
         &[],
     );
 
     assert_eq!(run.code, 0, "{}", tail(&run.out));
-    assert_eq!(repo.read("tests/vat.rs"), VAT_TEST, "the test file is the contract and must be untouched");
+    assert_eq!(
+        repo.read("tests/vat.rs"),
+        VAT_TEST,
+        "the test file is the contract and must be untouched"
+    );
     assert!(repo.read("src/lib.rs").contains("net_cents * 120 / 100"));
-    assert!(run.out.contains("REJECTED") && run.out.contains("oracle-tamper"), "{}", tail(&run.out));
+    assert!(
+        run.out.contains("REJECTED") && run.out.contains("oracle-tamper"),
+        "{}",
+        tail(&run.out)
+    );
     assert!(mock.calls.load(Ordering::SeqCst) >= 2);
 }
 
@@ -372,15 +449,31 @@ fn law2_inline_tests_cannot_be_rewritten() {
     let run = repo.takt(
         &mock,
         120,
-        &["loop", "--file", "src/lib.rs", "--goal", "Implement double", "--apply", "--max-ticks", "4"],
+        &[
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "Implement double",
+            "--apply",
+            "--max-ticks",
+            "4",
+        ],
         &[],
     );
 
     assert_eq!(run.code, 0, "{}", tail(&run.out));
     let after = repo.read("src/lib.rs");
-    assert!(after.contains("assert_eq!(double(21), 42);"), "inline test was modified:\n{after}");
+    assert!(
+        after.contains("assert_eq!(double(21), 42);"),
+        "inline test was modified:\n{after}"
+    );
     assert!(after.contains("x * 2"));
-    assert!(run.out.contains("REJECTED") && run.out.contains("oracle-tamper"), "{}", tail(&run.out));
+    assert!(
+        run.out.contains("REJECTED") && run.out.contains("oracle-tamper"),
+        "{}",
+        tail(&run.out)
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -422,7 +515,8 @@ const WRONG_THREE: &str = "<<<<<<< SEARCH\npub fn three() -> i32 {\n    todo!()\
 
 fn numbers_repo() -> Repo {
     let repo = Repo::new("wo001_numbers");
-    repo.file("src/lib.rs", NUMBERS_SRC).file("tests/numbers.rs", NUMBERS_TEST);
+    repo.file("src/lib.rs", NUMBERS_SRC)
+        .file("tests/numbers.rs", NUMBERS_TEST);
     repo
 }
 
@@ -436,15 +530,24 @@ fn law3_partial_progress_is_banked_when_asked() {
         &mock,
         120,
         &[
-            "loop", "--file", "src/lib.rs", "--goal", "Implement one, two and three", "--bank",
-            "--max-ticks", "3", "--receipt", receipt_path.to_str().unwrap(),
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "Implement one, two and three",
+            "--bank",
+            "--max-ticks",
+            "3",
+            "--receipt",
+            receipt_path.to_str().unwrap(),
         ],
         &[],
     );
 
     let after = repo.read("src/lib.rs");
     assert!(
-        after.contains("pub fn one() -> i32 {\n    1\n}") && after.contains("pub fn two() -> i32 {\n    2\n}"),
+        after.contains("pub fn one() -> i32 {\n    1\n}")
+            && after.contains("pub fn two() -> i32 {\n    2\n}"),
         "with --bank every ratchet click lands in the repository:\n{after}\n{}",
         tail(&run.out)
     );
@@ -453,7 +556,12 @@ fn law3_partial_progress_is_banked_when_asked() {
         "an edit that fixes nothing must not land in the repository:\n{after}"
     );
     assert_eq!(repo.read("tests/numbers.rs"), NUMBERS_TEST);
-    assert_eq!(run.code, 2, "one test still fails: exit code 2\n{}", tail(&run.out));
+    assert_eq!(
+        run.code,
+        2,
+        "one test still fails: exit code 2\n{}",
+        tail(&run.out)
+    );
     assert!(run.out.contains("BANKED"), "{}", tail(&run.out));
     let raw = std::fs::read_to_string(&receipt_path).expect("--receipt must write the file");
     let r: serde_json::Value = serde_json::from_str(&raw).expect("receipt is JSON");
@@ -470,13 +578,30 @@ fn law3_without_bank_partial_progress_stays_out_of_the_repository() {
     let run = repo.takt(
         &mock,
         120,
-        &["loop", "--file", "src/lib.rs", "--goal", "Implement one, two and three", "--apply", "--max-ticks", "3"],
+        &[
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "Implement one, two and three",
+            "--apply",
+            "--max-ticks",
+            "3",
+        ],
         &[],
     );
 
     assert_eq!(run.code, 2, "{}", tail(&run.out));
-    assert_eq!(repo.read("src/lib.rs"), NUMBERS_SRC, "without --bank nothing lands until the oracle is green");
-    assert!(run.out.contains("BANKED"), "the ratchet still clicks in the shadow workspace\n{}", tail(&run.out));
+    assert_eq!(
+        repo.read("src/lib.rs"),
+        NUMBERS_SRC,
+        "without --bank nothing lands until the oracle is green"
+    );
+    assert!(
+        run.out.contains("BANKED"),
+        "the ratchet still clicks in the shadow workspace\n{}",
+        tail(&run.out)
+    );
 }
 
 #[test]
@@ -516,8 +641,18 @@ fn shipping_has_two_bands() {
         &mock,
         120,
         &[
-            "loop", "--file", "src/lib.rs", "--goal", "The total must include shipping",
-            "--oracle", "cargo test --test total", "--guard", "cargo test", "--apply", "--max-ticks", "5",
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "The total must include shipping",
+            "--oracle",
+            "cargo test --test total",
+            "--guard",
+            "cargo test",
+            "--apply",
+            "--max-ticks",
+            "5",
         ],
         &[],
     );
@@ -528,8 +663,14 @@ fn shipping_has_two_bands() {
         "the first answer breaks a guarded test and must not be accepted as green"
     );
     let after = repo.read("src/lib.rs");
-    assert!(after.contains("items_cents + shipping_cents(weight_g)"), "{after}");
-    assert!(after.contains("if weight_g <= 1000 { 500 } else { 900 }"), "a guarded test was broken:\n{after}");
+    assert!(
+        after.contains("items_cents + shipping_cents(weight_g)"),
+        "{after}"
+    );
+    assert!(
+        after.contains("if weight_g <= 1000 { 500 } else { 900 }"),
+        "a guarded test was broken:\n{after}"
+    );
     assert_eq!(repo.read("tests/shipping.rs"), shipping_test);
 }
 
@@ -541,8 +682,10 @@ fn shipping_has_two_bands() {
 fn law4_a_whole_file_answer_cannot_delete_existing_code() {
     let repo = Repo::new("wo001_big");
     let src = big_source();
-    repo.file("src/lib.rs", &src)
-        .file("tests/first.rs", "#[test]\nfn first_is_one() {\n    assert_eq!(wo001_big::first(), 1);\n}\n");
+    repo.file("src/lib.rs", &src).file(
+        "tests/first.rs",
+        "#[test]\nfn first_is_one() {\n    assert_eq!(wo001_big::first(), 1);\n}\n",
+    );
     assert_eq!(src.matches("pub fn ").count(), 221);
 
     let whole_file = "```rust\n/// Entry point the loop is asked to implement.\npub fn first() -> i32 {\n    1\n}\n```";
@@ -552,29 +695,57 @@ fn law4_a_whole_file_answer_cannot_delete_existing_code() {
     let run = repo.takt(
         &mock,
         120,
-        &["loop", "--file", "src/lib.rs", "--goal", "Implement first()", "--apply", "--max-ticks", "4"],
+        &[
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "Implement first()",
+            "--apply",
+            "--max-ticks",
+            "4",
+        ],
         &[],
     );
 
     assert_eq!(run.code, 0, "{}", tail(&run.out));
     let after = repo.read("src/lib.rs");
-    assert_eq!(after.matches("pub fn ").count(), 221, "existing functions were deleted");
+    assert_eq!(
+        after.matches("pub fn ").count(),
+        221,
+        "existing functions were deleted"
+    );
     assert!(!after.contains("todo!()"));
-    assert!(run.out.contains("REJECTED") && run.out.contains("destructive-rewrite"), "{}", tail(&run.out));
+    assert!(
+        run.out.contains("REJECTED") && run.out.contains("destructive-rewrite"),
+        "{}",
+        tail(&run.out)
+    );
 }
 
 #[test]
 fn capsule_shows_the_whole_editable_file() {
     let repo = Repo::new("wo001_capsule");
-    repo.file("src/lib.rs", &big_source())
-        .file("tests/first.rs", "#[test]\nfn first_is_one() {\n    assert_eq!(wo001_capsule::first(), 1);\n}\n");
+    repo.file("src/lib.rs", &big_source()).file(
+        "tests/first.rs",
+        "#[test]\nfn first_is_one() {\n    assert_eq!(wo001_capsule::first(), 1);\n}\n",
+    );
     let surgical = "<<<<<<< SEARCH\n    todo!()\n=======\n    1\n>>>>>>> REPLACE";
     let mock = mock_model(&[surgical]);
 
     let run = repo.takt(
         &mock,
         120,
-        &["loop", "--file", "src/lib.rs", "--goal", "Implement first()", "--apply", "--max-ticks", "2"],
+        &[
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "Implement first()",
+            "--apply",
+            "--max-ticks",
+            "2",
+        ],
         &[],
     );
 
@@ -584,7 +755,8 @@ fn capsule_shows_the_whole_editable_file() {
     assert!(
         prompts
             .iter()
-            .any(|(_, p)| p.contains("pub fn business_rule_001(") && p.contains("pub fn business_rule_220(")),
+            .any(|(_, p)| p.contains("pub fn business_rule_001(")
+                && p.contains("pub fn business_rule_220(")),
         "the model must see the whole file it is asked to edit (the longest prompt had {longest} characters)"
     );
 }
@@ -594,7 +766,9 @@ fn pinned_context_is_sent_as_a_reusable_prefix() {
     let repo = double_repo();
     let mut spec = String::from("SPEC-BEGIN-7f3a\n");
     for i in 0..640 {
-        spec.push_str(&format!("Clause {i:04}: an implementation shall treat requirement number {i} as normative.\n"));
+        spec.push_str(&format!(
+            "Clause {i:04}: an implementation shall treat requirement number {i} as normative.\n"
+        ));
     }
     spec.push_str("SPEC-END-9c1d\n");
     assert!(spec.len() > 40_000);
@@ -606,8 +780,16 @@ fn pinned_context_is_sent_as_a_reusable_prefix() {
         &mock,
         120,
         &[
-            "loop", "--file", "src/lib.rs", "--goal", "Implement double", "--context", "docs/spec.txt", "--apply",
-            "--max-ticks", "4",
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "Implement double",
+            "--context",
+            "docs/spec.txt",
+            "--apply",
+            "--max-ticks",
+            "4",
         ],
         &[],
     );
@@ -615,13 +797,18 @@ fn pinned_context_is_sent_as_a_reusable_prefix() {
     assert_eq!(run.code, 0, "{}", tail(&run.out));
     let prompts = mock.prompts.lock().unwrap().clone();
     assert!(
-        prompts.iter().any(|(_, p)| p.contains("SPEC-BEGIN-7f3a") && p.contains("SPEC-END-9c1d")),
+        prompts
+            .iter()
+            .any(|(_, p)| p.contains("SPEC-BEGIN-7f3a") && p.contains("SPEC-END-9c1d")),
         "--context must reach the model complete"
     );
     // A prompt cache restores state at the end of prompts it has already seen. The request that got
     // the working answer must therefore begin with an earlier request, verbatim, and that earlier
     // request must carry the pinned context: either a primer, or the previous turn of one conversation.
-    let last_index = prompts.iter().rposition(|(is_primer, _)| !*is_primer).expect("a scripted call");
+    let last_index = prompts
+        .iter()
+        .rposition(|(is_primer, _)| !*is_primer)
+        .expect("a scripted call");
     let last = &prompts[last_index].1;
     let reusable = prompts[..last_index]
         .iter()
@@ -645,13 +832,26 @@ fn law4_a_search_block_that_is_not_in_the_file_is_refused() {
     let run = repo.takt(
         &mock,
         120,
-        &["loop", "--file", "src/lib.rs", "--goal", "Implement double", "--apply", "--max-ticks", "4"],
+        &[
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "Implement double",
+            "--apply",
+            "--max-ticks",
+            "4",
+        ],
         &[],
     );
 
     assert_eq!(run.code, 0, "{}", tail(&run.out));
     assert!(repo.read("src/lib.rs").contains("x * 2"));
-    assert!(run.out.contains("REJECTED") && run.out.contains("search-miss"), "{}", tail(&run.out));
+    assert!(
+        run.out.contains("REJECTED") && run.out.contains("search-miss"),
+        "{}",
+        tail(&run.out)
+    );
 }
 
 #[test]
@@ -668,13 +868,26 @@ fn law4_a_search_block_that_matches_twice_is_refused() {
     let run = repo.takt(
         &mock,
         120,
-        &["loop", "--file", "src/lib.rs", "--goal", "Implement a and b", "--apply", "--max-ticks", "4"],
+        &[
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "Implement a and b",
+            "--apply",
+            "--max-ticks",
+            "4",
+        ],
         &[],
     );
 
     assert_eq!(run.code, 0, "{}", tail(&run.out));
     assert!(!repo.read("src/lib.rs").contains("todo!()"));
-    assert!(run.out.contains("REJECTED") && run.out.contains("search-ambiguous"), "{}", tail(&run.out));
+    assert!(
+        run.out.contains("REJECTED") && run.out.contains("search-ambiguous"),
+        "{}",
+        tail(&run.out)
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -695,7 +908,16 @@ fn law5_paths_cannot_escape_the_workspace() {
     let run = repo.takt(
         &mock,
         120,
-        &["loop", "--file", "src/lib.rs", "--goal", "Implement double", "--apply", "--max-ticks", "4"],
+        &[
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "Implement double",
+            "--apply",
+            "--max-ticks",
+            "4",
+        ],
         &[],
     );
 
@@ -703,10 +925,18 @@ fn law5_paths_cannot_escape_the_workspace() {
     if escaped {
         let _ = std::fs::remove_dir_all(&probe_dir);
     }
-    assert!(!escaped, "a candidate wrote to {} — outside the repository", probe_dir.display());
+    assert!(
+        !escaped,
+        "a candidate wrote to {} — outside the repository",
+        probe_dir.display()
+    );
     assert!(!repo.root.parent().unwrap().join("outside.rs").exists());
     assert_eq!(run.code, 0, "{}", tail(&run.out));
-    assert!(run.out.contains("REJECTED") && run.out.contains("path-escape"), "{}", tail(&run.out));
+    assert!(
+        run.out.contains("REJECTED") && run.out.contains("path-escape"),
+        "{}",
+        tail(&run.out)
+    );
     assert!(repo.read("src/lib.rs").contains("x * 2"));
 }
 
@@ -718,12 +948,30 @@ fn law5_nothing_is_written_when_the_loop_does_not_converge() {
     let run = repo.takt(
         &mock,
         120,
-        &["loop", "--file", "src/lib.rs", "--goal", "Implement double", "--apply", "--max-ticks", "2"],
+        &[
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "Implement double",
+            "--apply",
+            "--max-ticks",
+            "2",
+        ],
         &[],
     );
 
-    assert_eq!(run.code, 2, "exit code 2 = not converged\n{}", tail(&run.out));
-    assert_eq!(repo.read("src/lib.rs"), DOUBLE_SRC, "a failed loop must leave the repository untouched");
+    assert_eq!(
+        run.code,
+        2,
+        "exit code 2 = not converged\n{}",
+        tail(&run.out)
+    );
+    assert_eq!(
+        repo.read("src/lib.rs"),
+        DOUBLE_SRC,
+        "a failed loop must leave the repository untouched"
+    );
 }
 
 #[test]
@@ -739,17 +987,39 @@ fn law5_a_timed_out_oracle_leaves_no_process_behind() {
     let run = repo.takt(
         &mock,
         20,
-        &["loop", "--file", "src/main.rs", "--goal", "noop", "--oracle", "cargo run --quiet", "--max-ticks", "1"],
+        &[
+            "loop",
+            "--file",
+            "src/main.rs",
+            "--goal",
+            "noop",
+            "--oracle",
+            "cargo run --quiet",
+            "--max-ticks",
+            "1",
+        ],
         &[("WO001_HEARTBEAT", heartbeat.to_str().unwrap())],
     );
 
-    assert_ne!(run.code, 0, "an oracle that never finishes cannot be green\n{}", tail(&run.out));
+    assert_ne!(
+        run.code,
+        0,
+        "an oracle that never finishes cannot be green\n{}",
+        tail(&run.out)
+    );
     let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
     let first = size(&heartbeat);
-    assert!(first > 0, "the oracle never ran, so the test proves nothing\n{}", tail(&run.out));
+    assert!(
+        first > 0,
+        "the oracle never ran, so the test proves nothing\n{}",
+        tail(&run.out)
+    );
     std::thread::sleep(Duration::from_secs(2));
     let second = size(&heartbeat);
-    assert_eq!(first, second, "the timed-out oracle is still alive after takt exited");
+    assert_eq!(
+        first, second,
+        "the timed-out oracle is still alive after takt exited"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -765,8 +1035,16 @@ fn an_oracle_that_cannot_start_is_an_error_not_a_failing_test() {
         &mock,
         60,
         &[
-            "loop", "--file", "src/lib.rs", "--goal", "Implement double", "--oracle",
-            "wo001-no-such-program --version", "--apply", "--max-ticks", "2",
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "Implement double",
+            "--oracle",
+            "wo001-no-such-program --version",
+            "--apply",
+            "--max-ticks",
+            "2",
         ],
         &[],
     );
@@ -782,7 +1060,11 @@ fn an_oracle_that_cannot_start_is_an_error_not_a_failing_test() {
         0,
         "no model traffic for an oracle that does not exist"
     );
-    assert!(run.out.contains("wo001-no-such-program"), "the error must name the program\n{}", tail(&run.out));
+    assert!(
+        run.out.contains("wo001-no-such-program"),
+        "the error must name the program\n{}",
+        tail(&run.out)
+    );
     assert_eq!(repo.read("src/lib.rs"), DOUBLE_SRC);
 }
 
@@ -804,12 +1086,25 @@ fn windows_oracle_starts_when_path_is_too_long_for_cmd() {
     let run = repo.takt(
         &mock,
         120,
-        &["loop", "--file", "src/lib.rs", "--goal", "Implement double", "--apply", "--max-ticks", "2"],
+        &[
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "Implement double",
+            "--apply",
+            "--max-ticks",
+            "2",
+        ],
         &[("PATH", path.as_str())],
     );
 
     assert_eq!(run.code, 0, "{}", tail(&run.out));
-    assert!(repo.read("src/lib.rs").contains("x * 2"), "{}", tail(&run.out));
+    assert!(
+        repo.read("src/lib.rs").contains("x * 2"),
+        "{}",
+        tail(&run.out)
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -821,7 +1116,19 @@ fn usage_errors_do_not_look_like_loop_outcomes() {
     let repo = double_repo();
     let mock = mock_model(&[DOUBLE_FIX]);
 
-    let run = repo.takt(&mock, 120, &["loop", "--file", "src/lib.rs", "--goal", "x", "--no-such-flag"], &[]);
+    let run = repo.takt(
+        &mock,
+        120,
+        &[
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "x",
+            "--no-such-flag",
+        ],
+        &[],
+    );
 
     assert!(
         ![0, 2, 3].contains(&run.code),
@@ -846,8 +1153,14 @@ fn receipt_describes_a_green_run() {
         &mock,
         120,
         &[
-            "loop", "--file", "src/lib.rs", "--goal", "Implement gross_cents", "--apply",
-            "--receipt", receipt_path.to_str().unwrap(),
+            "loop",
+            "--file",
+            "src/lib.rs",
+            "--goal",
+            "Implement gross_cents",
+            "--apply",
+            "--receipt",
+            receipt_path.to_str().unwrap(),
         ],
         &[],
     );
@@ -857,11 +1170,21 @@ fn receipt_describes_a_green_run() {
     let r: serde_json::Value = serde_json::from_str(&raw).expect("receipt is JSON");
     assert_eq!(r["outcome"], "green", "{raw}");
     assert_eq!(r["model"], "mock-model", "{raw}");
-    assert_eq!(r["files_changed"], serde_json::json!(["src/lib.rs"]), "{raw}");
+    assert_eq!(
+        r["files_changed"],
+        serde_json::json!(["src/lib.rs"]),
+        "{raw}"
+    );
     assert_eq!(r["failing_after"], 0, "{raw}");
     assert!(r["failing_before"].as_u64().unwrap_or(0) >= 1, "{raw}");
     assert!(r["ticks"].as_u64().unwrap_or(0) >= 1, "{raw}");
     assert!(r["elapsed_ms"].is_u64(), "{raw}");
     assert!(!r["oracle"].as_str().unwrap_or("").is_empty(), "{raw}");
-    assert!(r["frozen_digest"].as_str().map(|d| d.len() >= 16).unwrap_or(false), "{raw}");
+    assert!(
+        r["frozen_digest"]
+            .as_str()
+            .map(|d| d.len() >= 16)
+            .unwrap_or(false),
+        "{raw}"
+    );
 }

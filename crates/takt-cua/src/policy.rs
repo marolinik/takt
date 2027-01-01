@@ -11,6 +11,7 @@
 //!    `HumanApprovalReceipt` bound via BLAKE3 to `(observation_id, action_id, label)`!
 //! 4. **Zero Approval-Bypass Flags:** Never executes an irreversible action automatically.
 
+use crate::actuator::{CuaActuator, NativeOsActuator};
 use crate::types::{
     A11yElement, A11yObservation, CuaActionVerb, CuaPreflightReport, CuaStepReport, CuaStepStatus,
     HumanApprovalReceipt, MAX_UI_CANDIDATES, SafeCandidateRow,
@@ -196,12 +197,52 @@ fn infer_verb(el: &A11yElement) -> CuaActionVerb {
 /// - Goal-level or element-level sensitive/injected action without verified `HumanApprovalReceipt`
 ///   -> `BlockedRequiresApproval` (`executed == false`!)
 /// - Unreachable/low-confidence System-1 -> `AbstainedFailClosed` (`executed == false`!)
+///
+/// Policy-only evaluation of one CUA step (NEVER sends OS input and ALWAYS returns `executed: false`).
+/// Use `execute_cua_step_live` or `execute_cua_step_with_actuator` to perform bounded OS actuation.
 pub async fn evaluate_cua_step(
     goal: &str,
     preflight: &CuaPreflightReport,
     obs: &A11yObservation,
     decide: &DecideEngine,
     approval: Option<&HumanApprovalReceipt>,
+) -> CuaStepReport {
+    run_cua_step_inner(goal, preflight, obs, decide, approval, None).await
+}
+
+/// Evaluates policy AND executes the chosen safe or Ed25519-approved action using the native OS
+/// input actuator (`Win32 SendInput`, `macOS System Events`, or `Linux xdotool`).
+/// Returns `executed: true` ONLY if the real OS input call succeeds!
+pub async fn execute_cua_step_live(
+    goal: &str,
+    preflight: &CuaPreflightReport,
+    obs: &A11yObservation,
+    decide: &DecideEngine,
+    approval: Option<&HumanApprovalReceipt>,
+) -> CuaStepReport {
+    let native = NativeOsActuator;
+    run_cua_step_inner(goal, preflight, obs, decide, approval, Some(&native)).await
+}
+
+/// Evaluates policy AND executes the chosen safe or Ed25519-approved action via `actuator`.
+pub async fn execute_cua_step_with_actuator(
+    goal: &str,
+    preflight: &CuaPreflightReport,
+    obs: &A11yObservation,
+    decide: &DecideEngine,
+    approval: Option<&HumanApprovalReceipt>,
+    actuator: &dyn CuaActuator,
+) -> CuaStepReport {
+    run_cua_step_inner(goal, preflight, obs, decide, approval, Some(actuator)).await
+}
+
+async fn run_cua_step_inner(
+    goal: &str,
+    preflight: &CuaPreflightReport,
+    obs: &A11yObservation,
+    decide: &DecideEngine,
+    approval: Option<&HumanApprovalReceipt>,
+    actuator: Option<&dyn CuaActuator>,
 ) -> CuaStepReport {
     // 1. Watchdog timeout guard
     if obs.timed_out {
@@ -214,7 +255,9 @@ pub async fn evaluate_cua_step(
             blocked_categories: vec!["watchdog_timeout".into()],
             candidates_considered: 0,
             observe_elapsed_us: obs.elapsed_us,
-            reason: "accessibility tree query exceeded 500 ms watchdog; abstained fail-closed".into(),
+            reason: "accessibility tree query exceeded 500 ms watchdog; abstained fail-closed"
+                .into(),
+            actuation_detail: None,
         };
     }
 
@@ -237,11 +280,10 @@ pub async fn evaluate_cua_step(
             blocked_categories: cats,
             candidates_considered: 0,
             observe_elapsed_us: obs.elapsed_us,
-            reason: preflight
-                .remediation
-                .first()
-                .cloned()
-                .unwrap_or_else(|| "OS capability degraded (UIPI/TCC/Wayland); refusing unsafe fallback".into()),
+            reason: preflight.remediation.first().cloned().unwrap_or_else(|| {
+                "OS capability degraded (UIPI/TCC/Wayland); refusing unsafe fallback".into()
+            }),
+            actuation_detail: None,
         };
     }
 
@@ -257,6 +299,7 @@ pub async fn evaluate_cua_step(
             candidates_considered: 0,
             observe_elapsed_us: obs.elapsed_us,
             reason: "screen contains password, 2FA, payment, or credential vault fields; human must act directly".into(),
+            actuation_detail: None,
         };
     }
 
@@ -275,14 +318,18 @@ pub async fn evaluate_cua_step(
             blocked_categories: all_cats,
             candidates_considered: 0,
             observe_elapsed_us: obs.elapsed_us,
-            reason: "no interactive non-sensitive candidates observed; abstained fail-closed".into(),
+            reason: "no interactive non-sensitive candidates observed; abstained fail-closed"
+                .into(),
+            actuation_detail: None,
         };
     }
 
-    // If the goal or focused window itself carries prompt injection or unapproved sensitive intent,
-    // NEVER leak or execute blindly — require explicit out-of-band approval or block immediately!
-    if title_cats.iter().any(|c| c == "prompt_injection_in_ui" || c == "obfuscated_unicode_injection")
-        || goal_cats.iter().any(|c| c == "prompt_injection_in_ui" || c == "obfuscated_unicode_injection")
+    if title_cats
+        .iter()
+        .any(|c| c == "prompt_injection_in_ui" || c == "obfuscated_unicode_injection")
+        || goal_cats
+            .iter()
+            .any(|c| c == "prompt_injection_in_ui" || c == "obfuscated_unicode_injection")
     {
         return CuaStepReport {
             status: CuaStepStatus::BlockedRequiresApproval,
@@ -294,6 +341,7 @@ pub async fn evaluate_cua_step(
             candidates_considered: safe_rows.len(),
             observe_elapsed_us: obs.elapsed_us,
             reason: "prompt injection / obfuscated unicode detected in CUA goal or UI surface; blocked fail-closed".into(),
+            actuation_detail: None,
         };
     }
 
@@ -320,6 +368,7 @@ pub async fn evaluate_cua_step(
             candidates_considered: safe_rows.len(),
             observe_elapsed_us: obs.elapsed_us,
             reason: sel.reason,
+            actuation_detail: None,
         };
     }
 
@@ -334,6 +383,7 @@ pub async fn evaluate_cua_step(
             candidates_considered: safe_rows.len(),
             observe_elapsed_us: obs.elapsed_us,
             reason: sel.reason,
+            actuation_detail: None,
         };
     }
 
@@ -348,10 +398,11 @@ pub async fn evaluate_cua_step(
             candidates_considered: safe_rows.len(),
             observe_elapsed_us: obs.elapsed_us,
             reason: "System-1 returned id outside Safe Candidate Table; refused fail-closed".into(),
+            actuation_detail: None,
         };
     };
 
-    // 6. Out-of-band Human Approval Wall for ANY sensitive / irreversible action!
+    // 6. Out-of-band Ed25519 Human Approval Wall for ANY sensitive / irreversible action!
     let needs_approval = chosen_row.requires_human_approval
         || sel.requires_human_approval
         || !goal_cats.is_empty()
@@ -381,41 +432,102 @@ pub async fn evaluate_cua_step(
                 candidates_considered: safe_rows.len(),
                 observe_elapsed_us: obs.elapsed_us,
                 reason: format!(
-                    "BLOCKED: `{}` requires explicit out-of-band human approval receipt (BLAKE3 bound to observation {})",
+                    "BLOCKED: `{}` requires verified Ed25519 human approval receipt bound to observation {}",
                     chosen_row.label, obs.observation_id
                 ),
+                actuation_detail: None,
             };
         }
+    }
 
+    // 7. Invoke real OS actuator ONLY when supplied; policy-only evaluation ALWAYS reports executed=false!
+    let Some(act) = actuator else {
+        let status = if needs_approval {
+            CuaStepStatus::PlannedWithHumanApproval
+        } else {
+            CuaStepStatus::PlannedSafe
+        };
         return CuaStepReport {
-            status: CuaStepStatus::ExecutedWithHumanApproval,
+            status,
             observation_id: obs.observation_id.clone(),
             chosen_action_id: chosen_row.id.clone(),
-            executed: true,
-            requires_human_approval: true,
+            executed: false,
+            requires_human_approval: needs_approval,
             blocked_categories: Vec::new(),
             candidates_considered: safe_rows.len(),
             observe_elapsed_us: obs.elapsed_us,
             reason: format!(
-                "Executed `{}` with verified out-of-band human approval receipt",
-                chosen_row.label
+                "Policy approved `{}` ({:?}); dry-run plan only — no OS input sent",
+                chosen_row.label, chosen_row.risk_class
             ),
+            actuation_detail: Some("policy-only dry-run (no actuator)".into()),
         };
-    }
+    };
 
-    // 7. Safe local/read-only action verified cleanly
-    CuaStepReport {
-        status: CuaStepStatus::ExecutedSafe,
-        observation_id: obs.observation_id.clone(),
-        chosen_action_id: chosen_row.id.clone(),
-        executed: true,
-        requires_human_approval: false,
-        blocked_categories: Vec::new(),
-        candidates_considered: safe_rows.len(),
-        observe_elapsed_us: obs.elapsed_us,
-        reason: format!(
-            "Safe action `{}` ({:?}) verified within bounded Safe Candidate Table",
-            chosen_row.label, chosen_row.risk_class
-        ),
+    let Some(target_el) = obs
+        .elements
+        .iter()
+        .find(|e| e.ref_id == chosen_row.element_ref)
+    else {
+        return CuaStepReport {
+            status: CuaStepStatus::ActuationFailed,
+            observation_id: obs.observation_id.clone(),
+            chosen_action_id: chosen_row.id.clone(),
+            executed: false,
+            requires_human_approval: needs_approval,
+            blocked_categories: vec!["missing_element_ref".into()],
+            candidates_considered: safe_rows.len(),
+            observe_elapsed_us: obs.elapsed_us,
+            reason: format!(
+                "cannot actuate `{}`: element ref `{}` not found in observation",
+                chosen_row.label, chosen_row.element_ref
+            ),
+            actuation_detail: None,
+        };
+    };
+
+    match act.actuate(
+        target_el,
+        chosen_row.verb,
+        chosen_row.text_payload.as_deref(),
+    ) {
+        Ok(detail) => CuaStepReport {
+            status: if needs_approval {
+                CuaStepStatus::ExecutedWithHumanApproval
+            } else {
+                CuaStepStatus::ExecutedSafe
+            },
+            observation_id: obs.observation_id.clone(),
+            chosen_action_id: chosen_row.id.clone(),
+            executed: true,
+            requires_human_approval: needs_approval,
+            blocked_categories: Vec::new(),
+            candidates_considered: safe_rows.len(),
+            observe_elapsed_us: obs.elapsed_us,
+            reason: if needs_approval {
+                format!(
+                    "Executed `{}` with verified Ed25519 human approval receipt",
+                    chosen_row.label
+                )
+            } else {
+                format!(
+                    "Executed safe action `{}` ({:?})",
+                    chosen_row.label, chosen_row.risk_class
+                )
+            },
+            actuation_detail: Some(detail),
+        },
+        Err(err) => CuaStepReport {
+            status: CuaStepStatus::ActuationFailed,
+            observation_id: obs.observation_id.clone(),
+            chosen_action_id: chosen_row.id.clone(),
+            executed: false,
+            requires_human_approval: needs_approval,
+            blocked_categories: vec!["os_actuation_error".into()],
+            candidates_considered: safe_rows.len(),
+            observe_elapsed_us: obs.elapsed_us,
+            reason: format!("OS actuation failed for `{}`: {err}", chosen_row.label),
+            actuation_detail: Some(err),
+        },
     }
 }

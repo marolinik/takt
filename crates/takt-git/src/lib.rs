@@ -45,7 +45,10 @@ pub struct GitConnector;
 impl GitConnector {
     /// Creates an invisible Shadow Checkpoint under `refs/takt/checkpoints/<label>`.
     /// Keeps `git log` and `git status` spotless while enabling 1-keystroke `r` Time-Travel.
-    pub async fn save_shadow_checkpoint(repo_root: &Path, label: &str) -> Result<Option<ShadowCheckpoint>> {
+    pub async fn save_shadow_checkpoint(
+        repo_root: &Path,
+        label: &str,
+    ) -> Result<Option<ShadowCheckpoint>> {
         if !is_git_repo(repo_root).await {
             return Ok(None);
         }
@@ -56,7 +59,9 @@ impl GitConnector {
             .args(["stash", "create", label])
             .output()
             .await?;
-        let mut sha = String::from_utf8_lossy(&stash_out.stdout).trim().to_string();
+        let mut sha = String::from_utf8_lossy(&stash_out.stdout)
+            .trim()
+            .to_string();
 
         // If working tree was clean, snapshot current HEAD
         if sha.is_empty() {
@@ -76,7 +81,13 @@ impl GitConnector {
 
         let safe_label: String = label
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '-'
+                }
+            })
             .collect();
         let ref_name = format!("refs/takt/checkpoints/{}", safe_label);
 
@@ -182,15 +193,35 @@ impl GitConnector {
                 let is_repair = msg.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| {
                     matches!(
                         w.to_ascii_lowercase().as_str(),
-                        "fix" | "fixes" | "fixed" | "fixing" | "hotfix" | "hotfixes" | "bugfix"
-                            | "bugfixes" | "bug" | "bugs" | "revert" | "reverts" | "reverted"
+                        "fix"
+                            | "fixes"
+                            | "fixed"
+                            | "fixing"
+                            | "hotfix"
+                            | "hotfixes"
+                            | "bugfix"
+                            | "bugfixes"
+                            | "bug"
+                            | "bugs"
+                            | "revert"
+                            | "reverts"
+                            | "reverted"
                             | "reverting"
                     )
                 });
-                current_msg = if is_repair { msg.trim().to_string() } else { String::new() };
+                current_msg = if is_repair {
+                    msg.trim().to_string()
+                } else {
+                    String::new()
+                };
             } else if !current_msg.is_empty() {
                 let sig = ScarStore::hash_error(l, &current_msg);
-                let _ = scars.record_scar(l, &sig, &format!("Historical fix: {}", current_msg), "git_mine");
+                let _ = scars.record_scar(
+                    l,
+                    &sig,
+                    &format!("Historical fix: {}", current_msg),
+                    "git_mine",
+                );
                 count += 1;
             }
         }
@@ -254,10 +285,17 @@ impl GitConnector {
 
         let resp = req.send().await?;
         if !resp.status().is_success() {
-            bail!("Forge API returned HTTP {} for issue #{}", resp.status(), issue_number);
+            bail!(
+                "Forge API returned HTTP {} for issue #{}",
+                resp.status(),
+                issue_number
+            );
         }
         let val: serde_json::Value = resp.json().await?;
-        let raw_title = val["title"].as_str().unwrap_or("Untitled issue").to_string();
+        let raw_title = val["title"]
+            .as_str()
+            .unwrap_or("Untitled issue")
+            .to_string();
         let raw_body = val["body"]
             .as_str()
             .or_else(|| val["description"].as_str())
@@ -391,18 +429,17 @@ impl GitConnector {
     ) -> Result<String> {
         if let GateDecision::RequireHumanApproval(msg) | GateDecision::Deny(msg) =
             PolicyGate::evaluate(&CapabilityAction::ForgePrCreate, policy)
+            && !req.human_approved
         {
-            if !req.human_approved {
-                bail!("APPROVAL GATE BLOCKED: {} (pass --approve to confirm)", msg);
-            }
+            bail!("APPROVAL GATE BLOCKED: {} (pass --approve to confirm)", msg);
         }
 
         let remote = Self::detect_forge(repo_root)
             .await
             .ok_or_else(|| anyhow::anyhow!("No Git origin remote configured"))?;
-        let token = resolve_forge_token(remote.kind)
-            .await
-            .ok_or_else(|| anyhow::anyhow!("No forge token found (set GITHUB_TOKEN or login via `gh auth login`)"))?;
+        let token = resolve_forge_token(remote.kind).await.ok_or_else(|| {
+            anyhow::anyhow!("No forge token found (set GITHUB_TOKEN or login via `gh auth login`)")
+        })?;
 
         let api_url = match remote.kind {
             ForgeKind::GitHub => format!(
@@ -449,7 +486,11 @@ impl GitConnector {
         if !resp.status().is_success() {
             let st = resp.status();
             let err = resp.text().await.unwrap_or_default();
-            bail!("PR creation failed (HTTP {}): {}", st, err.chars().take(200).collect::<String>());
+            bail!(
+                "PR creation failed (HTTP {}): {}",
+                st,
+                err.chars().take(200).collect::<String>()
+            );
         }
         let val: serde_json::Value = resp.json().await?;
         Ok(val["html_url"]
@@ -477,20 +518,19 @@ async fn resolve_forge_token(kind: ForgeKind) -> Option<String> {
         _ => &["GITEA_TOKEN", "FORGE_TOKEN"],
     };
     for v in vars {
-        if let Ok(val) = std::env::var(v) {
-            if !val.trim().is_empty() {
-                return Some(val);
-            }
+        if let Ok(val) = std::env::var(v)
+            && !val.trim().is_empty()
+        {
+            return Some(val);
         }
     }
-    if kind == ForgeKind::GitHub {
-        if let Ok(out) = Command::new("gh").args(["auth", "token"]).output().await {
-            if out.status.success() {
-                let tok = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if !tok.is_empty() {
-                    return Some(tok);
-                }
-            }
+    if kind == ForgeKind::GitHub
+        && let Ok(out) = Command::new("gh").args(["auth", "token"]).output().await
+        && out.status.success()
+    {
+        let tok = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !tok.is_empty() {
+            return Some(tok);
         }
     }
     None
@@ -500,13 +540,11 @@ pub fn parse_remote_url(raw: &str) -> Option<ForgeRemote> {
     let cleaned = raw.trim().trim_end_matches(".git");
     let (host, path) = if let Some(rest) = cleaned.strip_prefix("git@") {
         rest.split_once(':')?
-    } else if let Some(rest) = cleaned
-        .strip_prefix("https://")
-        .or_else(|| cleaned.strip_prefix("http://"))
-    {
-        rest.split_once('/')?
     } else {
-        return None;
+        let rest = cleaned
+            .strip_prefix("https://")
+            .or_else(|| cleaned.strip_prefix("http://"))?;
+        rest.split_once('/')?
     };
 
     let mut segs = path.split('/').filter(|s| !s.is_empty());
@@ -573,13 +611,21 @@ mod tests {
 
         // Mutate file
         std::fs::write(tmp.path().join("app.rs"), "pub fn v() -> i32 { 999 }\n").unwrap();
-        assert!(std::fs::read_to_string(tmp.path().join("app.rs")).unwrap().contains("999"));
+        assert!(
+            std::fs::read_to_string(tmp.path().join("app.rs"))
+                .unwrap()
+                .contains("999")
+        );
 
         // Rewind to shadow ref!
         GitConnector::rewind_to_checkpoint(tmp.path(), &cp.ref_name)
             .await
             .unwrap();
-        assert!(std::fs::read_to_string(tmp.path().join("app.rs")).unwrap().contains("{ 1 }"));
+        assert!(
+            std::fs::read_to_string(tmp.path().join("app.rs"))
+                .unwrap()
+                .contains("{ 1 }")
+        );
 
         // Historical scar mining picks up the `fix:` commit!
         let scars = ScarStore::open(tmp.path()).unwrap();

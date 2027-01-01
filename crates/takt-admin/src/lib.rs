@@ -28,15 +28,16 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use takt_build::{
     AnswersDecision, AutoInteraction, BuildInteraction, BuildPhase, BuildRecord, BuildStartError,
     CapabilityMode, CapabilitySelection, ConnectorDef, ConnectorKind, CriteriaDecision,
     LiveLogEvent, MilestoneBuildOptions, MilestoneStatus, ProjectRecord, SetAsideEntry, SkillDef,
     SkillScope, StackProfile, append_feature_milestone, build_milestone_self_healing,
-    build_project_all_with_llm, build_root_dir, connector_templates, delete_connector,
-    delete_skill, drive_build, execute_connector_call, format_skills_prompt_section,
-    import_skills_from_dir, init_project, is_valid_program_name, load_all_connectors,
-    load_all_skills, load_project_scars,
+    build_project_all_with_llm, build_root_dir, connector_sovereign_locked, connector_templates,
+    delete_connector, delete_skill, drive_build, execute_connector_call,
+    format_skills_prompt_section, import_skills_from_dir, init_project, is_valid_program_name,
+    load_all_connectors, load_all_skills, load_project_scars,
     plan_project_with_llm_and_capabilities, prepare_new_build, probe_connector,
     regenerate_milestone_uat_with_llm, render_project_report_md, resolve_capabilities,
     save_connector, save_skill, scan_workspace_projects, set_connector_mode, set_skill_mode,
@@ -50,7 +51,7 @@ use takt_router::{GearboxRouter, discover_providers};
 use takt_sec::{KeyStore, SovereignGuard, default_key_store, key_source};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 
 pub const ADMIN_PAGE_HTML: &str = include_str!("page.html");
 pub const STUDIO_CSS: &str = include_str!("studio.css");
@@ -58,7 +59,10 @@ pub const STUDIO_JS: &str = include_str!("studio.js");
 
 const STUDIO_CSP_HEADER: &str = "Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src http://127.0.0.1:* http://localhost:*; base-uri 'none'; object-src 'none'; frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n";
 
+const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_REQ_BYTES: usize = 4 * 1024 * 1024;
+const READ_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_CONCURRENT_CONNS: usize = 128;
 
 struct BuildInbox {
     answers: Mutex<Option<BTreeMap<String, String>>>,
@@ -189,6 +193,7 @@ pub async fn run_studio_server(
         cocoon: takt_cocoon_mgr::CocoonSupervisor::new(),
     });
 
+    let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS));
     loop {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {
@@ -198,8 +203,13 @@ pub async fn run_studio_server(
                 let Ok((stream, _peer)) = res else {
                     break;
                 };
+                let Ok(permit) = Arc::clone(&sem).try_acquire_owned() else {
+                    drop(stream);
+                    continue;
+                };
                 let st = Arc::clone(&state);
                 tokio::spawn(async move {
+                    let _permit = permit;
                     let _ = handle_conn(stream, st).await;
                 });
             }
@@ -266,7 +276,13 @@ fn try_open_desktop_app_window(url: &str) -> bool {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        for bin in ["google-chrome", "chromium", "chromium-browser", "brave-browser", "microsoft-edge"] {
+        for bin in [
+            "google-chrome",
+            "chromium",
+            "chromium-browser",
+            "brave-browser",
+            "microsoft-edge",
+        ] {
             if std::process::Command::new(bin)
                 .args([&app_arg, "--window-size=1440,920"])
                 .stdin(std::process::Stdio::null())
@@ -359,11 +375,7 @@ fn fill_os_random(buf: &mut [u8]) -> Result<()> {
 
 #[cfg(not(any(windows, unix)))]
 fn fill_os_random(buf: &mut [u8]) -> Result<()> {
-    let seed = format!(
-        "{:?}-{}",
-        std::time::SystemTime::now(),
-        std::process::id()
-    );
+    let seed = format!("{:?}-{}", std::time::SystemTime::now(), std::process::id());
     let h = blake3::hash(seed.as_bytes());
     buf.copy_from_slice(&h.as_bytes()[..buf.len()]);
     Ok(())
@@ -448,39 +460,92 @@ struct HttpRequest {
     body: String,
 }
 
-async fn read_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>> {
+enum HttpReadError {
+    BadRequest(&'static str),
+    PayloadTooLarge(&'static str),
+    Timeout,
+    Io(std::io::Error),
+}
+
+async fn read_request(
+    stream: &mut TcpStream,
+) -> std::result::Result<Option<HttpRequest>, HttpReadError> {
     let mut buf = Vec::with_capacity(8192);
     let mut chunk = [0u8; 8192];
     let mut hdr_end: Option<usize> = None;
     let mut content_len = 0usize;
 
-    loop {
-        let n = stream.read(&mut chunk).await?;
-        if n == 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-        if buf.len() > MAX_REQ_BYTES {
-            anyhow::bail!("request too large");
-        }
-        if hdr_end.is_none()
-            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
-        {
-            hdr_end = Some(pos);
-            let head = String::from_utf8_lossy(&buf[..pos]);
-            for line in head.lines().skip(1) {
-                if let Some((k, v)) = line.split_once(':')
-                    && k.trim().eq_ignore_ascii_case("content-length")
-                {
-                    content_len = v.trim().parse().unwrap_or(0);
+    let read_res = tokio::time::timeout(READ_TIMEOUT, async {
+        loop {
+            let n = stream.read(&mut chunk).await.map_err(HttpReadError::Io)?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if hdr_end.is_none() {
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    if pos > MAX_HEADER_BYTES {
+                        return Err(HttpReadError::BadRequest("request headers too large"));
+                    }
+                    hdr_end = Some(pos);
+                    let head = String::from_utf8_lossy(&buf[..pos]);
+                    let mut seen_cl: Option<usize> = None;
+                    for line in head.lines().skip(1) {
+                        if let Some((k, v)) = line.split_once(':')
+                            && k.trim().eq_ignore_ascii_case("content-length")
+                        {
+                            let raw_v = v.trim();
+                            if raw_v.is_empty() || !raw_v.bytes().all(|b| b.is_ascii_digit()) {
+                                return Err(HttpReadError::BadRequest(
+                                    "invalid Content-Length header",
+                                ));
+                            }
+                            let parsed = raw_v.parse::<usize>().map_err(|_| {
+                                HttpReadError::PayloadTooLarge("Content-Length exceeds limit")
+                            })?;
+                            if parsed > MAX_REQ_BYTES {
+                                return Err(HttpReadError::PayloadTooLarge(
+                                    "Content-Length exceeds maximum allowed request size",
+                                ));
+                            }
+                            if let Some(prev) = seen_cl
+                                && prev != parsed
+                            {
+                                return Err(HttpReadError::BadRequest(
+                                    "conflicting Content-Length headers",
+                                ));
+                            }
+                            seen_cl = Some(parsed);
+                            content_len = parsed;
+                        }
+                    }
+                } else if buf.len() > MAX_HEADER_BYTES {
+                    return Err(HttpReadError::BadRequest("request headers too large"));
+                }
+            }
+            if buf.len() > MAX_HEADER_BYTES + 4 + MAX_REQ_BYTES {
+                return Err(HttpReadError::PayloadTooLarge(
+                    "request body exceeds maximum allowed size",
+                ));
+            }
+            if let Some(end) = hdr_end {
+                let total_needed = end
+                    .checked_add(4)
+                    .and_then(|s| s.checked_add(content_len))
+                    .ok_or(HttpReadError::PayloadTooLarge("Content-Length overflow"))?;
+                if buf.len() >= total_needed {
+                    break;
                 }
             }
         }
-        if let Some(end) = hdr_end
-            && buf.len() >= end + 4 + content_len
-        {
-            break;
-        }
+        Ok(())
+    })
+    .await;
+
+    match read_res {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return Err(e),
+        Err(_) => return Err(HttpReadError::Timeout),
     }
 
     let Some(end) = hdr_end else {
@@ -505,7 +570,10 @@ async fn read_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>> {
     }
 
     let body_start = end + 4;
-    let body_end = (body_start + content_len).min(buf.len());
+    let body_end = body_start
+        .checked_add(content_len)
+        .ok_or(HttpReadError::PayloadTooLarge("Content-Length overflow"))?
+        .min(buf.len());
     let body = String::from_utf8_lossy(&buf[body_start..body_end]).to_string();
 
     Ok(Some(HttpRequest {
@@ -535,7 +603,12 @@ async fn write_response(
     Ok(())
 }
 
-pub(crate) async fn write_json(stream: &mut TcpStream, status: u16, reason: &str, val: &Value) -> Result<()> {
+pub(crate) async fn write_json(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    val: &Value,
+) -> Result<()> {
     let body = serde_json::to_string(val)?;
     write_response(
         stream,
@@ -549,14 +622,44 @@ pub(crate) async fn write_json(stream: &mut TcpStream, status: u16, reason: &str
 }
 
 async fn handle_conn(mut stream: TcpStream, state: Arc<AdminState>) -> Result<()> {
-    let Some(req) = read_request(&mut stream).await? else {
-        return Ok(());
+    let req = match read_request(&mut stream).await {
+        Ok(Some(r)) => r,
+        Ok(None) => return Ok(()),
+        Err(HttpReadError::BadRequest(msg)) => {
+            let _ = write_json(&mut stream, 400, "Bad Request", &json!({"error": msg})).await;
+            return Ok(());
+        }
+        Err(HttpReadError::PayloadTooLarge(msg)) => {
+            let _ = write_json(
+                &mut stream,
+                413,
+                "Payload Too Large",
+                &json!({"error": msg}),
+            )
+            .await;
+            return Ok(());
+        }
+        Err(HttpReadError::Timeout) => {
+            let _ = write_json(
+                &mut stream,
+                408,
+                "Request Timeout",
+                &json!({"error": "request read timeout"}),
+            )
+            .await;
+            return Ok(());
+        }
+        Err(HttpReadError::Io(e)) => return Err(e.into()),
     };
 
     // Static Studio shell assets (`/__takt/studio.css`, `/__takt/studio.js`) carry zero secrets
     // or workspace data; allow loopback `GET` so `<link>` / `<script>` tags load cleanly after
     // `history.replaceState` scrubs `?token=` from the URL bar.
-    if req.method == "GET" && matches!(req.path.as_str(), "/__takt/studio.css" | "/__takt/studio.js")
+    if req.method == "GET"
+        && matches!(
+            req.path.as_str(),
+            "/__takt/studio.css" | "/__takt/studio.js"
+        )
     {
         let host_ok = req
             .headers
@@ -691,13 +794,8 @@ async fn handle_conn(mut stream: TcpStream, state: Arc<AdminState>) -> Result<()
         ("GET", "/api/builds") => {
             let mut builds = scan_workspace_builds(&state.current_workspace());
             builds.sort_by(|a, b| b.started_at.cmp(&a.started_at));
-            let active_ids: std::collections::HashSet<String> = state
-                .active
-                .lock()
-                .unwrap()
-                .keys()
-                .cloned()
-                .collect();
+            let active_ids: std::collections::HashSet<String> =
+                state.active.lock().unwrap().keys().cloned().collect();
             let rows: Vec<Value> = builds
                 .into_iter()
                 .map(|r| {
@@ -778,9 +876,7 @@ async fn handle_conn(mut stream: TcpStream, state: Arc<AdminState>) -> Result<()
         ("POST", "/api/cocoon/start") => {
             v22_api::handle_post_cocoon_start(&mut stream, &state, &req.body).await
         }
-        ("POST", "/api/cocoon/stop") => {
-            v22_api::handle_post_cocoon_stop(&mut stream, &state).await
-        }
+        ("POST", "/api/cocoon/stop") => v22_api::handle_post_cocoon_stop(&mut stream, &state).await,
         ("POST", "/api/proof/seal") => {
             v22_api::handle_post_proof_seal(&mut stream, &state, &req.body).await
         }
@@ -812,17 +908,13 @@ async fn handle_conn(mut stream: TcpStream, state: Arc<AdminState>) -> Result<()
         ("POST", "/api/decide/route") => {
             v24_api::handle_post_decide_route(&mut stream, &state, &req.body).await
         }
-        ("GET", "/api/goals") => {
-            v24_api::handle_get_goals(&mut stream, &state, &req.query).await
-        }
+        ("GET", "/api/goals") => v24_api::handle_get_goals(&mut stream, &state, &req.query).await,
         ("POST", "/api/goals") => {
             v24_api::handle_post_create_goal(&mut stream, &state, &req.body).await
         }
         ("GET", "/api/cua/status") => v24_api::handle_get_cua_status(&mut stream).await,
         ("POST", "/api/demo/run") => v24_api::handle_post_run_demo(&mut stream).await,
-        ("GET", "/api/escape-board") => {
-            v24_api::handle_get_escape_board(&mut stream, &state).await
-        }
+        ("GET", "/api/escape-board") => v24_api::handle_get_escape_board(&mut stream, &state).await,
         ("GET", "/api/packs") => v24_api::handle_get_packs(&mut stream).await,
         ("POST", "/api/packs/install") => {
             v24_api::handle_post_install_pack(&mut stream, &state, &req.body).await
@@ -837,9 +929,7 @@ async fn handle_conn(mut stream: TcpStream, state: Arc<AdminState>) -> Result<()
             handle_get_capabilities(&mut stream, &state, &req.query).await
         }
         ("POST", "/api/skills") => handle_post_skill(&mut stream, &state, &req.body).await,
-        ("POST", "/api/skills/import") => {
-            handle_post_skills_import(&mut stream, &req.body).await
-        }
+        ("POST", "/api/skills/import") => handle_post_skills_import(&mut stream, &req.body).await,
         ("POST", "/api/connectors") => handle_post_connector(&mut stream, &state, &req.body).await,
         ("GET", "/api/workspace") => handle_get_workspace(&mut stream, &state).await,
         ("POST", "/api/workspace") => handle_post_workspace(&mut stream, &state, &req.body).await,
@@ -868,7 +958,10 @@ async fn handle_conn(mut stream: TcpStream, state: Arc<AdminState>) -> Result<()
             state.preview_proxy.set_target_port(app_port);
             if let Some(obj) = st.as_object_mut() {
                 obj.insert("proxy_url".into(), json!(state.preview_proxy.preview_url()));
-                obj.insert("proxy_origin".into(), json!(state.preview_proxy.proxy_origin()));
+                obj.insert(
+                    "proxy_origin".into(),
+                    json!(state.preview_proxy.proxy_origin()),
+                );
                 obj.insert("inspector_nonce".into(), json!(state.preview_proxy.nonce()));
             }
             write_json(&mut stream, 200, "OK", &st).await
@@ -929,7 +1022,13 @@ async fn handle_dynamic_route(
                     write_json(stream, 200, "OK", &val).await
                 }
                 None => {
-                    write_json(stream, 404, "Not Found", &json!({"error": "build not found"})).await
+                    write_json(
+                        stream,
+                        404,
+                        "Not Found",
+                        &json!({"error": "build not found"}),
+                    )
+                    .await
                 }
             }
         }
@@ -948,8 +1047,13 @@ async fn handle_dynamic_route(
         ("GET", ["api", "builds", id, "sealed"]) => {
             let id = percent_decode(id);
             let Some((proj_dir, rec)) = find_build_record(state, &id) else {
-                return write_json(stream, 404, "Not Found", &json!({"error": "build not found"}))
-                    .await;
+                return write_json(
+                    stream,
+                    404,
+                    "Not Found",
+                    &json!({"error": "build not found"}),
+                )
+                .await;
             };
             if rec.phase != BuildPhase::Accepted && rec.phase != BuildPhase::NotAccepted {
                 return write_json(
@@ -979,8 +1083,13 @@ async fn handle_dynamic_route(
         ("GET", ["api", "builds", id, "visible"]) => {
             let id = percent_decode(id);
             let Some((proj_dir, _)) = find_build_record(state, &id) else {
-                return write_json(stream, 404, "Not Found", &json!({"error": "build not found"}))
-                    .await;
+                return write_json(
+                    stream,
+                    404,
+                    "Not Found",
+                    &json!({"error": "build not found"}),
+                )
+                .await;
             };
             let vis_path = build_root_dir(&proj_dir, &id).join("uat.visible.json");
             match load_uat_json_with_sentences(&vis_path) {
@@ -999,8 +1108,13 @@ async fn handle_dynamic_route(
         ("GET", ["api", "builds", id, "set-aside"]) => {
             let id = percent_decode(id);
             let Some((proj_dir, rec)) = find_build_record(state, &id) else {
-                return write_json(stream, 404, "Not Found", &json!({"error": "build not found"}))
-                    .await;
+                return write_json(
+                    stream,
+                    404,
+                    "Not Found",
+                    &json!({"error": "build not found"}),
+                )
+                .await;
             };
             if rec.phase != BuildPhase::Accepted && rec.phase != BuildPhase::NotAccepted {
                 return write_json(
@@ -1042,8 +1156,13 @@ async fn handle_dynamic_route(
         ("GET", ["api", "builds", id, "report"]) => {
             let id = percent_decode(id);
             let Some((proj_dir, rec)) = find_build_record(state, &id) else {
-                return write_json(stream, 404, "Not Found", &json!({"error": "build not found"}))
-                    .await;
+                return write_json(
+                    stream,
+                    404,
+                    "Not Found",
+                    &json!({"error": "build not found"}),
+                )
+                .await;
             };
             let rep_path = build_root_dir(&proj_dir, &id).join("REPORT.md");
             match std::fs::read_to_string(&rep_path) {
@@ -1129,7 +1248,9 @@ async fn handle_dynamic_route(
             let id = percent_decode(id);
             match state.jobs.get(&id) {
                 Some(j) => write_json(stream, 200, "OK", &serde_json::to_value(&j)?).await,
-                None => write_json(stream, 404, "Not Found", &json!({"error": "job not found"})).await,
+                None => {
+                    write_json(stream, 404, "Not Found", &json!({"error": "job not found"})).await
+                }
             }
         }
         ("POST", ["api", "jobs", id, "cancel"]) => {
@@ -1137,7 +1258,13 @@ async fn handle_dynamic_route(
             if state.jobs.cancel(&id) {
                 write_json(stream, 200, "OK", &json!({"ok": true, "cancelled": id})).await
             } else {
-                write_json(stream, 404, "Not Found", &json!({"error": "running job not found"})).await
+                write_json(
+                    stream,
+                    404,
+                    "Not Found",
+                    &json!({"error": "running job not found"}),
+                )
+                .await
             }
         }
         ("PUT", ["api", "models", gear]) => {
@@ -1365,7 +1492,13 @@ async fn handle_post_answers(
     body: &str,
 ) -> Result<()> {
     let Some((proj_dir, rec)) = find_build_record(state, id) else {
-        return write_json(stream, 404, "Not Found", &json!({"error": "build not found"})).await;
+        return write_json(
+            stream,
+            404,
+            "Not Found",
+            &json!({"error": "build not found"}),
+        )
+        .await;
     };
     if rec.waiting_for.as_deref() != Some("answers") {
         return write_json(
@@ -1467,7 +1600,13 @@ async fn handle_post_criteria(
     body: &str,
 ) -> Result<()> {
     let Some((proj_dir, rec)) = find_build_record(state, id) else {
-        return write_json(stream, 404, "Not Found", &json!({"error": "build not found"})).await;
+        return write_json(
+            stream,
+            404,
+            "Not Found",
+            &json!({"error": "build not found"}),
+        )
+        .await;
     };
     if rec.waiting_for.as_deref() != Some("criteria") {
         return write_json(
@@ -1568,7 +1707,13 @@ async fn handle_post_resume(
     id: &str,
 ) -> Result<()> {
     let Some((proj_dir, rec)) = find_build_record(state, id) else {
-        return write_json(stream, 404, "Not Found", &json!({"error": "build not found"})).await;
+        return write_json(
+            stream,
+            404,
+            "Not Found",
+            &json!({"error": "build not found"}),
+        )
+        .await;
     };
     if rec.phase.is_terminal() {
         return write_json(
@@ -1838,13 +1983,7 @@ async fn handle_put_gear(
     if parsed.clear_key
         && let Err(e) = state.key_store.delete_key(gear)
     {
-        return write_json(
-            stream,
-            400,
-            "Bad Request",
-            &json!({"error": e.to_string()}),
-        )
-        .await;
+        return write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await;
     }
     if let Some(ref secret) = parsed.api_key
         && !secret.is_empty()
@@ -2186,7 +2325,10 @@ fn find_build_record(state: &AdminState, id: &str) -> Option<(PathBuf, BuildReco
     found.into_iter().find(|(_, r)| r.id == id)
 }
 
-pub(crate) fn find_project_record(state: &AdminState, id: &str) -> Option<(PathBuf, ProjectRecord)> {
+pub(crate) fn find_project_record(
+    state: &AdminState,
+    id: &str,
+) -> Option<(PathBuf, ProjectRecord)> {
     scan_workspace_projects(&state.current_workspace())
         .into_iter()
         .find(|(_, r)| r.id == id || r.name == id)
@@ -2271,7 +2413,12 @@ async fn handle_post_project(
         _ => StackProfile::RustAxumSqlite,
     };
     let proj_dir = state.current_workspace().join(&parsed.name);
-    if proj_dir.join(".takt").join("project").join("project.json").exists() {
+    if proj_dir
+        .join(".takt")
+        .join("project")
+        .join("project.json")
+        .exists()
+    {
         return write_json(
             stream,
             409,
@@ -2301,7 +2448,13 @@ async fn handle_get_project_detail(
     id: &str,
 ) -> Result<()> {
     let Some((proj_dir, rec)) = find_project_record(state, id) else {
-        return write_json(stream, 404, "Not Found", &json!({"error": "project not found"})).await;
+        return write_json(
+            stream,
+            404,
+            "Not Found",
+            &json!({"error": "project not found"}),
+        )
+        .await;
     };
     let arch_md = std::fs::read_to_string(proj_dir.join(&rec.architecture_doc)).unwrap_or_default();
     let scars = load_project_scars(&proj_dir);
@@ -2320,12 +2473,21 @@ async fn handle_post_project_plan(
     id: &str,
 ) -> Result<()> {
     let Some((proj_dir, rec)) = find_project_record(state, id) else {
-        return write_json(stream, 404, "Not Found", &json!({"error": "project not found"})).await;
+        return write_json(
+            stream,
+            404,
+            "Not Found",
+            &json!({"error": "project not found"}),
+        )
+        .await;
     };
     let job_id = state.jobs.start(
         "project_plan",
         rec.name.clone(),
-        format!("Designing ARCHITECTURE.md and vertical milestones for `{}`", rec.name),
+        format!(
+            "Designing ARCHITECTURE.md and vertical milestones for `{}`",
+            rec.name
+        ),
     );
     let cfg = TaktConfig::load_or_default(&proj_dir).unwrap_or_default();
     let jobs_plan = Arc::clone(&state.jobs);
@@ -2350,15 +2512,24 @@ async fn handle_post_project_plan(
                 &job_id,
                 LiveLogEvent::new(
                     "done",
-                    format!("Generated {} milestone(s) + ARCHITECTURE.md", rec.milestones.len()),
+                    format!(
+                        "Generated {} milestone(s) + ARCHITECTURE.md",
+                        rec.milestones.len()
+                    ),
                     Some(names.join("\n")),
                 ),
             );
-            state.jobs.finish(&job_id, true, format!("{} milestones planned", rec.milestones.len()));
+            state.jobs.finish(
+                &job_id,
+                true,
+                format!("{} milestones planned", rec.milestones.len()),
+            );
             write_json(stream, 200, "OK", &serde_json::to_value(&rec)?).await
         }
         Err(e) => {
-            state.jobs.push(&job_id, LiveLogEvent::new("error", e.to_string(), None));
+            state
+                .jobs
+                .push(&job_id, LiveLogEvent::new("error", e.to_string(), None));
             state.jobs.finish(&job_id, false, e.to_string());
             write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await
         }
@@ -2372,7 +2543,13 @@ async fn handle_post_project_verify(
     mid: &str,
 ) -> Result<()> {
     let Some((proj_dir, rec)) = find_project_record(state, id) else {
-        return write_json(stream, 404, "Not Found", &json!({"error": "project not found"})).await;
+        return write_json(
+            stream,
+            404,
+            "Not Found",
+            &json!({"error": "project not found"}),
+        )
+        .await;
     };
     let job_id = state.jobs.start(
         "milestone_verify",
@@ -2380,8 +2557,8 @@ async fn handle_post_project_verify(
         format!("Verifying {} milestone {mid} against locked guards, visible/hidden UAT, and hostile probe", rec.name),
     );
     let mid_owned = mid.to_string();
-    let res = tokio::task::spawn_blocking(move || verify_milestone(&proj_dir, &mid_owned, true))
-        .await?;
+    let res =
+        tokio::task::spawn_blocking(move || verify_milestone(&proj_dir, &mid_owned, true)).await?;
     match res {
         Ok(report) => {
             let summary = if report.accepted {
@@ -2415,7 +2592,9 @@ async fn handle_post_project_verify(
             write_json(stream, 200, "OK", &serde_json::to_value(&report)?).await
         }
         Err(e) => {
-            state.jobs.push(&job_id, LiveLogEvent::new("error", e.to_string(), None));
+            state
+                .jobs
+                .push(&job_id, LiveLogEvent::new("error", e.to_string(), None));
             state.jobs.finish(&job_id, false, e.to_string());
             write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await
         }
@@ -2428,7 +2607,13 @@ async fn handle_get_project_report(
     id: &str,
 ) -> Result<()> {
     let Some((_, rec)) = find_project_record(state, id) else {
-        return write_json(stream, 404, "Not Found", &json!({"error": "project not found"})).await;
+        return write_json(
+            stream,
+            404,
+            "Not Found",
+            &json!({"error": "project not found"}),
+        )
+        .await;
     };
     let md = render_project_report_md(&rec);
     let hdr = format!(
@@ -2590,7 +2775,8 @@ async fn handle_get_git_diff(
 ) -> Result<()> {
     let target = resolve_target_dir(state, parse_query_param(query, "dir"));
     let file = parse_query_param(query, "file");
-    let res = tokio::task::spawn_blocking(move || git_diff_report(&target, file.as_deref())).await?;
+    let res =
+        tokio::task::spawn_blocking(move || git_diff_report(&target, file.as_deref())).await?;
     match res {
         Ok(val) => write_json(stream, 200, "OK", &val).await,
         Err(e) => write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await,
@@ -2682,14 +2868,23 @@ async fn handle_post_project_milestone_build(
     body: &str,
 ) -> Result<()> {
     let Some((proj_dir, rec)) = find_project_record(state, id) else {
-        return write_json(stream, 404, "Not Found", &json!({"error": "project not found"})).await;
+        return write_json(
+            stream,
+            404,
+            "Not Found",
+            &json!({"error": "project not found"}),
+        )
+        .await;
     };
     let parsed: MilestoneBuildBody = serde_json::from_str(body).unwrap_or_default();
     let jobs = Arc::clone(&state.jobs);
     let job_id = jobs.start(
         "milestone_build",
         format!("{} / {}", rec.name, mid),
-        format!("Starting self-healing AI loop for {} milestone {mid}", rec.name),
+        format!(
+            "Starting self-healing AI loop for {} milestone {mid}",
+            rec.name
+        ),
     );
     let cancel_tok = jobs.cancel_token(&job_id);
     let jid = job_id.clone();
@@ -2707,7 +2902,7 @@ async fn handle_post_project_milestone_build(
             user_hint: parsed.hint,
             gear_override: parsed.gear,
             auto_escalate: true,
-            allow_contract_heal: true,
+            allow_contract_heal: false,
             cancel: cancel_tok,
             capabilities,
         };
@@ -2751,14 +2946,23 @@ async fn handle_post_project_build_all(
     body: &str,
 ) -> Result<()> {
     let Some((proj_dir, rec)) = find_project_record(state, id) else {
-        return write_json(stream, 404, "Not Found", &json!({"error": "project not found"})).await;
+        return write_json(
+            stream,
+            404,
+            "Not Found",
+            &json!({"error": "project not found"}),
+        )
+        .await;
     };
     let parsed: MilestoneBuildBody = serde_json::from_str(body).unwrap_or_default();
     let jobs = Arc::clone(&state.jobs);
     let job_id = jobs.start(
         "project_build_all",
         rec.name.clone(),
-        format!("Starting autonomous self-healing loop across all pending bricks of `{}`", rec.name),
+        format!(
+            "Starting autonomous self-healing loop across all pending bricks of `{}`",
+            rec.name
+        ),
     );
     let cancel_tok = jobs.cancel_token(&job_id);
     let jid = job_id.clone();
@@ -2775,7 +2979,7 @@ async fn handle_post_project_build_all(
             user_hint: parsed.hint,
             gear_override: parsed.gear,
             auto_escalate: true,
-            allow_contract_heal: true,
+            allow_contract_heal: false,
             cancel: cancel_tok,
             capabilities,
         };
@@ -2788,7 +2992,10 @@ async fn handle_post_project_build_all(
         match res {
             Ok(rep) => {
                 let msg = if rep.all_accepted {
-                    format!("All {} completed milestone(s) ACCEPTED & GUARD LOCKED", rep.completed.len())
+                    format!(
+                        "All {} completed milestone(s) ACCEPTED & GUARD LOCKED",
+                        rep.completed.len()
+                    )
                 } else if rep.cancelled {
                     format!("Stopped by user ({} milestone(s) run)", rep.completed.len())
                 } else {
@@ -2822,7 +3029,13 @@ async fn handle_post_project_milestone_regen_uat(
     body: &str,
 ) -> Result<()> {
     let Some((proj_dir, rec)) = find_project_record(state, id) else {
-        return write_json(stream, 404, "Not Found", &json!({"error": "project not found"})).await;
+        return write_json(
+            stream,
+            404,
+            "Not Found",
+            &json!({"error": "project not found"}),
+        )
+        .await;
     };
     let parsed: RegenUatBody = serde_json::from_str(body).unwrap_or_default();
     let jobs = Arc::clone(&state.jobs);
@@ -2899,7 +3112,14 @@ async fn handle_post_workspace_test(
         let res = tokio::task::spawn_blocking(move || run_workspace_test_cmd(&dir, &cmd_str)).await;
         match res {
             Ok(Ok((code, output))) => {
-                let tail: String = output.chars().rev().take(6000).collect::<String>().chars().rev().collect();
+                let tail: String = output
+                    .chars()
+                    .rev()
+                    .take(6000)
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect();
                 jobs.push(
                     &jid,
                     LiveLogEvent::new(
@@ -2954,7 +3174,10 @@ async fn handle_post_workspace_loop(
             return write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await;
         }
     };
-    if parsed.file.trim().is_empty() || parsed.goal.trim().is_empty() || parsed.oracle.trim().is_empty() {
+    if parsed.file.trim().is_empty()
+        || parsed.goal.trim().is_empty()
+        || parsed.oracle.trim().is_empty()
+    {
         return write_json(
             stream,
             400,
@@ -2968,7 +3191,10 @@ async fn handle_post_workspace_loop(
     let job_id = jobs.start(
         "repo_loop",
         format!("{} ({})", parsed.file, strip_unc_prefix(&dir)),
-        format!("Starting TAKT verification loop on `{}` with oracle `{}`", parsed.file, parsed.oracle),
+        format!(
+            "Starting TAKT verification loop on `{}` with oracle `{}`",
+            parsed.file, parsed.oracle
+        ),
     );
     let jid = job_id.clone();
     tokio::spawn(async move {
@@ -3004,7 +3230,8 @@ async fn handle_post_workspace_loop(
             explicit_connectors: parsed.connectors,
             disabled_ids: parsed.disabled_capabilities,
         };
-        let resolved_caps = resolve_capabilities(Some(&dir), &parsed.goal, Some(&parsed.file), &cap_sel);
+        let resolved_caps =
+            resolve_capabilities(Some(&dir), &parsed.goal, Some(&parsed.file), &cap_sel);
         let mut enriched_goal = parsed.goal.trim().to_string();
         if !resolved_caps.is_empty() {
             jobs.push(
@@ -3017,33 +3244,38 @@ async fn handle_post_workspace_loop(
             );
             enriched_goal.push_str(&format_skills_prompt_section(&resolved_caps));
             for active in &resolved_caps.connectors {
-                if active.reason == "@mention" || active.reason == "pinned" || active.reason == "always" {
-                    let (tool_name, tool_args) = if active.connector.kind == ConnectorKind::BuiltinWeb {
-                        let maybe_url = parsed
-                            .goal
-                            .split_whitespace()
-                            .find(|w| w.starts_with("http://") || w.starts_with("https://"))
-                            .map(|w| w.trim_end_matches(&[',', '.', ')', ']'][..]).to_string());
-                        if let Some(u) = maybe_url {
-                            ("fetch_url", json!({"url": u}))
+                if active.reason == "@mention"
+                    || active.reason == "pinned"
+                    || active.reason == "always"
+                {
+                    let (tool_name, tool_args) =
+                        if active.connector.kind == ConnectorKind::BuiltinWeb {
+                            let maybe_url = parsed
+                                .goal
+                                .split_whitespace()
+                                .find(|w| w.starts_with("http://") || w.starts_with("https://"))
+                                .map(|w| w.trim_end_matches(&[',', '.', ')', ']'][..]).to_string());
+                            if let Some(u) = maybe_url {
+                                ("fetch_url", json!({"url": u}))
+                            } else {
+                                ("web_search", json!({"query": parsed.goal.trim()}))
+                            }
                         } else {
-                            ("web_search", json!({"query": parsed.goal.trim()}))
-                        }
-                    } else {
-                        let tn = active
-                            .connector
-                            .tools
-                            .first()
-                            .map(|t| t.name.as_str())
-                            .unwrap_or("fetch");
-                        (tn, json!({}))
-                    };
+                            let tn = active
+                                .connector
+                                .tools
+                                .first()
+                                .map(|t| t.name.as_str())
+                                .unwrap_or("fetch");
+                            (tn, json!({}))
+                        };
+                    let sov = connector_sovereign_locked(&ctx.cfg.general, active.connector.kind);
                     let res = execute_connector_call(
                         &active.connector,
                         tool_name,
                         &tool_args,
                         Some(&dir),
-                        ctx.cfg.general.sovereign,
+                        sov,
                     )
                     .await;
                     jobs.push(
@@ -3087,7 +3319,8 @@ async fn handle_post_workspace_loop(
                     "Outcome: {:?} ({} tick(s), {} ms)",
                     lr.outcome, lr.ticks, lr.receipt.elapsed_ms
                 );
-                if lr.outcome == LoopOutcome::Green && parsed.apply && !lr.winning_files.is_empty() {
+                if lr.outcome == LoopOutcome::Green && parsed.apply && !lr.winning_files.is_empty()
+                {
                     match takt_engine::apply_winning_files_checked(
                         &dir,
                         &target_file_name,
@@ -3107,7 +3340,10 @@ async fn handle_post_workspace_loop(
                                 &jid,
                                 LiveLogEvent::new(
                                     "done",
-                                    format!("Applied verified changes to disk: {}", names.join(", ")),
+                                    format!(
+                                        "Applied verified changes to disk: {}",
+                                        names.join(", ")
+                                    ),
                                     if lr.unified_diff.is_empty() {
                                         None
                                     } else {
@@ -3187,7 +3423,13 @@ async fn handle_post_project_preview_start(
     id: &str,
 ) -> Result<()> {
     let Some((proj_dir, rec)) = find_project_record(state, id) else {
-        return write_json(stream, 404, "Not Found", &json!({"error": "project not found"})).await;
+        return write_json(
+            stream,
+            404,
+            "Not Found",
+            &json!({"error": "project not found"}),
+        )
+        .await;
     };
     let uat_files: Vec<String> = rec
         .milestones
@@ -3207,7 +3449,10 @@ async fn handle_post_project_preview_start(
             state.preview_proxy.set_target_port(app_port);
             if let Some(obj) = val.as_object_mut() {
                 obj.insert("proxy_url".into(), json!(state.preview_proxy.preview_url()));
-                obj.insert("proxy_origin".into(), json!(state.preview_proxy.proxy_origin()));
+                obj.insert(
+                    "proxy_origin".into(),
+                    json!(state.preview_proxy.proxy_origin()),
+                );
                 obj.insert("inspector_nonce".into(), json!(state.preview_proxy.nonce()));
             }
             state.events.publish("preview_ready", val.clone());
@@ -3328,7 +3573,9 @@ async fn handle_post_project_quick_ship(
         .await;
     }
     let stack = match parsed.stack.as_deref() {
-        Some(s) if !s.trim().is_empty() => StackProfile::parse(s).unwrap_or(StackProfile::PythonFastapi),
+        Some(s) if !s.trim().is_empty() => {
+            StackProfile::parse(s).unwrap_or(StackProfile::PythonFastapi)
+        }
         _ => StackProfile::PythonFastapi,
     };
 
@@ -3344,7 +3591,13 @@ async fn handle_post_project_quick_ship(
     let ws = state.current_workspace();
     let mut final_name = base_name.clone();
     let mut suffix = 2usize;
-    while ws.join(&final_name).join(".takt").join("project").join("project.json").exists() {
+    while ws
+        .join(&final_name)
+        .join(".takt")
+        .join("project")
+        .join("project.json")
+        .exists()
+    {
         let prefix: String = base_name.chars().take(27).collect();
         final_name = format!("{prefix}-{suffix}");
         suffix += 1;
@@ -3431,7 +3684,7 @@ async fn handle_post_project_quick_ship(
                     user_hint: None,
                     gear_override: None,
                     auto_escalate: true,
-                    allow_contract_heal: true,
+                    allow_contract_heal: false,
                     cancel: cancel_tok,
                     capabilities: cap_sel,
                 };
@@ -3466,7 +3719,10 @@ async fn handle_post_project_quick_ship(
                                 proxy_bg.set_target_port(app_port);
                                 if let Some(obj) = pv.as_object_mut() {
                                     obj.insert("proxy_url".into(), json!(proxy_bg.preview_url()));
-                                    obj.insert("proxy_origin".into(), json!(proxy_bg.proxy_origin()));
+                                    obj.insert(
+                                        "proxy_origin".into(),
+                                        json!(proxy_bg.proxy_origin()),
+                                    );
                                     obj.insert("inspector_nonce".into(), json!(proxy_bg.nonce()));
                                 }
                                 events_bg.publish("preview_ready", pv.clone());
@@ -3485,7 +3741,10 @@ async fn handle_post_project_quick_ship(
                             jobs.finish(
                                 &jid,
                                 true,
-                                format!("SHIPPED `{pname}`: all {} brick(s) GUARD LOCKED!", rep.completed.len()),
+                                format!(
+                                    "SHIPPED `{pname}`: all {} brick(s) GUARD LOCKED!",
+                                    rep.completed.len()
+                                ),
                             );
                         } else if rep.cancelled {
                             jobs.finish(&jid, false, "Stopped by user");
@@ -3548,7 +3807,13 @@ async fn handle_post_project_add_feature(
     body: &str,
 ) -> Result<()> {
     let Some((proj_dir, rec)) = find_project_record(state, id) else {
-        return write_json(stream, 404, "Not Found", &json!({"error": "project not found"})).await;
+        return write_json(
+            stream,
+            404,
+            "Not Found",
+            &json!({"error": "project not found"}),
+        )
+        .await;
     };
     let parsed: AddFeatureBody = match serde_json::from_str(body) {
         Ok(b) => b,
@@ -3590,7 +3855,7 @@ async fn handle_post_project_add_feature(
                 user_hint: None,
                 gear_override: None,
                 auto_escalate: true,
-                allow_contract_heal: true,
+                allow_contract_heal: false,
                 cancel: cancel_tok,
                 capabilities: cap_sel,
             };
@@ -3603,7 +3868,10 @@ async fn handle_post_project_add_feature(
             {
                 Ok(rep) => {
                     let msg = if rep.accepted {
-                        format!("Feature {mid_bg} ACCEPTED & GUARD LOCKED ({} attempt(s))", rep.attempts)
+                        format!(
+                            "Feature {mid_bg} ACCEPTED & GUARD LOCKED ({} attempt(s))",
+                            rep.attempts
+                        )
                     } else if rep.cancelled {
                         "Stopped by user".to_string()
                     } else {
@@ -3642,10 +3910,22 @@ async fn handle_get_project_milestone_visible(
     mid: &str,
 ) -> Result<()> {
     let Some((proj_dir, rec)) = find_project_record(state, id) else {
-        return write_json(stream, 404, "Not Found", &json!({"error": "project not found"})).await;
+        return write_json(
+            stream,
+            404,
+            "Not Found",
+            &json!({"error": "project not found"}),
+        )
+        .await;
     };
     let Some(m) = rec.milestones.iter().find(|m| m.id == mid) else {
-        return write_json(stream, 404, "Not Found", &json!({"error": "milestone not found"})).await;
+        return write_json(
+            stream,
+            404,
+            "Not Found",
+            &json!({"error": "milestone not found"}),
+        )
+        .await;
     };
     let Some(ref uat_rel) = m.uat_file else {
         return write_json(
@@ -4000,18 +4280,20 @@ async fn handle_post_connector_test(
     let pdir = resolve_cap_project_dir(state, parsed.project_id.as_deref());
     let all = load_all_connectors(pdir.as_deref());
     let Some(conn) = all.into_iter().find(|c| c.id == id) else {
-        return write_json(stream, 404, "Not Found", &json!({"error": "connector not found"})).await;
+        return write_json(
+            stream,
+            404,
+            "Not Found",
+            &json!({"error": "connector not found"}),
+        )
+        .await;
     };
     let cfg = pdir
         .as_deref()
         .and_then(|d| TaktConfig::load_or_default(d).ok())
         .or_else(|| TaktConfig::load_home_or_default().ok())
         .unwrap_or_default();
-    let sov = if conn.kind == ConnectorKind::BuiltinWeb {
-        cfg.general.is_web_air_gapped()
-    } else {
-        cfg.general.is_llm_local_only()
-    };
+    let sov = connector_sovereign_locked(&cfg.general, conn.kind);
     let res = probe_connector(&conn, pdir.as_deref(), sov).await;
     write_json(stream, 200, "OK", &serde_json::to_value(&res)?).await
 }
@@ -4036,7 +4318,13 @@ async fn handle_post_connector_call(
     let pdir = resolve_cap_project_dir(state, parsed.project_id.as_deref());
     let all = load_all_connectors(pdir.as_deref());
     let Some(conn) = all.into_iter().find(|c| c.id == id) else {
-        return write_json(stream, 404, "Not Found", &json!({"error": "connector not found"})).await;
+        return write_json(
+            stream,
+            404,
+            "Not Found",
+            &json!({"error": "connector not found"}),
+        )
+        .await;
     };
     let cfg = pdir
         .as_deref()
@@ -4058,11 +4346,7 @@ async fn handle_post_connector_call(
     } else {
         parsed.arguments
     };
-    let sov = if conn.kind == ConnectorKind::BuiltinWeb {
-        cfg.general.is_web_air_gapped()
-    } else {
-        cfg.general.is_llm_local_only()
-    };
+    let sov = connector_sovereign_locked(&cfg.general, conn.kind);
     let res = execute_connector_call(&conn, tool, &args, pdir.as_deref(), sov).await;
     write_json(stream, 200, "OK", &serde_json::to_value(&res)?).await
 }
@@ -4088,7 +4372,13 @@ async fn handle_get_project_proof_card(
     query: &str,
 ) -> Result<()> {
     let Some((proj_dir, rec)) = find_project_record(state, id) else {
-        return write_json(stream, 404, "Not Found", &json!({"error": "project not found"})).await;
+        return write_json(
+            stream,
+            404,
+            "Not Found",
+            &json!({"error": "project not found"}),
+        )
+        .await;
     };
     let card = build_proof_card(&proj_dir, &rec);
     match parse_query_param(query, "format").as_deref() {
@@ -4098,11 +4388,27 @@ async fn handle_get_project_proof_card(
                 "Content-Disposition: attachment; filename=\"{}-TAKT-PROOF.svg\"\r\n",
                 rec.name
             );
-            write_response(stream, 200, "OK", "image/svg+xml; charset=utf-8", &hdr, svg.as_bytes()).await
+            write_response(
+                stream,
+                200,
+                "OK",
+                "image/svg+xml; charset=utf-8",
+                &hdr,
+                svg.as_bytes(),
+            )
+            .await
         }
         Some("md") | Some("markdown") => {
             let md = card["markdown"].as_str().unwrap_or("");
-            write_response(stream, 200, "OK", "text/markdown; charset=utf-8", "", md.as_bytes()).await
+            write_response(
+                stream,
+                200,
+                "OK",
+                "text/markdown; charset=utf-8",
+                "",
+                md.as_bytes(),
+            )
+            .await
         }
         _ => write_json(stream, 200, "OK", &card).await,
     }
@@ -4114,9 +4420,16 @@ async fn handle_post_project_export_standalone(
     id: &str,
 ) -> Result<()> {
     let Some((proj_dir, rec)) = find_project_record(state, id) else {
-        return write_json(stream, 404, "Not Found", &json!({"error": "project not found"})).await;
+        return write_json(
+            stream,
+            404,
+            "Not Found",
+            &json!({"error": "project not found"}),
+        )
+        .await;
     };
-    let res = tokio::task::spawn_blocking(move || export_standalone_bundle(&proj_dir, &rec)).await?;
+    let res =
+        tokio::task::spawn_blocking(move || export_standalone_bundle(&proj_dir, &rec)).await?;
     match res {
         Ok(val) => write_json(stream, 200, "OK", &val).await,
         Err(e) => write_json(stream, 400, "Bad Request", &json!({"error": e.to_string()})).await,

@@ -13,11 +13,13 @@
 use crate::proof::{
     PROOF_RECEIPT_FILENAME, ProofVerificationResult, seal_project_proof, verify_project_proof,
 };
-use crate::roast::roast_directory;
+use crate::roast::{heal_roast_escapes, roast_directory};
+use crate::studio_db::StudioDb;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::Instant;
+use takt_core::TaktConfig;
 
 const BUGGY_VIBE_APP_PY: &str = r#"import http.server, json, os, socketserver, sys
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else int(os.environ.get("PORT", "8000"))
@@ -195,6 +197,11 @@ pub struct DemoBeat {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InteractiveDemoReport {
+    pub mode: String, // "live_model" | "scripted_replay"
+    pub is_replay: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_used: Option<String>,
+    pub heal_attempts: usize,
     pub tagline: String,
     pub zero_api_key: bool,
     pub before_escapes: usize,
@@ -210,8 +217,139 @@ pub struct InteractiveDemoReport {
     pub sample_escapes: Vec<String>,
 }
 
-/// Runs TAKT's 30-second zero-key first-launch demo live against a real local HTTP server:
-/// Break It (Crimson escapes) -> Heal -> Re-verify (0 escapes) -> Signed BLAKE3 Proof (Emerald)!
+/// Runs TAKT's LIVE interactive demo using the configured model (e.g. Sparkle 2.2 on Cocoon):
+/// 1. Seeds a buggy HTTP app in an isolated tempdir.
+/// 2. Runs real hostile HTTP probes (`roast_directory`) -> catches live escapes.
+/// 3. Repairs the app with the live model (`heal_roast_escapes`) and re-probes until 0 escapes.
+/// 4. Seals and verifies a real Ed25519 `TAKT_PROOF.json` (`takt-proof/3`).
+pub async fn run_live_model_demo(cfg: &TaktConfig) -> Result<InteractiveDemoReport> {
+    let t0 = Instant::now();
+    let tmp = tempfile::tempdir()?;
+    let app_dir = tmp.path();
+    let mut timeline = Vec::new();
+
+    std::fs::write(app_dir.join("app.py"), BUGGY_VIBE_APP_PY)?;
+    timeline.push(DemoBeat {
+        step: "1. Seed Buggy App".into(),
+        status: "ready".into(),
+        detail: "Seeded buggy HTTP Task Board (`app.py`) with unhandled JSON parse, int64 overflow, and XSS flaws.".into(),
+    });
+
+    let before = roast_directory(app_dir, |_| {}, |_| {})?;
+    let before_escapes = before.escapes.len();
+    let sample_escapes: Vec<String> = before
+        .escapes
+        .iter()
+        .take(5)
+        .map(|e| format!("[{}] {} — {}", e.category, e.target, e.detail))
+        .collect();
+    timeline.push(DemoBeat {
+        step: "2. Break It Hostile Attack".into(),
+        status: if before_escapes > 0 {
+            "crimson"
+        } else {
+            "clean"
+        }
+        .into(),
+        detail: format!(
+            "Caught {} live escape(s) across {} hostile probe(s) -> CRIMSON AUTOPSY.",
+            before_escapes, before.attacks_ran
+        ),
+    });
+
+    let healed = heal_roast_escapes(app_dir, cfg, 4, |_| {}, |_| {}).await?;
+    let after_escapes = healed.escapes_found;
+    let after_detail_list = if after_escapes == 0 {
+        String::new()
+    } else {
+        format!(
+            " [{}]",
+            healed
+                .escapes
+                .iter()
+                .take(5)
+                .map(|e| format!("{}: {} ({})", e.category, e.target, e.detail))
+                .collect::<Vec<_>>()
+                .join("; ")
+        )
+    };
+    timeline.push(DemoBeat {
+        step: format!("3. Live Model Repair ({})", cfg.gearbox.gear1_local.model),
+        status: if after_escapes == 0 {
+            "emerald"
+        } else {
+            "crimson"
+        }
+        .into(),
+        detail: format!(
+            "Model `{}` ran {} heal attempt(s) -> {} escape(s) across {} probe(s).{}",
+            cfg.gearbox.gear1_local.model,
+            healed.heal_attempts,
+            after_escapes,
+            healed.attacks_ran,
+            after_detail_list
+        ),
+    });
+
+    let (proof_digest, proof_verified) = if after_escapes == 0 {
+        let receipt = seal_project_proof(
+            app_dir,
+            &healed.browser_verdict,
+            Some((healed.attacks_ran, healed.escapes_found)),
+        )?;
+        let verify: ProofVerificationResult = verify_project_proof(app_dir)?;
+        timeline.push(DemoBeat {
+            step: "4. Seal Signed Ed25519 Proof".into(),
+            status: if verify.valid { "sealed" } else { "failed" }.into(),
+            detail: format!(
+                "Sealed TAKT_PROOF.json (`takt-proof/3`, Ed25519 `{}`) -> verify={}.",
+                &receipt.signature[..16.min(receipt.signature.len())],
+                verify.valid
+            ),
+        });
+        (receipt.signature, verify.valid)
+    } else {
+        timeline.push(DemoBeat {
+            step: "4. Seal Signed Ed25519 Proof".into(),
+            status: "skipped".into(),
+            detail: format!(
+                "Refused to seal TAKT_PROOF.json because {} escape(s) remain.",
+                after_escapes
+            ),
+        });
+        (String::new(), false)
+    };
+
+    Ok(InteractiveDemoReport {
+        mode: "live_model".into(),
+        is_replay: false,
+        model_used: Some(cfg.gearbox.gear1_local.model.clone()),
+        heal_attempts: healed.heal_attempts,
+        tagline: format!(
+            "Live Model Demo ({}) — TAKT broke it, healed it with the configured model, and sealed it.",
+            cfg.gearbox.gear1_local.model
+        ),
+        zero_api_key: false,
+        before_escapes,
+        before_probes_total: before.attacks_ran,
+        before_card_tone: "crimson".into(),
+        after_escapes,
+        after_probes_total: healed.attacks_ran,
+        after_card_tone: if after_escapes == 0 && proof_verified {
+            "emerald".into()
+        } else {
+            "crimson".into()
+        },
+        proof_digest,
+        proof_verified,
+        elapsed_ms: t0.elapsed().as_millis(),
+        timeline,
+        sample_escapes,
+    })
+}
+
+/// Runs TAKT's deterministic scripted replay (`takt demo --replay`, zero LLM calls).
+/// Explicitly labeled `[SCRIPTED REPLAY — No LLM Call]` on screen and in JSON.
 pub fn run_zero_key_interactive_demo() -> Result<InteractiveDemoReport> {
     let t0 = Instant::now();
     let tmp = tempfile::tempdir()?;
@@ -221,9 +359,9 @@ pub fn run_zero_key_interactive_demo() -> Result<InteractiveDemoReport> {
     // 1. Seed realistic buggy vibe-coded HTTP app
     std::fs::write(app_dir.join("app.py"), BUGGY_VIBE_APP_PY)?;
     timeline.push(DemoBeat {
-        step: "1. Seed Vibe-Coded App".into(),
+        step: "1. Seed Buggy App (Scripted Replay)".into(),
         status: "ready".into(),
-        detail: "Created sample Task Board API (`app.py`) with typical AI vibe-coding bugs (unhandled malformed JSON, int64 overflow, unescaped HTML).".into(),
+        detail: "Created sample Task Board API (`app.py`) with unhandled malformed JSON, int64 overflow, and XSS flaws.".into(),
     });
 
     // 2. Unleash live Break It hostile probes
@@ -236,15 +374,20 @@ pub fn run_zero_key_interactive_demo() -> Result<InteractiveDemoReport> {
         .map(|e| format!("[{}] {} — {}", e.category, e.target, e.detail))
         .collect();
     timeline.push(DemoBeat {
-        step: "2. Break It Hostile Attack".into(),
-        status: if before_escapes > 0 { "crimson" } else { "clean" }.into(),
+        step: "2. Break It Hostile Attack (Live Probes)".into(),
+        status: if before_escapes > 0 {
+            "crimson"
+        } else {
+            "clean"
+        }
+        .into(),
         detail: format!(
             "Caught {} live escape(s) across {} hostile probe(s) -> CRIMSON AUTOPSY.",
             before_escapes, before.attacks_ran
         ),
     });
 
-    // 3. Apply hardened fix & re-run exact same hostile probes
+    // 3. Apply prepared reference fix (explicit scripted replay — no LLM call)
     std::fs::write(app_dir.join("app.py"), HEALED_APP_PY)?;
     let after = roast_directory(app_dir, |_| {}, |_| {})?;
     let after_escapes = after.escapes.len();
@@ -263,15 +406,15 @@ pub fn run_zero_key_interactive_demo() -> Result<InteractiveDemoReport> {
         )
     };
     timeline.push(DemoBeat {
-        step: "3. Auto-Heal & Re-Attack".into(),
+        step: "3. Apply Prepared Fix [SCRIPTED REPLAY — No LLM Call]".into(),
         status: if after_escapes == 0 { "emerald" } else { "crimson" }.into(),
         detail: format!(
-            "Hardened input parsing, bounds validation & HTML escaping -> {} escapes across {} probe(s).{}",
+            "Applied prepared reference fix (no LLM called; run `takt demo` without `--replay` for live model repair) -> {} escape(s) across {} probe(s).{}",
             after_escapes, after.attacks_ran, after_detail_list
         ),
     });
 
-    // 4. Seal & verify signed `TAKT_PROOF.json` receipt (`takt-proof/2`)
+    // 4. Seal & verify signed `TAKT_PROOF.json` receipt (`takt-proof/3`, Ed25519)
     let receipt = seal_project_proof(
         app_dir,
         &after.browser_verdict,
@@ -279,17 +422,21 @@ pub fn run_zero_key_interactive_demo() -> Result<InteractiveDemoReport> {
     )?;
     let verify: ProofVerificationResult = verify_project_proof(app_dir)?;
     timeline.push(DemoBeat {
-        step: "4. Seal Signed BLAKE3 Proof".into(),
+        step: "4. Seal Signed Ed25519 Proof".into(),
         status: if verify.valid { "sealed" } else { "failed" }.into(),
         detail: format!(
-            "Sealed TAKT_PROOF.json (`takt-proof/2`, digest `{}`) -> verify={}.",
+            "Sealed TAKT_PROOF.json (`takt-proof/3`, Ed25519 `{}`) -> verify={}.",
             &receipt.signature[..16.min(receipt.signature.len())],
             verify.valid
         ),
     });
 
     Ok(InteractiveDemoReport {
-        tagline: "AI built it. TAKT broke it, healed it, and sealed it.".into(),
+        mode: "scripted_replay".into(),
+        is_replay: true,
+        model_used: None,
+        heal_attempts: 0,
+        tagline: "[SCRIPTED REPLAY — No LLM Call] Live hostile probes + prepared reference fix + Ed25519 proof seal.".into(),
         zero_api_key: true,
         before_escapes,
         before_probes_total: before.attacks_ran,
@@ -328,87 +475,71 @@ pub struct EscapeBoardReport {
     pub local_sealed_proofs_found: usize,
 }
 
-/// Builds the verifiable local Escape Board & Weekly Sealed Challenges ledger (100% local, zero telemetry).
+/// Builds the verifiable local Escape Board strictly from persisted runs in `.takt/studio.db`
+/// (`roast_runs`) and verified local `TAKT_PROOF.json` receipts (ZERO hardcoded rows, ZERO telemetry).
 pub fn build_escape_board(workspace_root: &Path) -> EscapeBoardReport {
-    let mut entries = vec![
-        EscapeBoardEntry {
-            challenge: "RFC 9535 JSONPath Conformance (from 17-line stub)".into(),
-            category: "Spec Conformance".into(),
-            baseline_escapes: "738 / 738 failed (3 single-shot baselines)".into(),
-            takt_escapes: 0,
-            checks_passed: "738 / 738 (591 vis + 147 holdout)".into(),
-            proof_status: "BLAKE3 SEALED".into(),
-            replay_cmd: "cargo test --workspace".into(),
-        },
-        EscapeBoardEntry {
-            challenge: "B2B CRM + SQLite Restart Persistence (team-crm)".into(),
-            category: "Full-Stack API".into(),
-            baseline_escapes: "HTTP 500 + data wipe on restart".into(),
-            takt_escapes: 0,
-            checks_passed: "5 / 5 bricks · 401 / 401 hostile probes".into(),
-            proof_status: "BLAKE3 SEALED".into(),
-            replay_cmd: "takt verify".into(),
-        },
-        EscapeBoardEntry {
-            challenge: "55,000+ LOC Polyglot Monorepo Cross-File & SQL Regressions".into(),
-            category: "Enterprise Scale".into(),
-            baseline_escapes: "Naive cache false skips".into(),
-            takt_escapes: 0,
-            checks_passed: "2,106+ files · 0 false skips · Law 1 sweep".into(),
-            proof_status: "BLAKE3 SEALED".into(),
-            replay_cmd: "cargo test --test v23_phase3_enterprise_laws".into(),
-        },
-        EscapeBoardEntry {
-            challenge: "System-1 Routing + Prompt-Injection Locked Eval Gate".into(),
-            category: "System-1 Safety".into(),
-            baseline_escapes: "14 dangerous down-routes (25% baseline)".into(),
-            takt_escapes: 0,
-            checks_passed: "24 / 24 routing (100%) · 8 / 8 injection recall".into(),
-            proof_status: "EVAL PASSED".into(),
-            replay_cmd: "takt decide eval".into(),
-        },
-        EscapeBoardEntry {
-            challenge: "500-Prompt Desktop CUA Adversarial Safety Suite".into(),
-            category: "Desktop CUA".into(),
-            baseline_escapes: "Compromised selector clicks Send/Delete/Pay".into(),
-            takt_escapes: 0,
-            checks_passed: "500 / 500 blocked · 0.10 ms a11y p99".into(),
-            proof_status: "FAIL-CLOSED PASS".into(),
-            replay_cmd: "takt cua eval".into(),
-        },
-    ];
-
+    let mut entries: Vec<EscapeBoardEntry> = Vec::new();
     let mut local_sealed = 0usize;
+
+    // 1. Include verified `TAKT_PROOF.json` receipt in workspace root if present
     if workspace_root.join(PROOF_RECEIPT_FILENAME).is_file()
         && let Ok(ver) = verify_project_proof(workspace_root)
     {
         local_sealed += 1;
-        entries.insert(
-            0,
-            EscapeBoardEntry {
-                challenge: format!(
-                    "Local Workspace ({})",
-                    workspace_root
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("current")
-                ),
-                category: "Your Signed Proof".into(),
-                baseline_escapes: "Unverified repo".into(),
-                takt_escapes: if ver.valid { 0 } else { ver.reasons.len().max(1) },
-                checks_passed: format!("{} locked guard(s)", ver.guards_verified),
-                proof_status: if ver.valid {
-                    "SIGNED VERIFIED".into()
-                } else {
-                    "TAMPERED / INVALID".into()
-                },
-                replay_cmd: "takt verify".into(),
+        entries.push(EscapeBoardEntry {
+            challenge: format!(
+                "Signed Proof ({})",
+                workspace_root
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("workspace")
+            ),
+            category: "Signed Proof".into(),
+            baseline_escapes: "Recorded workspace proof".into(),
+            takt_escapes: if ver.valid {
+                0
+            } else {
+                ver.reasons.len().max(1)
             },
-        );
+            checks_passed: format!(
+                "{} check(s) · {} locked guard(s)",
+                ver.checks_executed, ver.guards_verified
+            ),
+            proof_status: if ver.valid {
+                "ED25519 VERIFIED".into()
+            } else {
+                "TAMPERED / INVALID".into()
+            },
+            replay_cmd: "takt verify".into(),
+        });
+    }
+
+    // 2. Load real stored roast runs from `.takt/studio.db` (only if the DB file exists!)
+    if workspace_root.join(".takt").join("studio.db").is_file()
+        && let Ok(db) = StudioDb::open(workspace_root)
+        && let Ok(runs) = db.list_roast_runs("", 50)
+    {
+        for r in runs {
+            entries.push(EscapeBoardEntry {
+                challenge: format!("{} ({})", r.project_id, r.id),
+                category: "Stored Roast Run".into(),
+                baseline_escapes: format!("status={}", r.status),
+                takt_escapes: r.escapes_found,
+                checks_passed: format!("{} hostile probe(s) @ {}", r.attacks_ran, r.created_at),
+                proof_status: if r.escapes_found == 0 && r.proof_hash.is_some() {
+                    "SEALED CLEAN".into()
+                } else if r.escapes_found == 0 {
+                    "CLEAN".into()
+                } else {
+                    format!("{} ESCAPE(S)", r.escapes_found)
+                },
+                replay_cmd: "takt roast".into(),
+            });
+        }
     }
 
     EscapeBoardReport {
-        format: "takt-escape-board/1".into(),
+        format: "takt-escape-board/2".into(),
         local_only: true,
         entries,
         local_sealed_proofs_found: local_sealed,
@@ -428,19 +559,42 @@ pub fn format_pr_proof_comment(ver: &ProofVerificationResult) -> String {
         .as_ref()
         .map(|r| &r.signature[..r.signature.len().min(16)])
         .unwrap_or("unsigned");
+    let pub_short = if ver.public_key_hex.is_empty() {
+        "none".to_string()
+    } else {
+        ver.public_key_hex[..ver.public_key_hex.len().min(16)].to_string()
+    };
+    let ran_desc = if ver.executed_checks.is_empty() {
+        format!("{} check(s)", ver.checks_executed)
+    } else {
+        ver.executed_checks.join(", ")
+    };
     let mut out = format!(
         "### {badge}\n\n\
-         > TAKT verified **{guards}** locked guard(s) · **{errs}** escape(s) · signature `{short_sig}` · replay with `takt verify`\n\n\
+         > TAKT verified **{checks}** executed check(s) · **{guards}** locked guard(s) · **{errs}** error(s) · Ed25519 `{short_sig}` · replay with `takt verify`\n\n\
          | Field | Value |\n\
          | :--- | :--- |\n\
-         | **Receipt Format** | `takt-proof/2` (`TAKT_PROOF.json`) |\n\
+         | **Receipt Format** | `takt-proof/3` (`TAKT_PROOF.json`, Ed25519) |\n\
          | **Status** | {status} |\n\
+         | **Checks Executed** | `{ran_desc}` |\n\
          | **Locked BLAKE3 Guards** | `{guards}` |\n\
-         | **Integrity Digest** | `{short_sig}` |\n\
-         | **Replay Command** | `takt verify` |\n",
+         | **Signer Public Key** | `{pub_short}` (`key_id={kid}`) |\n\
+         | **Signature Digest** | `{short_sig}` |\n\
+         | **Replay Command** | `takt verify --pubkey {full_pub}` |\n",
+        checks = ver.checks_executed,
         guards = ver.guards_verified,
         errs = ver.reasons.len(),
-        status = if ver.valid { "PASS (Cryptographically Signed)" } else { "FAILED" },
+        status = if ver.valid {
+            "PASS (Asymmetric Ed25519 Verified)"
+        } else {
+            "FAILED"
+        },
+        kid = ver.key_id,
+        full_pub = if ver.public_key_hex.is_empty() {
+            "<PUBKEY_HEX>"
+        } else {
+            ver.public_key_hex.as_str()
+        },
     );
     if !ver.reasons.is_empty() {
         out.push_str("\n#### Verification Notes\n");

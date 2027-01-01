@@ -243,7 +243,10 @@ pub async fn search_and_distill(
     }
 
     // 5. Zero-key Wikipedia Search API fallback (resilient when DDG HTML throttles)
-    if raw_hits.is_empty() && !cfg.general.sovereign && (provider == "wikipedia" || provider == "auto") {
+    if raw_hits.is_empty()
+        && !cfg.general.sovereign
+        && (provider == "wikipedia" || provider == "auto")
+    {
         let langs: &[&str] = if query.chars().any(|c| "čćžšđČĆŽŠĐ".contains(c))
             || query.to_ascii_lowercase().contains("slagalica")
             || query.to_ascii_lowercase().contains("kviz")
@@ -346,10 +349,12 @@ pub fn strip_html_structure(html: &str) -> String {
     // One pass per element, so the closing tag always belongs to the element that was opened.
     static BLOCK_RES: OnceLock<Vec<Regex>> = OnceLock::new();
     let block_res = BLOCK_RES.get_or_init(|| {
-        ["script", "style", "nav", "header", "footer", "noscript", "svg"]
-            .iter()
-            .map(|tag| Regex::new(&format!(r"(?is)<{tag}\b[^>]*>.*?</{tag}\s*>")).unwrap())
-            .collect()
+        [
+            "script", "style", "nav", "header", "footer", "noscript", "svg",
+        ]
+        .iter()
+        .map(|tag| Regex::new(&format!(r"(?is)<{tag}\b[^>]*>.*?</{tag}\s*>")).unwrap())
+        .collect()
     });
     for re in block_res {
         text = re.replace_all(&text, " ").into_owned();
@@ -373,7 +378,8 @@ pub fn strip_html_structure(html: &str) -> String {
 fn extract_ddg_results(html: &str) -> Vec<(String, String, String)> {
     static LINK_RE: OnceLock<Regex> = OnceLock::new();
     let link_re = LINK_RE.get_or_init(|| {
-        Regex::new(r#"(?is)<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>(.*?)</a>"#).unwrap()
+        Regex::new(r#"(?is)<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>(.*?)</a>"#)
+            .unwrap()
     });
     static SNIP_RE: OnceLock<Regex> = OnceLock::new();
     let snip_re = SNIP_RE.get_or_init(|| {
@@ -445,10 +451,13 @@ pub async fn fetch_and_distill_url(
     const MAX_REDIRECTS: usize = 5;
     let mut resp_opt = None;
     for hop in 0..=MAX_REDIRECTS {
-        let parsed = if sovereign {
-            SovereignGuard::validate_connector_url_post_dns(&current_url, true)?
+        let (parsed, pinned_addrs) = if sovereign {
+            SovereignGuard::resolve_and_validate_connector_addrs(&current_url, true)?
         } else {
-            SovereignGuard::validate_public_url_post_dns(&current_url)?
+            let u = SovereignGuard::validate_public_url_post_dns(&current_url)?;
+            let (_, addrs) =
+                SovereignGuard::resolve_and_validate_connector_addrs(&current_url, false)?;
+            (u, addrs)
         };
         if !sovereign
             && !allowed_domains.is_empty()
@@ -461,6 +470,11 @@ pub async fn fetch_and_distill_url(
             .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(12))
             .user_agent("takt-web-distiller/2.1 (+https://github.com/marolinik/takt)");
+        if let Some(host) = parsed.host_str()
+            && !pinned_addrs.is_empty()
+        {
+            builder = builder.resolve_to_addrs(host, &pinned_addrs);
+        }
         if sovereign {
             builder = builder.no_proxy();
         }
@@ -601,9 +615,10 @@ mod tests {
             }
         });
 
-        let fact = fetch_and_distill_url(&format!("http://127.0.0.1:{port}/rules"), true, &[], 1200)
-            .await
-            .unwrap();
+        let fact =
+            fetch_and_distill_url(&format!("http://127.0.0.1:{port}/rules"), true, &[], 1200)
+                .await
+                .unwrap();
         assert_eq!(fact.title, "Slagalica Pravila");
         assert!(fact.summary.contains("Asocijacije"));
         assert!(!fact.summary.contains("evil()"));

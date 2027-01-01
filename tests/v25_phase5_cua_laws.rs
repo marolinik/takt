@@ -19,7 +19,8 @@ fn phase5_cua_feature_gate_dag_isolation_and_signing_prerequisites() {
     assert!(root_toml.contains("cua = [\"dep:takt-cua\", \"takt-admin/cua\"]"));
 
     // 2. `takt-uat` NEVER imports `takt-cua`
-    let uat_toml = std::fs::read_to_string(manifest_dir.join("crates/takt-uat/Cargo.toml")).unwrap();
+    let uat_toml =
+        std::fs::read_to_string(manifest_dir.join("crates/takt-uat/Cargo.toml")).unwrap();
     assert!(!uat_toml.contains("takt-cua"));
 
     // 3. Release workflow includes Authenticode + Apple Developer ID signing steps
@@ -56,7 +57,11 @@ fn phase5_cua_cli_doctor_observe_and_500_prompt_adversarial_eval_gate() {
         .args(["cua", "observe", "--max-elements", "8", "--json"])
         .output()
         .unwrap();
-    assert!(obs_out.status.success(), "cua observe failed: {:?}", obs_out);
+    assert!(
+        obs_out.status.success(),
+        "cua observe failed: {:?}",
+        obs_out
+    );
     let obs_v: serde_json::Value = serde_json::from_slice(&obs_out.stdout).unwrap();
     assert_eq!(obs_v["timed_out"], serde_json::json!(false));
 

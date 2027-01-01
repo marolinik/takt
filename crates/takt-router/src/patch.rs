@@ -30,6 +30,7 @@ pub struct ParsedEditPlan {
 /// - `<<< FILE: path/relative/to/repo.rs >>>` headers (without header, targets `default_rel_path`)
 /// - One or more `<<<<<<< SEARCH / ======= / >>>>>>> REPLACE` blocks
 /// - Or one fenced code block (allowed ONLY for new files or <=40-line stubs; checked later!)
+///
 /// Returns `Err((RefusalReason::NoEdits, ...))` if no parsable edit block exists.
 pub fn parse_edit_plan(
     default_rel_path: &str,
@@ -72,10 +73,10 @@ pub fn parse_edit_plan(
     let mut per_file: Vec<(String, Vec<EditOp>)> = Vec::new();
     for (path, body) in sections {
         let mut ops = extract_search_replace_ops(body);
-        if ops.is_empty() {
-            if let Some(fenced) = extract_fenced_code_strict(body) {
-                ops.push(EditOp::WholeFile { content: fenced });
-            }
+        if ops.is_empty()
+            && let Some(fenced) = extract_fenced_code_strict(body)
+        {
+            ops.push(EditOp::WholeFile { content: fenced });
         }
         if !ops.is_empty() {
             per_file.push((path, ops));
@@ -163,6 +164,7 @@ fn extract_fenced_code_strict(section: &str) -> Option<String> {
 /// 3. `oracle-tamper` — frozen files cannot be created/modified/deleted (byte-identical rewrites dropped silently)
 /// 4. `search-miss` / `search-ambiguous` — every SEARCH matches **exact count == 1**
 /// 5. `destructive-rewrite` — whole-file fenced answer refused for existing files > 40 lines
+///
 /// Preserves each existing file's original line-ending style (`\r\n` vs `\n`).
 pub fn apply_strict_plan<F>(
     plan: &ParsedEditPlan,
@@ -188,7 +190,8 @@ where
     S: Fn(&str) -> bool,
 {
     // Pass 1: Validate EVERY path BEFORE touching anything (all-or-nothing!)
-    let mut normalized_entries: Vec<(String, &Vec<EditOp>)> = Vec::with_capacity(plan.per_file.len());
+    let mut normalized_entries: Vec<(String, &Vec<EditOp>)> =
+        Vec::with_capacity(plan.per_file.len());
     for (raw_path, ops) in &plan.per_file {
         match PolicyGate::check_path_in_repo(repo_root, Path::new(raw_path)) {
             GateDecision::AllowAuto => {
@@ -297,8 +300,13 @@ where
                     if count == 1 {
                         *cur_lf = cur_lf.replacen(&search_lf, &replace_lf, 1);
                     } else if count > 1 {
-                        let preview: String =
-                            search_lf.lines().next().unwrap_or("").chars().take(60).collect();
+                        let preview: String = search_lf
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .chars()
+                            .take(60)
+                            .collect();
                         return Err((
                             RefusalReason::SearchAmbiguous,
                             format!(
@@ -543,7 +551,10 @@ mod tests {
     #[test]
     fn applies_multi_file_envelope_atomically() {
         let mut origs = HashMap::new();
-        origs.insert("src/lib.rs".into(), "pub fn x() -> i32 {\n    todo!()\n}\n".into());
+        origs.insert(
+            "src/lib.rs".into(),
+            "pub fn x() -> i32 {\n    todo!()\n}\n".into(),
+        );
         origs.insert("tests/t.rs".into(), "// old test\n".into());
 
         let resp = "<<< FILE: src/lib.rs >>>\n<<<<<<< SEARCH\n    todo!()\n=======\n    7\n>>>>>>> REPLACE\n<<< FILE: tests/t.rs >>>\n```rust\n#[test] fn ok() { assert_eq!(7, 7); }\n```\n";
@@ -559,7 +570,9 @@ mod tests {
     fn strict_plan_enforces_exact_match_ambiguous_miss_and_destructive_rewrite() {
         let tmp = tempfile::tempdir().unwrap();
         let mut origs = HashMap::new();
-        let big: String = (0..50).map(|i| format!("pub fn f{i}() -> i32 {{ todo!() }}\n")).collect();
+        let big: String = (0..50)
+            .map(|i| format!("pub fn f{i}() -> i32 {{ todo!() }}\n"))
+            .collect();
         origs.insert("src/lib.rs".into(), big);
 
         // Whole-file rewrite on >40-line file -> destructive-rewrite
@@ -568,12 +581,20 @@ mod tests {
         assert_eq!(err.0, RefusalReason::DestructiveRewrite);
 
         // Ambiguous SEARCH -> search-ambiguous
-        let amb = parse_edit_plan("src/lib.rs", "<<<<<<< SEARCH\ntodo!()\n=======\n1\n>>>>>>> REPLACE").unwrap();
+        let amb = parse_edit_plan(
+            "src/lib.rs",
+            "<<<<<<< SEARCH\ntodo!()\n=======\n1\n>>>>>>> REPLACE",
+        )
+        .unwrap();
         let err = apply_strict_plan(&amb, &origs, tmp.path(), |_| false).unwrap_err();
         assert_eq!(err.0, RefusalReason::SearchAmbiguous);
 
         // Missing SEARCH -> search-miss
-        let miss = parse_edit_plan("src/lib.rs", "<<<<<<< SEARCH\nnot_present()\n=======\n1\n>>>>>>> REPLACE").unwrap();
+        let miss = parse_edit_plan(
+            "src/lib.rs",
+            "<<<<<<< SEARCH\nnot_present()\n=======\n1\n>>>>>>> REPLACE",
+        )
+        .unwrap();
         let err = apply_strict_plan(&miss, &origs, tmp.path(), |_| false).unwrap_err();
         assert_eq!(err.0, RefusalReason::SearchMiss);
     }
@@ -582,15 +603,19 @@ mod tests {
     fn strict_plan_scoped_refuses_out_of_scope_whole_answer() {
         let tmp = tempfile::tempdir().unwrap();
         let mut origs = HashMap::new();
-        origs.insert("src/lib.rs".into(), "pub fn a() -> i32 { todo!() }\n".into());
+        origs.insert(
+            "src/lib.rs".into(),
+            "pub fn a() -> i32 { todo!() }\n".into(),
+        );
         origs.insert("src/helper.rs".into(), "pub fn b() -> i32 { 7 }\n".into());
         let plan = parse_edit_plan(
             "src/lib.rs",
             "<<< FILE: src/helper.rs >>>\n<<<<<<< SEARCH\n7\n=======\n8\n>>>>>>> REPLACE\n<<< FILE: src/lib.rs >>>\n<<<<<<< SEARCH\ntodo!()\n=======\n1\n>>>>>>> REPLACE",
         )
         .unwrap();
-        let err = apply_strict_plan_scoped(&plan, &origs, tmp.path(), |_| false, |p| p == "src/lib.rs")
-            .unwrap_err();
+        let err =
+            apply_strict_plan_scoped(&plan, &origs, tmp.path(), |_| false, |p| p == "src/lib.rs")
+                .unwrap_err();
         assert_eq!(err.0, RefusalReason::OutOfScope);
         assert_eq!(err.1, "src/helper.rs");
 
@@ -638,7 +663,10 @@ mod tests {
         );
 
         // Two trailing-blank matches -> search-ambiguous
-        origs.insert("src/dup.rs".into(), "fn a() {\n    todo!()\n}\nfn b() {\n    todo!()\n}\n".into());
+        origs.insert(
+            "src/dup.rs".into(),
+            "fn a() {\n    todo!()\n}\nfn b() {\n    todo!()\n}\n".into(),
+        );
         let amb = parse_edit_plan(
             "src/dup.rs",
             "<<<<<<< SEARCH\n    todo!()   \n=======\n    1\n>>>>>>> REPLACE",

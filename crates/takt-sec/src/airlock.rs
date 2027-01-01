@@ -23,6 +23,7 @@ impl SecretAirlock {
             vec![
                 ("pem_private_key", Regex::new(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----").unwrap()),
                 ("openai_or_anthropic_key", Regex::new(r"\bsk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{20,}\b").unwrap()),
+                ("huggingface_or_cocoon_key", Regex::new(r"\b(?:hf_[A-Za-z0-9]{20,}|ccn-[A-Za-z0-9_-]{12,})\b").unwrap()),
                 ("github_token", Regex::new(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{24,}\b|\bgithub_pat_[A-Za-z0-9_]{24,}\b").unwrap()),
                 ("gitlab_token", Regex::new(r"\bglpat-[A-Za-z0-9_-]{18,}\b").unwrap()),
                 ("aws_access_key", Regex::new(r"\bAKIA[0-9A-Z]{16}\b").unwrap()),
@@ -60,39 +61,40 @@ impl SecretAirlock {
         }
 
         // High-entropy fallback on typed constant assignments like `SECRET_TOKEN: Type = "..."`
+        // Supports both raw quotes `"..."` and JSON-escaped quotes `\"...\"` without breaking JSON!
         static TYPED_ASSIGN_RE: OnceLock<Regex> = OnceLock::new();
         let typed_assign_re = TYPED_ASSIGN_RE.get_or_init(|| {
-            Regex::new(r#"(?i)\b([A-Za-z0-9_]*(?:secret|token|api_key|password|private_key|auth_key)[A-Za-z0-9_]*)\s*:\s*[^\n=:]+?\s*=\s*"([^"]{20,})""#).unwrap()
+            Regex::new(r#"(?i)\b([A-Za-z0-9_]*(?:secret|token|api_key|password|private_key|auth_key)[A-Za-z0-9_]*)\s*:\s*[^\n=:]+?\s*=\s*(\\*)"([^"\\]{20,})\\*""#).unwrap()
         });
 
         let mut entropy_hits = 0usize;
         clean = typed_assign_re
             .replace_all(&clean, |caps: &regex::Captures| {
-                let _key = &caps[1];
-                let val = &caps[2];
+                let esc = &caps[2];
+                let val = &caps[3];
                 if val.starts_with("[REDACTED_SECRET_") || shannon_entropy(val) < 3.6 {
                     caps[0].to_string()
                 } else {
                     entropy_hits += 1;
                     let token = format!("[REDACTED_SECRET_{}]", seq);
                     seq += 1;
-                    // Find the opening quote position in the full match and preserve everything before it (including the quote)
                     let open_quote_pos = caps[0].find('"').unwrap();
-                    format!("{}{}", &caps[0][..=open_quote_pos], token)
+                    let close_q = if esc.len() % 2 == 1 { r#"\""# } else { "\"" };
+                    format!("{}{}{}", &caps[0][..=open_quote_pos], token, close_q)
                 }
             })
             .into_owned();
 
-        // Password fields with symbols: match `field_name: "value_with_special_chars"` where value has 20+ chars
+        // Password fields with symbols: match `field_name: "value_with_special_chars"` (raw or JSON-escaped)
         static PASSWORD_FIELD_RE: OnceLock<Regex> = OnceLock::new();
         let password_field_re = PASSWORD_FIELD_RE.get_or_init(|| {
-            Regex::new(r#"(?i)\b([A-Za-z0-9_]*(?:password|passwd|secret|token|api_key|private_key|auth_key)[A-Za-z0-9_]*)\s*:\s*"([^"]{20,})""#).unwrap()
+            Regex::new(r#"(?i)\b([A-Za-z0-9_]*(?:password|passwd|secret|token|api_key|private_key|auth_key)[A-Za-z0-9_]*)\s*:\s*(\\*)"([^"\\]{20,})\\*""#).unwrap()
         });
 
         clean = password_field_re
             .replace_all(&clean, |caps: &regex::Captures| {
-                let _key = &caps[1];
-                let val = &caps[2];
+                let esc = &caps[2];
+                let val = &caps[3];
                 if val.starts_with("[REDACTED_SECRET_") || shannon_entropy(val) < 3.6 {
                     caps[0].to_string()
                 } else {
@@ -100,39 +102,43 @@ impl SecretAirlock {
                     let token = format!("[REDACTED_SECRET_{}]", seq);
                     seq += 1;
                     let open_quote_pos = caps[0].find('"').unwrap();
-                    format!("{}{}", &caps[0][..=open_quote_pos], token)
+                    let close_q = if esc.len() % 2 == 1 { r#"\""# } else { "\"" };
+                    format!("{}{}{}", &caps[0][..=open_quote_pos], token, close_q)
                 }
             })
             .into_owned();
 
-        // High-entropy fallback on simple assignments like `API_KEY=...` or `KEY=value`
+        // High-entropy fallback on simple assignments like `API_KEY=...` or `KEY=value`.
+        // Never consume a trailing quote so KEY=value inside a JSON string keeps valid JSON!
         static ASSIGN_RE: OnceLock<Regex> = OnceLock::new();
         let assign_re = ASSIGN_RE.get_or_init(|| {
-            Regex::new(r#"(?im)\b([A-Z0-9_]*(?:SECRET|TOKEN|API_KEY|PASSWORD|PRIVATE_KEY|AUTH_KEY)[A-Z0-9_]*)\s*=\s*["']?([A-Za-z0-9/+=._!@#$%^&*-]{20,})["']?"#).unwrap()
+            Regex::new(r#"(?im)\b([A-Z0-9_]*(?:SECRET|TOKEN|API_KEY|PASSWORD|PRIVATE_KEY|AUTH_KEY)[A-Z0-9_]*)\s*=\s*(["']?)([A-Za-z0-9/+=._!@#$%^&*-]{20,})"#).unwrap()
         });
 
         clean = assign_re
             .replace_all(&clean, |caps: &regex::Captures| {
                 let key = &caps[1];
-                let val = &caps[2];
+                let open_q = &caps[2];
+                let val = &caps[3];
                 if val.starts_with("[REDACTED_SECRET_") || shannon_entropy(val) < 3.6 {
                     caps[0].to_string()
                 } else {
                     entropy_hits += 1;
                     let token = format!("[REDACTED_SECRET_{}]", seq);
                     seq += 1;
-                    format!("{}={}", key, token)
+                    format!("{}={}{}", key, open_q, token)
                 }
             })
             .into_owned();
 
-        // JSON-aware redaction: parse the JSON, walk all string values, and redact
-        // KEY=value secrets inside them without breaking JSON structure.
+        // JSON-aware redaction: parse the ALREADY-REDACTED `clean` JSON (never the raw `input`,
+        // which would undo earlier sk-proj-/AKIA/PEM redactions!), walk all string values, and
+        // redact KEY=value secrets inside them without breaking JSON structure.
         let mut json_hits = 0usize;
-        if let Ok(mut json_val) = serde_json::from_str::<serde_json::Value>(input) {
+        if let Ok(mut json_val) = serde_json::from_str::<serde_json::Value>(&clean) {
             static JSON_KV_RE: OnceLock<Regex> = OnceLock::new();
             let json_kv_re = JSON_KV_RE.get_or_init(|| {
-                Regex::new(r#"\b([A-Za-z0-9_]*(?:SECRET|TOKEN|API_KEY|PASSWORD|PRIVATE_KEY|AUTH_KEY)[A-Za-z0-9_]*)=([^\s"]{20,})"#).unwrap()
+                Regex::new(r#"\b([A-Za-z0-9_]*(?:SECRET|TOKEN|API_KEY|PASSWORD|PRIVATE_KEY|AUTH_KEY)[A-Za-z0-9_]*)\s*=\s*(["']?)([^\s"']{20,})"#).unwrap()
             });
 
             fn redact_json_strings(
@@ -143,13 +149,20 @@ impl SecretAirlock {
             ) {
                 match val {
                     serde_json::Value::String(s) => {
-                        let new_s = re.replace_all(s.as_str(), |caps: &regex::Captures| {
-                            let key = &caps[1];
-                            let token = format!("[REDACTED_SECRET_{}]", *seq);
-                            *seq += 1;
-                            *hits += 1;
-                            format!("{}={}", key, token)
-                        }).into_owned();
+                        let new_s = re
+                            .replace_all(s.as_str(), |caps: &regex::Captures| {
+                                let key = &caps[1];
+                                let q = &caps[2];
+                                let val_s = &caps[3];
+                                if val_s.starts_with("[REDACTED_SECRET_") {
+                                    return caps[0].to_string();
+                                }
+                                let token = format!("[REDACTED_SECRET_{}]", *seq);
+                                *seq += 1;
+                                *hits += 1;
+                                format!("{}={}{}", key, q, token)
+                            })
+                            .into_owned();
                         *s = new_s;
                     }
                     serde_json::Value::Array(arr) => {
@@ -194,7 +207,8 @@ impl SecretAirlock {
             .unwrap_or_default();
 
         // Allow template files like .env.example / .env.sample / .env.template
-        if file_name == ".env.example" || file_name == ".env.sample" || file_name == ".env.template" {
+        if file_name == ".env.example" || file_name == ".env.sample" || file_name == ".env.template"
+        {
             return false;
         }
 
@@ -229,7 +243,10 @@ impl SecretAirlock {
             // Directory component match: "certs/server.pem" blocked because "certs" dir
             // matches a directory name that appears in the blocked path pattern
             for dir in &dir_components {
-                if p == *dir || p.starts_with(&format!("{}/", dir)) || p.ends_with(&format!("/{}", dir)) {
+                if p == *dir
+                    || p.starts_with(&format!("{}/", dir))
+                    || p.ends_with(&format!("/{}", dir))
+                {
                     return true;
                 }
             }
@@ -276,9 +293,21 @@ mod tests {
     fn blocks_env_but_allows_env_example() {
         let pol = PolicyConfig::default();
         assert!(SecretAirlock::is_blocked_path(Path::new(".env"), &pol));
-        assert!(SecretAirlock::is_blocked_path(Path::new(".env.production"), &pol));
-        assert!(SecretAirlock::is_blocked_path(Path::new("certs/server.pem"), &pol));
-        assert!(!SecretAirlock::is_blocked_path(Path::new(".env.example"), &pol));
-        assert!(!SecretAirlock::is_blocked_path(Path::new("src/main.rs"), &pol));
+        assert!(SecretAirlock::is_blocked_path(
+            Path::new(".env.production"),
+            &pol
+        ));
+        assert!(SecretAirlock::is_blocked_path(
+            Path::new("certs/server.pem"),
+            &pol
+        ));
+        assert!(!SecretAirlock::is_blocked_path(
+            Path::new(".env.example"),
+            &pol
+        ));
+        assert!(!SecretAirlock::is_blocked_path(
+            Path::new("src/main.rs"),
+            &pol
+        ));
     }
 }

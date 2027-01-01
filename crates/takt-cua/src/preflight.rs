@@ -6,7 +6,7 @@ use crate::types::{
 };
 
 /// Runs live cross-OS capability pre-flight checks without spawning any privileged helpers
-/// or falling back to unsafe coordinate clickers (`xdotool`, AppleScript).
+/// or performing unapproved blind coordinate clicks.
 pub fn probe_os_capabilities() -> CuaPreflightReport {
     #[cfg(target_os = "windows")]
     {
@@ -93,7 +93,9 @@ fn probe_windows() -> CuaPreflightReport {
     let has_desktop = has_windows_interactive_desktop();
     if !has_desktop {
         degraded.push(CapabilityDegradeReason::HeadlessNoDisplay);
-        remediation.push("No interactive Windows desktop session detected (headless/service session).".into());
+        remediation.push(
+            "No interactive Windows desktop session detected (headless/service session).".into(),
+        );
     }
     CuaPreflightReport {
         platform: DesktopPlatform::WindowsUia,
@@ -240,12 +242,13 @@ fn probe_linux() -> CuaPreflightReport {
     } else if session.eq_ignore_ascii_case("wayland") {
         degraded.push(CapabilityDegradeReason::LinuxWaylandPortalRestricted);
         remediation.push(
-            "Wayland compositor isolates input injection; TAKT degrades cleanly instead of falling back to xdotool.".into(),
+            "Wayland compositor isolates input injection; TAKT degrades cleanly without blind coordinate fallback (X11 uses AT-SPI2-targeted xdotool).".into(),
         );
     }
     if !atspi_bus {
         degraded.push(CapabilityDegradeReason::LinuxAtSpi2Unavailable);
-        remediation.push("AT-SPI2 session D-Bus not found; enable desktop accessibility services.".into());
+        remediation
+            .push("AT-SPI2 session D-Bus not found; enable desktop accessibility services.".into());
     }
 
     CuaPreflightReport {

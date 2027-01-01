@@ -11,11 +11,15 @@
 
 use anyhow::Result;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
 
+const MAX_PROXY_HEADERS: usize = 64 * 1024;
 const MAX_PROXY_REQ: usize = 4 * 1024 * 1024;
 const MAX_PROXY_RESP: usize = 16 * 1024 * 1024;
+const PROXY_READ_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone)]
 pub struct PreviewProxyTarget {
@@ -40,13 +44,19 @@ impl PreviewInspectorProxy {
         let nonce_bg = nonce.clone();
 
         tokio::spawn(async move {
+            let sem = Arc::new(Semaphore::new(64));
             loop {
                 let Ok((client, _)) = listener.accept().await else {
                     break;
                 };
+                let Ok(permit) = Arc::clone(&sem).try_acquire_owned() else {
+                    drop(client);
+                    continue;
+                };
                 let t_port = *target_bg.lock().unwrap();
                 let n = nonce_bg.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     let _ = handle_proxy_conn(client, t_port, studio_port, &n).await;
                 });
             }
@@ -97,38 +107,84 @@ async fn handle_proxy_conn(
         return Ok(());
     };
 
-    // Read full HTTP/1.1 request from browser
+    // Read full HTTP/1.1 request from browser with strict bounds & overflow checks
     let mut req_buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 4096];
     let mut hdr_end: Option<usize> = None;
     let mut content_len = 0usize;
-    loop {
-        let n = client.read(&mut chunk).await?;
-        if n == 0 {
-            break;
-        }
-        req_buf.extend_from_slice(&chunk[..n]);
-        if req_buf.len() > MAX_PROXY_REQ {
-            return Ok(());
-        }
-        if hdr_end.is_none()
-            && let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n")
-        {
-            hdr_end = Some(pos);
-            let head = String::from_utf8_lossy(&req_buf[..pos]);
-            for line in head.lines().skip(1) {
-                if let Some((k, v)) = line.split_once(':')
-                    && k.trim().eq_ignore_ascii_case("content-length")
-                {
-                    content_len = v.trim().parse().unwrap_or(0);
+    let read_status: std::result::Result<(), (u16, &'static str)> =
+        match tokio::time::timeout(PROXY_READ_TIMEOUT, async {
+            loop {
+                let n = client
+                    .read(&mut chunk)
+                    .await
+                    .map_err(|_| (400u16, "Bad Request"))?;
+                if n == 0 {
+                    break;
+                }
+                req_buf.extend_from_slice(&chunk[..n]);
+                if hdr_end.is_none() {
+                    if let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        if pos > MAX_PROXY_HEADERS {
+                            return Err((400, "Bad Request"));
+                        }
+                        hdr_end = Some(pos);
+                        let head = String::from_utf8_lossy(&req_buf[..pos]);
+                        let mut seen_cl: Option<usize> = None;
+                        for line in head.lines().skip(1) {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                            {
+                                let raw_v = v.trim();
+                                if raw_v.is_empty() || !raw_v.bytes().all(|b| b.is_ascii_digit()) {
+                                    return Err((400, "Bad Request"));
+                                }
+                                let parsed = raw_v
+                                    .parse::<usize>()
+                                    .map_err(|_| (413, "Payload Too Large"))?;
+                                if parsed > MAX_PROXY_REQ {
+                                    return Err((413, "Payload Too Large"));
+                                }
+                                if let Some(prev) = seen_cl
+                                    && prev != parsed
+                                {
+                                    return Err((400, "Bad Request"));
+                                }
+                                seen_cl = Some(parsed);
+                                content_len = parsed;
+                            }
+                        }
+                    } else if req_buf.len() > MAX_PROXY_HEADERS {
+                        return Err((400, "Bad Request"));
+                    }
+                }
+                if req_buf.len() > MAX_PROXY_HEADERS + 4 + MAX_PROXY_REQ {
+                    return Err((413, "Payload Too Large"));
+                }
+                if let Some(end) = hdr_end {
+                    let needed = end
+                        .checked_add(4)
+                        .and_then(|s| s.checked_add(content_len))
+                        .ok_or((413, "Payload Too Large"))?;
+                    if req_buf.len() >= needed {
+                        break;
+                    }
                 }
             }
-        }
-        if let Some(end) = hdr_end
-            && req_buf.len() >= end + 4 + content_len
+            Ok(())
+        })
+        .await
         {
-            break;
-        }
+            Ok(r) => r,
+            Err(_) => Err((408, "Request Timeout")),
+        };
+    if let Err((code, reason)) = read_status {
+        let resp = format!(
+            "HTTP/1.1 {code} {reason}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reason}",
+            reason.len()
+        );
+        let _ = client.write_all(resp.as_bytes()).await;
+        return Ok(());
     }
     let Some(end) = hdr_end else {
         return Ok(());
@@ -157,7 +213,10 @@ async fn handle_proxy_conn(
     ));
     let mut upstream_req = forwarded.into_bytes();
     let body_start = end + 4;
-    let body_end = (body_start + content_len).min(req_buf.len());
+    let body_end = body_start
+        .checked_add(content_len)
+        .unwrap_or(req_buf.len())
+        .min(req_buf.len());
     upstream_req.extend_from_slice(&req_buf[body_start..body_end]);
 
     let Ok(mut upstream) = TcpStream::connect(("127.0.0.1", app_port)).await else {
@@ -262,12 +321,23 @@ fn decode_chunked_body(raw: &[u8]) -> Vec<u8> {
         let Ok(sz) = usize::from_str_radix(sz_hex, 16) else {
             break;
         };
-        i += rel + 2;
-        if sz == 0 || i + sz > raw.len() {
+        let Some(data_start) = i.checked_add(rel).and_then(|v| v.checked_add(2)) else {
+            break;
+        };
+        if sz == 0 || sz > MAX_PROXY_RESP {
             break;
         }
-        out.extend_from_slice(&raw[i..i + sz]);
-        i += sz + 2;
+        let Some(data_end) = data_start.checked_add(sz) else {
+            break;
+        };
+        if data_end > raw.len() || out.len().saturating_add(sz) > MAX_PROXY_RESP {
+            break;
+        }
+        out.extend_from_slice(&raw[data_start..data_end]);
+        let Some(next_i) = data_end.checked_add(2) else {
+            break;
+        };
+        i = next_i;
     }
     out
 }
@@ -394,8 +464,16 @@ mod tests {
         let proxy = PreviewInspectorProxy::start(studio_port, "nonce-abc-123".into())
             .await
             .unwrap();
-        assert_ne!(proxy.proxy_port(), studio_port, "proxy must use distinct origin port");
-        assert_ne!(proxy.proxy_port(), app_port, "proxy must use distinct port from app");
+        assert_ne!(
+            proxy.proxy_port(),
+            studio_port,
+            "proxy must use distinct origin port"
+        );
+        assert_ne!(
+            proxy.proxy_port(),
+            app_port,
+            "proxy must use distinct port from app"
+        );
         proxy.set_target_port(Some(app_port));
 
         let mut client = TcpStream::connect(("127.0.0.1", proxy.proxy_port()))

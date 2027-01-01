@@ -17,7 +17,10 @@ pub fn parse_retry_after_secs(header_val: &str, now_utc: DateTime<Utc>) -> Optio
         return Some(secs);
     }
     if let Ok(dt) = DateTime::parse_from_rfc2822(trimmed) {
-        let delta = dt.with_timezone(&Utc).signed_duration_since(now_utc).num_seconds();
+        let delta = dt
+            .with_timezone(&Utc)
+            .signed_duration_since(now_utc)
+            .num_seconds();
         return Some(delta.max(1) as u64);
     }
     None

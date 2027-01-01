@@ -1,4 +1,4 @@
-use crate::gateway::{read_http_request, write_http_json};
+use crate::gateway::{HttpReadError, read_http_request, write_http_json};
 use anyhow::Result;
 use chrono::{Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use takt_core::SymbolLease;
 use takt_scars::Scar;
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LeaseAcquireReq {
@@ -35,20 +36,24 @@ pub struct RelayState {
 /// - `GET  /leases`
 /// - `POST /scars/sync` (merges Bitemporal Scars across all company repositories)
 /// - `GET  /scars` (returns active org-wide scars)
-pub async fn start_relay(
-    bind_addr: &str,
-) -> Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
+pub async fn start_relay(bind_addr: &str) -> Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
     let listener = TcpListener::bind(bind_addr).await?;
     let local_addr = listener.local_addr()?;
     let state = Arc::new(RelayState::default());
 
+    let sem = Arc::new(Semaphore::new(128));
     let handle = tokio::spawn(async move {
         loop {
             let Ok((stream, _)) = listener.accept().await else {
                 break;
             };
+            let Ok(permit) = Arc::clone(&sem).try_acquire_owned() else {
+                drop(stream);
+                continue;
+            };
             let st = Arc::clone(&state);
             tokio::spawn(async move {
+                let _permit = permit;
                 let _ = handle_relay_conn(stream, st).await;
             });
         }
@@ -58,8 +63,30 @@ pub async fn start_relay(
 }
 
 async fn handle_relay_conn(mut stream: TcpStream, state: Arc<RelayState>) -> Result<()> {
-    let Some((method, raw_path, _headers, body)) = read_http_request(&mut stream).await? else {
-        return Ok(());
+    let (method, raw_path, _headers, body) = match read_http_request(&mut stream).await {
+        Ok(Some(v)) => v,
+        Ok(None) => return Ok(()),
+        Err(HttpReadError::BadRequest(msg)) => {
+            let j = serde_json::json!({"error": msg}).to_string();
+            let _ = write_http_json(&mut stream, 400, "Bad Request", &j).await;
+            return Ok(());
+        }
+        Err(HttpReadError::PayloadTooLarge(msg)) => {
+            let j = serde_json::json!({"error": msg}).to_string();
+            let _ = write_http_json(&mut stream, 413, "Payload Too Large", &j).await;
+            return Ok(());
+        }
+        Err(HttpReadError::Timeout) => {
+            let _ = write_http_json(
+                &mut stream,
+                408,
+                "Request Timeout",
+                r#"{"error":"request_read_timeout"}"#,
+            )
+            .await;
+            return Ok(());
+        }
+        Err(HttpReadError::Io(e)) => return Err(e.into()),
     };
 
     // Strip query string so routes like /health?probe=1 match /health
@@ -67,7 +94,13 @@ async fn handle_relay_conn(mut stream: TcpStream, state: Arc<RelayState>) -> Res
 
     match (method.as_str(), path.as_str()) {
         ("GET", "/health") => {
-            write_http_json(&mut stream, 200, "OK", r#"{"status":"ok","service":"takt-sovereign-relay"}"#).await?;
+            write_http_json(
+                &mut stream,
+                200,
+                "OK",
+                r#"{"status":"ok","service":"takt-sovereign-relay"}"#,
+            )
+            .await?;
         }
         ("GET", "/leases") => {
             let list: Vec<SymbolLease> = {
@@ -80,7 +113,13 @@ async fn handle_relay_conn(mut stream: TcpStream, state: Arc<RelayState>) -> Res
         }
         ("POST", "/leases/acquire") => {
             let Ok(req) = serde_json::from_str::<LeaseAcquireReq>(&body) else {
-                write_http_json(&mut stream, 400, "Bad Request", r#"{"error":"invalid_json"}"#).await?;
+                write_http_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    r#"{"error":"invalid_json"}"#,
+                )
+                .await?;
                 return Ok(());
             };
             let result = {
@@ -128,7 +167,13 @@ async fn handle_relay_conn(mut stream: TcpStream, state: Arc<RelayState>) -> Res
         }
         ("POST", "/leases/release") => {
             let Ok(req) = serde_json::from_str::<LeaseReleaseReq>(&body) else {
-                write_http_json(&mut stream, 400, "Bad Request", r#"{"error":"invalid_json"}"#).await?;
+                write_http_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    r#"{"error":"invalid_json"}"#,
+                )
+                .await?;
                 return Ok(());
             };
             let removed = {
@@ -152,7 +197,13 @@ async fn handle_relay_conn(mut stream: TcpStream, state: Arc<RelayState>) -> Res
         }
         ("POST", "/scars/sync") => {
             let Ok(incoming) = serde_json::from_str::<Vec<Scar>>(&body) else {
-                write_http_json(&mut stream, 400, "Bad Request", r#"{"error":"invalid_scars_json"}"#).await?;
+                write_http_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    r#"{"error":"invalid_scars_json"}"#,
+                )
+                .await?;
                 return Ok(());
             };
             let (merged, total) = {

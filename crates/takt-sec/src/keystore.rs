@@ -68,7 +68,9 @@ impl KeyStore for MemoryKeyStore {
 
     fn set_key(&self, gear: &str, secret: &str) -> Result<(), KeyStoreError> {
         if !self.available {
-            return Err(KeyStoreError::Unavailable("disabled in stand-in store".into()));
+            return Err(KeyStoreError::Unavailable(
+                "disabled in stand-in store".into(),
+            ));
         }
         self.entries
             .lock()
@@ -79,14 +81,18 @@ impl KeyStore for MemoryKeyStore {
 
     fn get_key(&self, gear: &str) -> Result<Option<String>, KeyStoreError> {
         if !self.available {
-            return Err(KeyStoreError::Unavailable("disabled in stand-in store".into()));
+            return Err(KeyStoreError::Unavailable(
+                "disabled in stand-in store".into(),
+            ));
         }
         Ok(self.entries.lock().unwrap().get(gear).cloned())
     }
 
     fn delete_key(&self, gear: &str) -> Result<(), KeyStoreError> {
         if !self.available {
-            return Err(KeyStoreError::Unavailable("disabled in stand-in store".into()));
+            return Err(KeyStoreError::Unavailable(
+                "disabled in stand-in store".into(),
+            ));
         }
         self.entries.lock().unwrap().remove(gear);
         Ok(())
@@ -211,7 +217,9 @@ mod platform {
         let ok = unsafe { CredWriteW(&cred, 0) };
         if ok == 0 {
             let err = unsafe { GetLastError() };
-            return Err(KeyStoreError::Io(format!("CredWriteW failed (error {err})")));
+            return Err(KeyStoreError::Io(format!(
+                "CredWriteW failed (error {err})"
+            )));
         }
         Ok(())
     }
@@ -272,7 +280,9 @@ mod platform {
             if err == ERROR_NOT_FOUND {
                 return Ok(());
             }
-            return Err(KeyStoreError::Io(format!("CredDeleteW failed (error {err})")));
+            return Err(KeyStoreError::Io(format!(
+                "CredDeleteW failed (error {err})"
+            )));
         }
         Ok(())
     }
@@ -297,7 +307,9 @@ mod platform {
 
     pub fn set_key(gear: &str, secret: &str) -> Result<(), KeyStoreError> {
         if !is_available() {
-            return Err(KeyStoreError::Unavailable("/usr/bin/security not found".into()));
+            return Err(KeyStoreError::Unavailable(
+                "/usr/bin/security not found".into(),
+            ));
         }
         // Pass command via stdin (`security -i`) so the secret never appears in argv.
         let mut child = Command::new("/usr/bin/security")
@@ -330,7 +342,9 @@ mod platform {
 
     pub fn get_key(gear: &str) -> Result<Option<String>, KeyStoreError> {
         if !is_available() {
-            return Err(KeyStoreError::Unavailable("/usr/bin/security not found".into()));
+            return Err(KeyStoreError::Unavailable(
+                "/usr/bin/security not found".into(),
+            ));
         }
         let out = Command::new("/usr/bin/security")
             .args(["find-generic-password", "-s", SERVICE, "-a", gear, "-w"])
@@ -352,7 +366,9 @@ mod platform {
 
     pub fn delete_key(gear: &str) -> Result<(), KeyStoreError> {
         if !is_available() {
-            return Err(KeyStoreError::Unavailable("/usr/bin/security not found".into()));
+            return Err(KeyStoreError::Unavailable(
+                "/usr/bin/security not found".into(),
+            ));
         }
         let out = Command::new("/usr/bin/security")
             .args(["delete-generic-password", "-s", SERVICE, "-a", gear])

@@ -13,7 +13,10 @@ fn an_empty_quoted_argument_is_kept() {
         ["git", "commit", "--allow-empty-message", "-m", ""]
     );
     assert_eq!(split_command_args("printf '' done"), ["printf", "", "done"]);
-    assert_eq!(split_command_args(r#"tool "" '' last"#), ["tool", "", "", "last"]);
+    assert_eq!(
+        split_command_args(r#"tool "" '' last"#),
+        ["tool", "", "", "last"]
+    );
 }
 
 #[test]
@@ -27,14 +30,28 @@ fn empty_quotes_glued_to_text_add_nothing_and_split_nothing() {
 fn quoted_text_with_blanks_stays_one_argument() {
     assert_eq!(
         split_command_args(r#"cargo test --features "a b" -- --exact 'my test'"#),
-        ["cargo", "test", "--features", "a b", "--", "--exact", "my test"]
+        [
+            "cargo",
+            "test",
+            "--features",
+            "a b",
+            "--",
+            "--exact",
+            "my test"
+        ]
     );
-    assert_eq!(split_command_args(r#"say "it's" 'a "b"'"#), ["say", "it's", "a \"b\""]);
+    assert_eq!(
+        split_command_args(r#"say "it's" 'a "b"'"#),
+        ["say", "it's", "a \"b\""]
+    );
 }
 
 #[test]
 fn blanks_between_arguments_produce_no_empty_arguments() {
-    assert_eq!(split_command_args("  cargo   test\t--quiet  "), ["cargo", "test", "--quiet"]);
+    assert_eq!(
+        split_command_args("  cargo   test\t--quiet  "),
+        ["cargo", "test", "--quiet"]
+    );
     assert!(split_command_args("").is_empty());
     assert!(split_command_args("   ").is_empty());
 }

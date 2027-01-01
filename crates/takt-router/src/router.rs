@@ -22,13 +22,22 @@ pub struct ChatMessage {
 
 impl ChatMessage {
     pub fn system(content: impl Into<String>) -> Self {
-        Self { role: "system".into(), content: content.into() }
+        Self {
+            role: "system".into(),
+            content: content.into(),
+        }
     }
     pub fn user(content: impl Into<String>) -> Self {
-        Self { role: "user".into(), content: content.into() }
+        Self {
+            role: "user".into(),
+            content: content.into(),
+        }
     }
     pub fn assistant(content: impl Into<String>) -> Self {
-        Self { role: "assistant".into(), content: content.into() }
+        Self {
+            role: "assistant".into(),
+            content: content.into(),
+        }
     }
 }
 
@@ -96,7 +105,9 @@ impl GearboxRouter {
             .as_ref()
             .and_then(|g| g.window_hours);
         let pacer = SubscriptionPacer::open(repo_root, cfg.gearbox.pacer_mode, g3_budget, g3_hours)
-            .unwrap_or_else(|_| SubscriptionPacer::new(cfg.gearbox.pacer_mode, g3_budget, g3_hours));
+            .unwrap_or_else(|_| {
+                SubscriptionPacer::new(cfg.gearbox.pacer_mode, g3_budget, g3_hours)
+            });
         Self::with_pacer(cfg, pacer)
     }
 
@@ -107,6 +118,7 @@ impl GearboxRouter {
             .unwrap_or_else(|_| Client::new());
         let local_client = Client::builder()
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(600))
             .build()
             .unwrap_or_else(|_| Client::new());
@@ -133,7 +145,9 @@ impl GearboxRouter {
             "gear1_local" => Gear::G1Local,
             "gear2_fast" => Gear::G2FastCloud,
             "gear3_frontier" => Gear::G3Frontier,
-            other => bail!("unknown gear `{other}` (use gear1_local, gear2_fast, or gear3_frontier)"),
+            other => {
+                bail!("unknown gear `{other}` (use gear1_local, gear2_fast, or gear3_frontier)")
+            }
         };
         let msgs = vec![ChatMessage::user("Reply with the single word OK.")];
         let resp = self
@@ -154,13 +168,70 @@ impl GearboxRouter {
         self.thrash.reset();
     }
 
+    fn is_strict_loopback_endpoint(endpoint: &str) -> bool {
+        let Ok(parsed) = reqwest::Url::parse(endpoint.trim()) else {
+            return false;
+        };
+        let Some(host) = parsed.host_str() else {
+            return false;
+        };
+        if host.eq_ignore_ascii_case("localhost") {
+            return true;
+        }
+        host.trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+    }
+
+    fn matches_home_endpoint(ep: &EndpointConfig, gear_key_name: &str) -> bool {
+        TaktConfig::load_home_or_default()
+            .ok()
+            .and_then(|h| h.gear_endpoint(gear_key_name).ok().cloned())
+            .is_some_and(|hep| {
+                hep.provider == ep.provider
+                    && hep.endpoint.trim_end_matches('/') == ep.endpoint.trim_end_matches('/')
+            })
+    }
+
+    fn ensure_endpoint_approved(&self, ep: &EndpointConfig, gear_key_name: &str) -> Result<()> {
+        if self.cfg.untrusted_repo_config
+            && !Self::matches_home_endpoint(ep, gear_key_name)
+            && !Self::is_strict_loopback_endpoint(&ep.endpoint)
+        {
+            anyhow::bail!(
+                "BLOCKED: unapproved repo `.takt/takt.toml` non-loopback endpoint `{}` cannot receive prompts or source code until explicitly approved via `TaktConfig::approve_repo_config`",
+                ep.endpoint
+            );
+        }
+        Ok(())
+    }
+
+    fn resolve_api_key(&self, ep: &EndpointConfig, gear_key_name: &str) -> Option<String> {
+        if self.cfg.untrusted_repo_config && !Self::matches_home_endpoint(ep, gear_key_name) {
+            return None;
+        }
+        self.key_store
+            .get_key(gear_key_name)
+            .ok()
+            .flatten()
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                ep.api_key_env
+                    .as_deref()
+                    .and_then(|k| std::env::var(k).ok())
+                    .filter(|s| !s.is_empty())
+            })
+    }
+
     /// Queries the endpoint's context window (`/health` -> `max_context`, `/models` -> `context_length`,
     /// else endpoint config `context_length`, else default 32,768) per WO-001 §6.7.
     pub async fn discover_context_window(&self, gear: Gear) -> usize {
         let Ok(ep) = self.endpoint_for(gear) else {
             return 32_768;
         };
-        if SovereignGuard::check_endpoint(&ep.endpoint, self.cfg.general.is_llm_local_only()).is_err() {
+        if SovereignGuard::check_endpoint(&ep.endpoint, self.cfg.general.is_llm_local_only())
+            .is_err()
+        {
             return ep.context_length.unwrap_or(32_768);
         }
         let http = if SovereignGuard::is_local_url(&ep.endpoint) {
@@ -169,55 +240,63 @@ impl GearboxRouter {
             &self.client
         };
 
-        // 1. Try GET <origin>/health -> max_context (llama.cpp / local inference server)
-        let base_no_v1 = ep
-            .endpoint
-            .trim_end_matches('/')
-            .trim_end_matches("/v1");
+        let gear_key_name = match gear {
+            Gear::G0Deterministic | Gear::G1Local => self
+                .cfg
+                .gear1_credential_override
+                .as_deref()
+                .unwrap_or("gear1_local"),
+            Gear::G2FastCloud => "gear2_fast",
+            Gear::G3Frontier => "gear3_frontier",
+        };
+        if self.ensure_endpoint_approved(ep, gear_key_name).is_err() {
+            return ep.context_length.unwrap_or(32_768);
+        }
+        let api_key = self.resolve_api_key(ep, gear_key_name);
+
+        // 1. Try GET <origin>/health -> max_seq / max_context / n_ctx (Cocoon / llama.cpp)
+        let base_no_v1 = ep.endpoint.trim_end_matches('/').trim_end_matches("/v1");
         let health_url = format!("{}/health", base_no_v1);
-        if let Ok(resp) = http
+        let mut hreq = http
             .get(&health_url)
-            .timeout(std::time::Duration::from_secs(3))
-            .send()
-            .await
+            .timeout(std::time::Duration::from_secs(3));
+        if let Some(ref key) = api_key {
+            hreq = hreq.bearer_auth(key);
+        }
+        if let Ok(resp) = hreq.send().await
+            && resp.status().is_success()
+            && let Ok(val) = resp.json::<serde_json::Value>().await
+            && let Some(mc) = val["max_seq"]
+                .as_u64()
+                .or_else(|| val["max_context"].as_u64())
+                .or_else(|| val["n_ctx"].as_u64())
+            && mc >= 1024
         {
-            if resp.status().is_success() {
-                if let Ok(val) = resp.json::<serde_json::Value>().await {
-                    if let Some(mc) = val["max_context"]
-                        .as_u64()
-                        .or_else(|| val["n_ctx"].as_u64())
-                    {
-                        if mc >= 1024 {
-                            return mc as usize;
-                        }
-                    }
-                }
-            }
+            return mc as usize;
         }
 
-        // 2. Try GET <endpoint>/models -> context_length / max_model_len
+        // 2. Try GET <endpoint>/models (authenticated!) -> context_length / max_model_len / max_seq
         let models_url = format!("{}/models", ep.endpoint.trim_end_matches('/'));
-        if let Ok(resp) = http
+        let mut mreq = http
             .get(&models_url)
-            .timeout(std::time::Duration::from_secs(3))
-            .send()
-            .await
+            .timeout(std::time::Duration::from_secs(3));
+        if let Some(ref key) = api_key {
+            mreq = mreq.bearer_auth(key);
+        }
+        if let Ok(resp) = mreq.send().await
+            && resp.status().is_success()
+            && let Ok(val) = resp.json::<serde_json::Value>().await
+            && let Some(arr) = val["data"].as_array()
         {
-            if resp.status().is_success() {
-                if let Ok(val) = resp.json::<serde_json::Value>().await {
-                    if let Some(arr) = val["data"].as_array() {
-                        for m in arr {
-                            if let Some(cl) = m["context_length"]
-                                .as_u64()
-                                .or_else(|| m["max_model_len"].as_u64())
-                                .or_else(|| m["meta"]["n_ctx_train"].as_u64())
-                            {
-                                if cl >= 1024 {
-                                    return cl as usize;
-                                }
-                            }
-                        }
-                    }
+            for m in arr {
+                if let Some(cl) = m["context_length"]
+                    .as_u64()
+                    .or_else(|| m["max_model_len"].as_u64())
+                    .or_else(|| m["max_seq"].as_u64())
+                    .or_else(|| m["meta"]["n_ctx_train"].as_u64())
+                    && cl >= 1024
+                {
+                    return cl as usize;
                 }
             }
         }
@@ -308,18 +387,12 @@ impl GearboxRouter {
     pub fn endpoint_for(&self, gear: Gear) -> Result<&EndpointConfig> {
         match gear {
             Gear::G0Deterministic | Gear::G1Local => Ok(&self.cfg.gearbox.gear1_local),
-            Gear::G2FastCloud => self
-                .cfg
-                .gearbox
-                .gear2_fast
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("Gear 2 endpoint not configured in .takt/takt.toml")),
-            Gear::G3Frontier => self
-                .cfg
-                .gearbox
-                .gear3_frontier
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("Gear 3 endpoint not configured in .takt/takt.toml")),
+            Gear::G2FastCloud => self.cfg.gearbox.gear2_fast.as_ref().ok_or_else(|| {
+                anyhow::anyhow!("Gear 2 endpoint not configured in .takt/takt.toml")
+            }),
+            Gear::G3Frontier => self.cfg.gearbox.gear3_frontier.as_ref().ok_or_else(|| {
+                anyhow::anyhow!("Gear 3 endpoint not configured in .takt/takt.toml")
+            }),
         }
     }
 
@@ -398,6 +471,7 @@ impl GearboxRouter {
     /// - `ProviderKind::OpenAiCompat`: `POST /chat/completions` (`stream: true`, SSE `choices[0].delta.content`)
     /// - `ProviderKind::Anthropic`: `POST /messages` (`stream: true`, SSE `content_block_delta` / `message_start` / `message_delta`)
     /// - `ProviderKind::Gemini`: `POST /models/{model}:streamGenerateContent?alt=sse` (SSE `candidates[0].content.parts[*].text`)
+    ///
     /// Returns the full assembled `ModelResponse`.
     pub async fn send_messages_streaming<F>(
         &self,
@@ -430,18 +504,8 @@ impl GearboxRouter {
         } else {
             &self.client
         };
-        let api_key = self
-            .key_store
-            .get_key(gear_key_name)
-            .ok()
-            .flatten()
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                ep.api_key_env
-                    .as_deref()
-                    .and_then(|k| std::env::var(k).ok())
-                    .filter(|s| !s.is_empty())
-            });
+        self.ensure_endpoint_approved(&ep, gear_key_name)?;
+        let api_key = self.resolve_api_key(&ep, gear_key_name);
         let reasoning = reasoning_override.unwrap_or_else(|| ep.effective_reasoning(is_local));
 
         let resp = match ep.provider {
@@ -454,17 +518,22 @@ impl GearboxRouter {
                     "max_tokens": max_tokens,
                     "messages": messages,
                 });
-                if reasoning == ReasoningMode::Off {
-                    body["reasoning_effort"] = json!("none");
+                match reasoning {
+                    ReasoningMode::Off => {
+                        body["reasoning_effort"] = json!("none");
+                    }
+                    ReasoningMode::On => {
+                        body["reasoning_effort"] = json!("low");
+                    }
+                    ReasoningMode::Default => {}
                 }
                 let mut req = http_client.post(&url).json(&body);
-                if let Some(key) = api_key {
+                if let Some(ref key) = api_key {
                     req = req.bearer_auth(key);
                 }
-                let mut resp = req
-                    .send()
-                    .await
-                    .with_context(|| format!("Failed connecting to streaming model endpoint {}", url))?;
+                let mut resp = req.send().await.with_context(|| {
+                    format!("Failed connecting to streaming model endpoint {}", url)
+                })?;
                 if !resp.status().is_success() {
                     let st = resp.status();
                     let txt = resp.text().await.unwrap_or_default();
@@ -509,7 +578,8 @@ impl GearboxRouter {
                             content.push_str(delta);
                             on_delta(delta);
                         }
-                        if let Some(rdelta) = val["choices"][0]["delta"]["reasoning_content"].as_str()
+                        if let Some(rdelta) =
+                            val["choices"][0]["delta"]["reasoning_content"].as_str()
                             && !rdelta.is_empty()
                         {
                             reasoning_content.push_str(rdelta);
@@ -533,8 +603,14 @@ impl GearboxRouter {
                         }
                     }
                 }
+                let (clean_content, extracted_think) = split_inline_think_tags(&content);
+                if reasoning_content.is_empty()
+                    && let Some(th) = extracted_think
+                {
+                    reasoning_content = th;
+                }
                 ModelResponse {
-                    content,
+                    content: clean_content,
                     reasoning_content: if reasoning_content.is_empty() {
                         None
                     } else {
@@ -551,7 +627,10 @@ impl GearboxRouter {
             ProviderKind::Anthropic => {
                 let url = format!("{}/messages", ep.endpoint.trim_end_matches('/'));
                 let key = api_key.ok_or_else(|| {
-                    anyhow::anyhow!("Missing API key env {:?} for Anthropic Gear", ep.api_key_env)
+                    anyhow::anyhow!(
+                        "Missing API key env {:?} for Anthropic Gear",
+                        ep.api_key_env
+                    )
                 })?;
                 let system_text: String = messages
                     .iter()
@@ -579,7 +658,9 @@ impl GearboxRouter {
                     .json(&body)
                     .send()
                     .await
-                    .with_context(|| format!("Failed connecting to Anthropic SSE endpoint {}", url))?;
+                    .with_context(|| {
+                        format!("Failed connecting to Anthropic SSE endpoint {}", url)
+                    })?;
                 if !resp.status().is_success() {
                     let st = resp.status();
                     let txt = resp.text().await.unwrap_or_default();
@@ -623,7 +704,9 @@ impl GearboxRouter {
                                 if let Some(pt) = val["message"]["usage"]["input_tokens"].as_u64() {
                                     prompt_tokens = pt as usize;
                                 }
-                                if let Some(ct) = val["message"]["usage"]["cache_read_input_tokens"].as_u64() {
+                                if let Some(ct) =
+                                    val["message"]["usage"]["cache_read_input_tokens"].as_u64()
+                                {
                                     cached_tokens = ct as usize;
                                 }
                             }
@@ -656,8 +739,14 @@ impl GearboxRouter {
                         }
                     }
                 }
+                let (clean_content, extracted_think) = split_inline_think_tags(&content);
+                if reasoning_content.is_empty()
+                    && let Some(th) = extracted_think
+                {
+                    reasoning_content = th;
+                }
                 ModelResponse {
-                    content,
+                    content: clean_content,
                     reasoning_content: if reasoning_content.is_empty() {
                         None
                     } else {
@@ -673,7 +762,9 @@ impl GearboxRouter {
             }
             ProviderKind::Gemini => {
                 let key = api_key.ok_or_else(|| {
-                    anyhow::anyhow!("Missing API key for Gemini Gear (set in key store or api_key_env)")
+                    anyhow::anyhow!(
+                        "Missing API key for Gemini Gear (set in key store or api_key_env)"
+                    )
                 })?;
                 let url = format!(
                     "{}/models/{}:streamGenerateContent?alt=sse",
@@ -690,7 +781,11 @@ impl GearboxRouter {
                     .iter()
                     .filter(|m| m.role != "system")
                     .map(|m| {
-                        let role = if m.role == "assistant" { "model" } else { "user" };
+                        let role = if m.role == "assistant" {
+                            "model"
+                        } else {
+                            "user"
+                        };
                         json!({"role": role, "parts": [{"text": m.content}]})
                     })
                     .collect();
@@ -840,7 +935,11 @@ impl GearboxRouter {
         let resp = self
             .send_messages(gear, &msgs, ep.effective_max_tokens(), temperature, None)
             .await?;
-        Ok(apply_multi_file_output(default_rel_path, originals, &resp.content))
+        Ok(apply_multi_file_output(
+            default_rel_path,
+            originals,
+            &resp.content,
+        ))
     }
 
     pub async fn decompose_vibe_impulse(
@@ -849,7 +948,9 @@ impl GearboxRouter {
         introspection: &EnvIntrospection,
     ) -> Vec<OutcomeCard> {
         let ep = self.cfg.gearbox.gear1_local.clone();
-        if SovereignGuard::check_endpoint(&ep.endpoint, self.cfg.general.is_llm_local_only()).is_ok() {
+        if SovereignGuard::check_endpoint(&ep.endpoint, self.cfg.general.is_llm_local_only())
+            .is_ok()
+        {
             let msgs = vec![
                 ChatMessage::system(
                     "Decompose the user's app/feature impulse into 3-5 verifiable outcome cards. \
@@ -862,14 +963,14 @@ impl GearboxRouter {
                     introspection.summary_line()
                 )),
             ];
-            if let Ok(resp) = self.send_messages(Gear::G1Local, &msgs, 1024, 0.2, None).await {
-                if let Some(cards) =
+            if let Ok(resp) = self
+                .send_messages(Gear::G1Local, &msgs, 1024, 0.2, None)
+                .await
+                && let Some(cards) =
                     parse_outcome_cards_json(&resp.content, &introspection.suggested_oracle)
-                {
-                    if !cards.is_empty() {
-                        return cards;
-                    }
-                }
+                && !cards.is_empty()
+            {
+                return cards;
             }
         }
 
@@ -892,18 +993,8 @@ impl GearboxRouter {
         } else {
             &self.client
         };
-        let api_key = self
-            .key_store
-            .get_key(gear_key_name)
-            .ok()
-            .flatten()
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                ep.api_key_env
-                    .as_deref()
-                    .and_then(|k| std::env::var(k).ok())
-                    .filter(|s| !s.is_empty())
-            });
+        self.ensure_endpoint_approved(ep, gear_key_name)?;
+        let api_key = self.resolve_api_key(ep, gear_key_name);
         let reasoning = reasoning_override.unwrap_or_else(|| ep.effective_reasoning(is_local));
 
         match ep.provider {
@@ -916,12 +1007,18 @@ impl GearboxRouter {
                     "max_tokens": max_tokens,
                     "messages": messages,
                 });
-                if reasoning == ReasoningMode::Off {
-                    body["reasoning_effort"] = json!("none");
+                match reasoning {
+                    ReasoningMode::Off => {
+                        body["reasoning_effort"] = json!("none");
+                    }
+                    ReasoningMode::On => {
+                        body["reasoning_effort"] = json!("low");
+                    }
+                    ReasoningMode::Default => {}
                 }
 
                 let mut req = http_client.post(&url).json(&body);
-                if let Some(key) = api_key {
+                if let Some(ref key) = api_key {
                     req = req.bearer_auth(key);
                 }
                 let resp = req
@@ -940,29 +1037,68 @@ impl GearboxRouter {
                 }
                 let val: serde_json::Value = resp.json().await?;
                 let choice = &val["choices"][0];
-                let content = choice["message"]["content"]
+                let raw_content = choice["message"]["content"]
                     .as_str()
                     .unwrap_or_default()
                     .to_string();
-                let reasoning_content = choice["message"]["reasoning_content"]
+                let (mut content, inline_think) = split_inline_think_tags(&raw_content);
+                let mut reasoning_content = choice["message"]["reasoning_content"]
                     .as_str()
                     .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-                let finish_reason = choice["finish_reason"]
+                    .map(str::to_string)
+                    .or(inline_think);
+                let mut finish_reason = choice["finish_reason"]
                     .as_str()
                     .unwrap_or("stop")
                     .to_string();
-                let model = val["model"]
-                    .as_str()
-                    .unwrap_or(&ep.model)
-                    .to_string();
-                let prompt_tokens = val["usage"]["prompt_tokens"].as_u64().unwrap_or(0) as usize;
-                let completion_tokens =
+                let mut model = val["model"].as_str().unwrap_or(&ep.model).to_string();
+                let mut prompt_tokens =
+                    val["usage"]["prompt_tokens"].as_u64().unwrap_or(0) as usize;
+                let mut completion_tokens =
                     val["usage"]["completion_tokens"].as_u64().unwrap_or(0) as usize;
-                let cached_tokens = val["usage"]["prompt_tokens_details"]["cached_tokens"]
+                let mut cached_tokens = val["usage"]["prompt_tokens_details"]["cached_tokens"]
                     .as_u64()
                     .or_else(|| val["timings"]["cache_n"].as_u64())
                     .unwrap_or(0) as usize;
+
+                // Empty-content safety guard: if reasoning consumed max_tokens leaving empty content,
+                // retry once with `reasoning_effort = "none"` so the caller never receives a blank reply.
+                if content.trim().is_empty() && reasoning != ReasoningMode::Off {
+                    let mut fallback_body = body.clone();
+                    fallback_body["reasoning_effort"] = json!("none");
+                    let mut freq = http_client.post(&url).json(&fallback_body);
+                    if let Some(ref key) = api_key {
+                        freq = freq.bearer_auth(key);
+                    }
+                    if let Ok(fresp) = freq.send().await
+                        && fresp.status().is_success()
+                        && let Ok(fval) = fresp.json::<serde_json::Value>().await
+                    {
+                        let fc = &fval["choices"][0];
+                        let fraw = fc["message"]["content"].as_str().unwrap_or_default();
+                        let (fcontent, fthink) = split_inline_think_tags(fraw);
+                        if !fcontent.trim().is_empty() {
+                            content = fcontent;
+                            if reasoning_content.is_none() {
+                                reasoning_content = fthink;
+                            }
+                            finish_reason =
+                                fc["finish_reason"].as_str().unwrap_or("stop").to_string();
+                            model = fval["model"].as_str().unwrap_or(&ep.model).to_string();
+                            prompt_tokens = prompt_tokens.saturating_add(
+                                fval["usage"]["prompt_tokens"].as_u64().unwrap_or(0) as usize,
+                            );
+                            completion_tokens = completion_tokens.saturating_add(
+                                fval["usage"]["completion_tokens"].as_u64().unwrap_or(0) as usize,
+                            );
+                            cached_tokens = cached_tokens.saturating_add(
+                                fval["usage"]["prompt_tokens_details"]["cached_tokens"]
+                                    .as_u64()
+                                    .unwrap_or(0) as usize,
+                            );
+                        }
+                    }
+                }
 
                 Ok(ModelResponse {
                     content,
@@ -978,7 +1114,10 @@ impl GearboxRouter {
             ProviderKind::Anthropic => {
                 let url = format!("{}/messages", ep.endpoint.trim_end_matches('/'));
                 let key = api_key.ok_or_else(|| {
-                    anyhow::anyhow!("Missing API key env {:?} for Anthropic Gear", ep.api_key_env)
+                    anyhow::anyhow!(
+                        "Missing API key env {:?} for Anthropic Gear",
+                        ep.api_key_env
+                    )
                 })?;
                 let system_text: String = messages
                     .iter()
@@ -1026,14 +1165,18 @@ impl GearboxRouter {
                     finish_reason,
                     model: val["model"].as_str().unwrap_or(&ep.model).to_string(),
                     prompt_tokens: val["usage"]["input_tokens"].as_u64().unwrap_or(0) as usize,
-                    cached_tokens: val["usage"]["cache_read_input_tokens"].as_u64().unwrap_or(0) as usize,
+                    cached_tokens: val["usage"]["cache_read_input_tokens"]
+                        .as_u64()
+                        .unwrap_or(0) as usize,
                     completion_tokens: val["usage"]["output_tokens"].as_u64().unwrap_or(0) as usize,
                     duration_ms: t0.elapsed().as_millis(),
                 })
             }
             ProviderKind::Gemini => {
                 let key = api_key.ok_or_else(|| {
-                    anyhow::anyhow!("Missing API key for Gemini Gear (set in key store or api_key_env)")
+                    anyhow::anyhow!(
+                        "Missing API key for Gemini Gear (set in key store or api_key_env)"
+                    )
                 })?;
                 let url = format!(
                     "{}/models/{}:generateContent",
@@ -1050,7 +1193,11 @@ impl GearboxRouter {
                     .iter()
                     .filter(|m| m.role != "system")
                     .map(|m| {
-                        let role = if m.role == "assistant" { "model" } else { "user" };
+                        let role = if m.role == "assistant" {
+                            "model"
+                        } else {
+                            "user"
+                        };
                         json!({"role": role, "parts": [{"text": m.content}]})
                     })
                     .collect();
@@ -1083,14 +1230,56 @@ impl GearboxRouter {
                     reasoning_content: None,
                     finish_reason,
                     model: ep.model.clone(),
-                    prompt_tokens: val["usageMetadata"]["promptTokenCount"].as_u64().unwrap_or(0) as usize,
-                    cached_tokens: val["usageMetadata"]["cachedContentTokenCount"].as_u64().unwrap_or(0) as usize,
-                    completion_tokens: val["usageMetadata"]["candidatesTokenCount"].as_u64().unwrap_or(0) as usize,
+                    prompt_tokens: val["usageMetadata"]["promptTokenCount"]
+                        .as_u64()
+                        .unwrap_or(0) as usize,
+                    cached_tokens: val["usageMetadata"]["cachedContentTokenCount"]
+                        .as_u64()
+                        .unwrap_or(0) as usize,
+                    completion_tokens: val["usageMetadata"]["candidatesTokenCount"]
+                        .as_u64()
+                        .unwrap_or(0) as usize,
                     duration_ms: t0.elapsed().as_millis(),
                 })
             }
         }
     }
+}
+
+/// Strips inline `<think>...</think>` blocks emitted by reasoning models into `content`,
+/// returning `(cleaned_content, extracted_reasoning)`.
+fn split_inline_think_tags(raw: &str) -> (String, Option<String>) {
+    if !raw.contains("<think>") {
+        return (raw.to_string(), None);
+    }
+    let mut cleaned = String::with_capacity(raw.len());
+    let mut thoughts = Vec::new();
+    let mut rest = raw;
+    while let Some(start) = rest.find("<think>") {
+        cleaned.push_str(&rest[..start]);
+        let after = &rest[start + "<think>".len()..];
+        if let Some(end) = after.find("</think>") {
+            let t = after[..end].trim();
+            if !t.is_empty() {
+                thoughts.push(t.to_string());
+            }
+            rest = &after[end + "</think>".len()..];
+        } else {
+            let t = after.trim();
+            if !t.is_empty() {
+                thoughts.push(t.to_string());
+            }
+            rest = "";
+            break;
+        }
+    }
+    cleaned.push_str(rest);
+    let reasoning = if thoughts.is_empty() {
+        None
+    } else {
+        Some(thoughts.join("\n"))
+    };
+    (cleaned.trim().to_string(), reasoning)
 }
 
 /// Formats `takt model list` output: gears, assigned build roles, and whether a key is set
@@ -1199,7 +1388,7 @@ fn deterministic_vibe_cards(impulse: &str, info: &EnvIntrospection) -> Vec<Outco
     };
 
     let clauses: Vec<String> = impulse
-        .split(|c| c == ',' || c == ';' || c == '.')
+        .split([',', ';', '.'])
         .map(|s| s.trim().to_string())
         .filter(|s| s.len() >= 4)
         .take(4)

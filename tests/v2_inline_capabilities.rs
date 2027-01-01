@@ -24,13 +24,7 @@ fn takt_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_takt"))
 }
 
-fn http_req(
-    port: u16,
-    method: &str,
-    path: &str,
-    token: &str,
-    body: Option<&str>,
-) -> (u16, String) {
+fn http_req(port: u16, method: &str, path: &str, token: &str, body: Option<&str>) -> (u16, String) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect admin");
     stream
         .set_read_timeout(Some(Duration::from_secs(20)))
@@ -221,12 +215,9 @@ for line in sys.stdin:
     let py = ["python3", "python"]
         .into_iter()
         .find(|cand| {
-            Command::new(cand)
-                .arg("--version")
-                .output()
-                .is_ok_and(|o| {
-                    o.status.success() && String::from_utf8_lossy(&o.stdout).starts_with("Python 3")
-                })
+            Command::new(cand).arg("--version").output().is_ok_and(|o| {
+                o.status.success() && String::from_utf8_lossy(&o.stdout).starts_with("Python 3")
+            })
         })
         .unwrap_or("python3");
     let (st, raw) = http_req(
@@ -250,7 +241,13 @@ for line in sys.stdin:
     );
     assert_eq!(st, 200, "{raw}");
 
-    let (st, raw) = http_req(port, "POST", "/api/connectors/brand-mcp/test", &token, Some("{}"));
+    let (st, raw) = http_req(
+        port,
+        "POST",
+        "/api/connectors/brand-mcp/test",
+        &token,
+        Some("{}"),
+    );
     assert_eq!(st, 200, "{raw}");
     let probe: Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(probe["ok"].as_bool(), Some(true), "{probe}");
@@ -266,7 +263,12 @@ for line in sys.stdin:
     assert_eq!(st, 200, "{raw}");
     let call_res: Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(call_res["ok"].as_bool(), Some(true));
-    assert!(call_res["output"].as_str().unwrap().contains("TAKT-EMERALD-staging"));
+    assert!(
+        call_res["output"]
+            .as_str()
+            .unwrap()
+            .contains("TAKT-EMERALD-staging")
+    );
 
     // 5. Add real HTTP REST connector & test live
     let (st, raw) = http_req(
@@ -289,11 +291,22 @@ for line in sys.stdin:
         ),
     );
     assert_eq!(st, 200, "{raw}");
-    let (st, raw) = http_req(port, "POST", "/api/connectors/inventory-api/test", &token, Some("{}"));
+    let (st, raw) = http_req(
+        port,
+        "POST",
+        "/api/connectors/inventory-api/test",
+        &token,
+        Some("{}"),
+    );
     assert_eq!(st, 200, "{raw}");
     let rest_probe: Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(rest_probe["ok"].as_bool(), Some(true), "{rest_probe}");
-    assert!(rest_probe["preview"].as_str().unwrap().contains("schema_version"));
+    assert!(
+        rest_probe["preview"]
+            .as_str()
+            .unwrap()
+            .contains("schema_version")
+    );
 
     // 6. Verify progressive @mention + auto-match + always resolution!
     let (st, raw) = http_req(

@@ -26,7 +26,12 @@ fn denied(candidate: &str) -> bool {
 
 #[test]
 fn plain_relative_paths_inside_the_root_are_allowed() {
-    for p in ["src/lib.rs", "src/new_module.rs", "crates/a/src/deep/file.rs", "README.md"] {
+    for p in [
+        "src/lib.rs",
+        "src/new_module.rs",
+        "crates/a/src/deep/file.rs",
+        "README.md",
+    ] {
         assert!(auto_allowed(p), "{p} must be allowed");
     }
 }
@@ -40,7 +45,12 @@ fn rooted_paths_are_denied_on_every_os() {
 
 #[test]
 fn parent_traversal_is_denied() {
-    for p in ["../x.rs", "../../etc/passwd", "src/../../x.rs", "a/b/../../../x.rs"] {
+    for p in [
+        "../x.rs",
+        "../../etc/passwd",
+        "src/../../x.rs",
+        "a/b/../../../x.rs",
+    ] {
         assert!(denied(p), "{p} must be denied");
     }
 }

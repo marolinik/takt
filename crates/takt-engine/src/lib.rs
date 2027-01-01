@@ -13,9 +13,7 @@ pub use fsm::{
     EngineContext, apply_winning_code, apply_winning_files, apply_winning_files_checked, run_loop,
 };
 pub use janitor::{JanitorProposal, JanitorSeverity, scan_janitor_proposals};
-pub use look::{
-    LookRequest, execute_look_request, format_look_summary, parse_look_requests,
-};
+pub use look::{LookRequest, execute_look_request, format_look_summary, parse_look_requests};
 pub use watcher::watch_for_triggers;
 
 use anyhow::Result;

@@ -20,7 +20,9 @@ async fn spawn_upstream(seen: Arc<Mutex<Vec<String>>>) -> String {
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
         loop {
-            let Ok((mut stream, _)) = listener.accept().await else { break };
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
             let seen = Arc::clone(&seen);
             tokio::spawn(async move {
                 let mut buf: Vec<u8> = Vec::new();
@@ -33,21 +35,21 @@ async fn spawn_upstream(seen: Arc<Mutex<Vec<String>>>) -> String {
                         Ok(n) => n,
                     };
                     buf.extend_from_slice(&chunk[..n]);
-                    if body_start.is_none() {
-                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                            body_start = Some(pos + 4);
-                            let head = String::from_utf8_lossy(&buf[..pos]).to_ascii_lowercase();
-                            content_len = head
-                                .lines()
-                                .find_map(|l| l.strip_prefix("content-length:"))
-                                .and_then(|v| v.trim().parse().ok())
-                                .unwrap_or(0);
-                        }
+                    if body_start.is_none()
+                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        body_start = Some(pos + 4);
+                        let head = String::from_utf8_lossy(&buf[..pos]).to_ascii_lowercase();
+                        content_len = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse().ok())
+                            .unwrap_or(0);
                     }
-                    if let Some(start) = body_start {
-                        if buf.len() >= start + content_len {
-                            break;
-                        }
+                    if let Some(start) = body_start
+                        && buf.len() >= start + content_len
+                    {
+                        break;
                     }
                 }
                 let body = body_start
@@ -96,7 +98,8 @@ async fn large_bodies_reach_the_upstream_complete_and_valid() {
     let url = spawn_gateway(upstream, tmp.path()).await;
 
     let content = "x".repeat(300_000);
-    let body = serde_json::json!({"model": "m", "messages": [{"role": "user", "content": content}]});
+    let body =
+        serde_json::json!({"model": "m", "messages": [{"role": "user", "content": content}]});
     let resp = client()
         .post(&url)
         .bearer_auth("team-token")
@@ -107,10 +110,18 @@ async fn large_bodies_reach_the_upstream_complete_and_valid() {
         .expect("the gateway must accept a 300 KB request");
     assert_eq!(resp.status().as_u16(), 200);
 
-    let forwarded = seen.lock().unwrap().last().cloned().expect("upstream must be called");
+    let forwarded = seen
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .expect("upstream must be called");
     let parsed: serde_json::Value =
         serde_json::from_str(&forwarded).expect("upstream must receive valid JSON");
-    assert_eq!(parsed["messages"][0]["content"].as_str().unwrap().len(), 300_000);
+    assert_eq!(
+        parsed["messages"][0]["content"].as_str().unwrap().len(),
+        300_000
+    );
     assert_eq!(parsed["model"], "m");
 }
 
@@ -135,12 +146,20 @@ async fn redaction_keeps_the_forwarded_json_valid() {
         .unwrap();
     assert_eq!(resp.status().as_u16(), 200);
 
-    let forwarded = seen.lock().unwrap().last().cloned().expect("upstream must be called");
+    let forwarded = seen
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .expect("upstream must be called");
     assert!(!forwarded.contains(SECRET), "secret reached the upstream");
     let parsed: serde_json::Value =
         serde_json::from_str(&forwarded).expect("upstream must receive valid JSON");
     let content = parsed["messages"][0]["content"].as_str().unwrap();
-    assert!(content.starts_with("deploy with PROD_API_KEY="), "{content}");
+    assert!(
+        content.starts_with("deploy with PROD_API_KEY="),
+        "{content}"
+    );
     assert_eq!(parsed["messages"][0]["role"], "user");
 }
 

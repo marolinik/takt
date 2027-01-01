@@ -62,8 +62,8 @@ impl EnvIntrospection {
         };
 
         let tool_candidates = [
-            "git", "cargo", "rustc", "rustfmt", "npm", "bun", "pnpm", "node", "python",
-            "python3", "pytest", "uv", "go", "gh", "glab", "psql", "ollama",
+            "git", "cargo", "rustc", "rustfmt", "npm", "bun", "pnpm", "node", "python", "python3",
+            "pytest", "uv", "go", "gh", "glab", "psql", "ollama",
         ];
         let mut available_tools = Vec::new();
         for tool in tool_candidates {
@@ -85,8 +85,7 @@ impl EnvIntrospection {
                     if let Some((k, _)) = trimmed.split_once('=') {
                         let key = k.trim();
                         // Strip the shell `export` keyword prefix (with optional whitespace)
-                        let key = if key.starts_with("export") {
-                            let rest = &key[6..];
+                        let key = if let Some(rest) = key.strip_prefix("export") {
                             if rest.is_empty() || rest.starts_with(' ') || rest.starts_with('\t') {
                                 rest.trim()
                             } else {
@@ -120,7 +119,10 @@ impl EnvIntrospection {
                 .replace('\\', "/");
             // Skip only the exact directories .git, target, node_modules (not paths that merely start with those names)
             let skip = [".git", "target", "node_modules"];
-            if skip.iter().any(|d| rel == *d || rel.starts_with(&format!("{}/", d))) {
+            if skip
+                .iter()
+                .any(|d| rel == *d || rel.starts_with(&format!("{}/", d)))
+            {
                 continue;
             }
             if rel.ends_with(".sql")
@@ -136,7 +138,9 @@ impl EnvIntrospection {
         let suggested_oracle = match project_kind {
             ProjectKind::Rust => "cargo test".into(),
             ProjectKind::TypeScript | ProjectKind::JavaScript => {
-                if available_tools.iter().any(|t| t == "bun") && repo_root.join("bun.lockb").exists() {
+                if available_tools.iter().any(|t| t == "bun")
+                    && repo_root.join("bun.lockb").exists()
+                {
                     "bun test".into()
                 } else {
                     "npm test".into()
@@ -227,6 +231,10 @@ mod tests {
         assert_eq!(info.project_kind, ProjectKind::Rust);
         assert_eq!(info.suggested_oracle, "cargo test");
         assert!(info.env_example_keys.contains(&"DATABASE_URL".to_string()));
-        assert!(!info.env_example_keys.contains(&"TOP_SECRET_REAL".to_string()));
+        assert!(
+            !info
+                .env_example_keys
+                .contains(&"TOP_SECRET_REAL".to_string())
+        );
     }
 }

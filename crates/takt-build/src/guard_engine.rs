@@ -21,7 +21,9 @@
 //!    (`1..=4` workers) with cooperative cancellation (`Arc<AtomicBool>`) and isolated ephemeral
 //!    ports/workdirs managed by `SupervisedProcess` (0 orphan processes/ports on cancel).
 
-use crate::project::{GuardCheckResult, MilestoneRecord, MilestoneStatus, milestone_guard_rel_path};
+use crate::project::{
+    GuardCheckResult, MilestoneRecord, MilestoneStatus, milestone_guard_rel_path,
+};
 use anyhow::Result;
 use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
@@ -161,7 +163,14 @@ pub fn compute_global_invalidation_digest(project_dir: &Path) -> Result<String> 
                 let n = e.file_name().to_str().unwrap_or("");
                 return !matches!(
                     n,
-                    ".git" | ".takt" | "target" | "node_modules" | "__pycache__" | ".venv" | "venv" | ".wt"
+                    ".git"
+                        | ".takt"
+                        | "target"
+                        | "node_modules"
+                        | "__pycache__"
+                        | ".venv"
+                        | "venv"
+                        | ".wt"
                 );
             }
             true
@@ -377,18 +386,16 @@ pub fn run_locked_guards_smart(
             || changed_cone.is_empty()
             || closure.iter().any(|f| changed_cone.contains(f));
 
-        let cache_hit = if opts.allow_merkle_cache
-            && !opts.mandatory_full_sweep
-            && !global_invalidated
-        {
-            cache
-                .entries
-                .get(&m.id)
-                .filter(|e| e.closure_merkle == merkle_key)
-                .cloned()
-        } else {
-            None
-        };
+        let cache_hit =
+            if opts.allow_merkle_cache && !opts.mandatory_full_sweep && !global_invalidated {
+                cache
+                    .entries
+                    .get(&m.id)
+                    .filter(|e| e.closure_merkle == merkle_key)
+                    .cloned()
+            } else {
+                None
+            };
 
         planned.push(PlannedGuard {
             milestone_id: m.id.clone(),
@@ -448,7 +455,11 @@ pub fn run_locked_guards_smart(
     let hw_threads = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(2);
-    let workers_used = opts.max_workers.clamp(1, 4).min(hw_threads.max(1)).min(to_run.len().max(1));
+    let workers_used = opts
+        .max_workers
+        .clamp(1, 4)
+        .min(hw_threads.max(1))
+        .min(to_run.len().max(1));
 
     let stop_flag = Arc::new(AtomicBool::new(false));
     let cancel_ext = opts.cancel.clone();
@@ -457,7 +468,9 @@ pub fn run_locked_guards_smart(
     if workers_used <= 1 || to_run.len() <= 1 {
         for p in to_run {
             if stop_flag.load(Ordering::Relaxed)
-                || cancel_ext.as_ref().is_some_and(|c| c.load(Ordering::Relaxed))
+                || cancel_ext
+                    .as_ref()
+                    .is_some_and(|c| c.load(Ordering::Relaxed))
             {
                 break;
             }
@@ -469,8 +482,14 @@ pub fn run_locked_guards_smart(
         }
     } else {
         // Bounded parallel worker pool with isolated ephemeral ports + SupervisedProcess per guard!
-        let queue = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from(to_run)));
-        let out_map = Arc::new(std::sync::Mutex::new(Vec::<(String, GuardCheckResult, String)>::new()));
+        let queue = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from(
+            to_run,
+        )));
+        let out_map = Arc::new(std::sync::Mutex::new(Vec::<(
+            String,
+            GuardCheckResult,
+            String,
+        )>::new()));
         let err_slot = Arc::new(std::sync::Mutex::new(None::<anyhow::Error>));
         let proj_owned = project_dir.to_path_buf();
 
@@ -483,28 +502,32 @@ pub fn run_locked_guards_smart(
                 let ce = cancel_ext.clone();
                 let pdir = proj_owned.clone();
 
-                scope.spawn(move || loop {
-                    if sf.load(Ordering::Relaxed)
-                        || ce.as_ref().is_some_and(|c| c.load(Ordering::Relaxed))
-                    {
-                        break;
-                    }
-                    let next = { q.lock().unwrap().pop_front() };
-                    let Some(p) = next else { break };
-                    match execute_one_guard(&pdir, &p) {
-                        Ok(res) => {
-                            if !res.ok && fail_fast {
-                                sf.store(true, Ordering::Relaxed);
-                            }
-                            out.lock().unwrap().push((p.milestone_id, res, p.merkle_key));
-                        }
-                        Err(e) => {
-                            sf.store(true, Ordering::Relaxed);
-                            let mut guard = err_s.lock().unwrap();
-                            if guard.is_none() {
-                                *guard = Some(e);
-                            }
+                scope.spawn(move || {
+                    loop {
+                        if sf.load(Ordering::Relaxed)
+                            || ce.as_ref().is_some_and(|c| c.load(Ordering::Relaxed))
+                        {
                             break;
+                        }
+                        let next = { q.lock().unwrap().pop_front() };
+                        let Some(p) = next else { break };
+                        match execute_one_guard(&pdir, &p) {
+                            Ok(res) => {
+                                if !res.ok && fail_fast {
+                                    sf.store(true, Ordering::Relaxed);
+                                }
+                                out.lock()
+                                    .unwrap()
+                                    .push((p.milestone_id, res, p.merkle_key));
+                            }
+                            Err(e) => {
+                                sf.store(true, Ordering::Relaxed);
+                                let mut guard = err_s.lock().unwrap();
+                                if guard.is_none() {
+                                    *guard = Some(e);
+                                }
+                                break;
+                            }
                         }
                     }
                 });

@@ -62,8 +62,10 @@ fn the_list_of_failed_targets_is_not_a_compiler_error() {
 
 #[test]
 fn the_single_target_form_is_not_a_compiler_error_either() {
-    let one = TWO_TARGETS_FAILED
-        .replace("error: 2 targets failed:\n    `--test goal`\n    `--test keep`\n", "error: 1 target failed:\n    `--test goal`\n");
+    let one = TWO_TARGETS_FAILED.replace(
+        "error: 2 targets failed:\n    `--test goal`\n    `--test keep`\n",
+        "error: 1 target failed:\n    `--test goal`\n",
+    );
     assert!(one.contains("error: 1 target failed:"));
     let v = parse_oracle_output(&one, Some(101), 40, None);
     assert_eq!(v.compile_errors, 0);
@@ -91,7 +93,10 @@ error[E0425]: cannot find value `total` in this scope
 error: could not compile `shop` (lib) due to 2 previous errors
 ";
     let v = parse_oracle_output(broken, Some(101), 300, None);
-    assert_eq!(v.compile_errors, 2, "two compiler errors, the closing summary is not a third");
+    assert_eq!(
+        v.compile_errors, 2,
+        "two compiler errors, the closing summary is not a third"
+    );
     assert!(!v.built);
 }
 

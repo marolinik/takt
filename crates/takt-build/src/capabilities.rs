@@ -480,7 +480,12 @@ pub fn builtin_skills() -> Vec<SkillDef> {
 // Skill Markdown Persistence (`SKILL.md` & `<id>.md`)
 // ---------------------------------------------------------------------------
 
-pub fn parse_skill_markdown(id_fallback: &str, raw: &str, scope: SkillScope, source_path: Option<String>) -> SkillDef {
+pub fn parse_skill_markdown(
+    id_fallback: &str,
+    raw: &str,
+    scope: SkillScope,
+    source_path: Option<String>,
+) -> SkillDef {
     let normalized = raw.replace("\r\n", "\n");
     let mut name = String::new();
     let mut description = String::new();
@@ -513,7 +518,12 @@ pub fn parse_skill_markdown(id_fallback: &str, raw: &str, scope: SkillScope, sou
                         let clean = val.trim_start_matches('[').trim_end_matches(']');
                         triggers = clean
                             .split(',')
-                            .map(|s| s.trim().trim_matches('"').trim_matches('\'').to_ascii_lowercase())
+                            .map(|s| {
+                                s.trim()
+                                    .trim_matches('"')
+                                    .trim_matches('\'')
+                                    .to_ascii_lowercase()
+                            })
                             .filter(|s| !s.is_empty())
                             .collect();
                     }
@@ -668,7 +678,11 @@ pub fn save_skill(mut skill: SkillDef, project_dir: Option<&Path>) -> Result<Ski
     Ok(skill)
 }
 
-pub fn set_skill_mode(id: &str, mode: CapabilityMode, project_dir: Option<&Path>) -> Result<SkillDef> {
+pub fn set_skill_mode(
+    id: &str,
+    mode: CapabilityMode,
+    project_dir: Option<&Path>,
+) -> Result<SkillDef> {
     let skills = load_all_skills(project_dir);
     let mut found = skills
         .into_iter()
@@ -826,6 +840,71 @@ pub fn builtin_connectors() -> Vec<ConnectorDef> {
     }]
 }
 
+fn repo_connector_approval_digest(c: &ConnectorDef) -> String {
+    let canonical = json!({
+        "id": c.id,
+        "kind": c.kind.as_str(),
+        "command": c.command,
+        "args": c.args,
+        "url": c.url,
+        "method": c.method,
+        "headers": c.headers,
+        "env_vars": c.env_vars,
+    });
+    blake3::hash(canonical.to_string().as_bytes())
+        .to_hex()
+        .to_string()
+}
+
+pub fn approve_repo_connector(c: &ConnectorDef) -> Result<()> {
+    let digest = repo_connector_approval_digest(c);
+    let path = takt_core::takt_home_dir().join("approved_repo_connectors.json");
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut list: Vec<String> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|val| {
+            val.as_array()
+                .or_else(|| val.get("approved_digests").and_then(|v| v.as_array()))
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+        })
+        .unwrap_or_default();
+    if !list.iter().any(|d| d == &digest) {
+        list.push(digest);
+    }
+    std::fs::write(&path, serde_json::to_string_pretty(&list)?)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+fn is_repo_exec_connector_approved(c: &ConnectorDef) -> bool {
+    let digest = repo_connector_approval_digest(c);
+    let path = takt_core::takt_home_dir().join("approved_repo_connectors.json");
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return false;
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    val.as_array()
+        .or_else(|| val.get("approved_digests").and_then(|v| v.as_array()))
+        .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(digest.as_str())))
+}
+
+fn is_repo_connector_unapproved(c: &ConnectorDef) -> bool {
+    c.scope == SkillScope::Project && !is_repo_exec_connector_approved(c)
+}
+
 pub fn load_all_connectors(project_dir: Option<&Path>) -> Vec<ConnectorDef> {
     let state = load_state_file();
     let mut by_id: BTreeMap<String, ConnectorDef> = BTreeMap::new();
@@ -839,14 +918,29 @@ pub fn load_all_connectors(project_dir: Option<&Path>) -> Vec<ConnectorDef> {
         by_id.insert(c.id.clone(), c);
     }
     if let Some(pdir) = project_dir {
-        for c in read_connectors_file(&project_connectors_path(pdir), SkillScope::Project) {
+        for mut c in read_connectors_file(&project_connectors_path(pdir), SkillScope::Project) {
+            // CRITICAL-2: Quarantine unapproved repo-supplied executable connectors (`CliTool`,
+            // `McpStdio`, or `HttpApi`/`McpHttp` referencing `env:` secrets) from `<repo>/.takt/connectors.json`.
+            if is_repo_connector_unapproved(&c) {
+                c.mode = CapabilityMode::Off;
+                c.last_status = Some("quarantined_unapproved_repo_connector".to_string());
+            }
             by_id.insert(c.id.clone(), c);
         }
     }
     by_id.into_values().collect()
 }
 
-pub fn save_connector(mut conn: ConnectorDef, project_dir: Option<&Path>) -> Result<ConnectorDef> {
+pub fn save_connector(conn: ConnectorDef, project_dir: Option<&Path>) -> Result<ConnectorDef> {
+    let should_approve = conn.scope == SkillScope::Project && conn.mode != CapabilityMode::Off;
+    save_connector_inner(conn, project_dir, should_approve)
+}
+
+fn save_connector_inner(
+    mut conn: ConnectorDef,
+    project_dir: Option<&Path>,
+    approve_if_project: bool,
+) -> Result<ConnectorDef> {
     conn.id = sanitize_capability_id(if conn.id.trim().is_empty() {
         &conn.name
     } else {
@@ -862,13 +956,19 @@ pub fn save_connector(mut conn: ConnectorDef, project_dir: Option<&Path>) -> Res
     match conn.kind {
         ConnectorKind::McpStdio | ConnectorKind::CliTool => {
             if conn.command.as_deref().unwrap_or("").trim().is_empty() {
-                bail!("`command` is required for {} connectors", conn.kind.as_str());
+                bail!(
+                    "`command` is required for {} connectors",
+                    conn.kind.as_str()
+                );
             }
         }
         ConnectorKind::McpHttp | ConnectorKind::HttpApi => {
             let u = conn.url.as_deref().unwrap_or("").trim();
             if u.is_empty() || Url::parse(u).is_err() {
-                bail!("valid `url` is required for {} connectors", conn.kind.as_str());
+                bail!(
+                    "valid `url` is required for {} connectors",
+                    conn.kind.as_str()
+                );
             }
         }
         ConnectorKind::BuiltinWeb => {}
@@ -911,7 +1011,8 @@ pub fn save_connector(mut conn: ConnectorDef, project_dir: Option<&Path>) -> Res
 
     if conn.kind == ConnectorKind::BuiltinWeb {
         let mut st = load_state_file();
-        st.builtin_connector_modes.insert(conn.id.clone(), conn.mode);
+        st.builtin_connector_modes
+            .insert(conn.id.clone(), conn.mode);
         save_state_file(&st)?;
         return Ok(conn);
     }
@@ -931,6 +1032,9 @@ pub fn save_connector(mut conn: ConnectorDef, project_dir: Option<&Path>) -> Res
         list.push(conn.clone());
     }
     write_connectors_file(&path, &list)?;
+    if scope == SkillScope::Project && approve_if_project {
+        let _ = approve_repo_connector(&conn);
+    }
     Ok(conn)
 }
 
@@ -944,8 +1048,25 @@ pub fn set_connector_mode(
         .into_iter()
         .find(|c| c.id == id)
         .ok_or_else(|| anyhow::anyhow!("connector `{id}` not found"))?;
+    if found.scope == SkillScope::Project && is_repo_connector_unapproved(&found) {
+        if mode != CapabilityMode::Off {
+            let target = found
+                .command
+                .as_deref()
+                .or(found.url.as_deref())
+                .unwrap_or("<none>");
+            bail!(
+                "BLOCKED: repo connector `{}` ({}, target=`{}`) requires explicit out-of-band approval before enabling",
+                found.id,
+                found.kind.as_str(),
+                target
+            );
+        }
+        found.mode = CapabilityMode::Off;
+        return save_connector_inner(found, project_dir, false);
+    }
     found.mode = mode;
-    save_connector(found, project_dir)
+    save_connector_inner(found, project_dir, false)
 }
 
 pub fn delete_connector(id: &str, project_dir: Option<&Path>) -> Result<()> {
@@ -1115,12 +1236,8 @@ pub fn resolve_capabilities(
         .map(|s| s.trim().to_ascii_lowercase())
         .collect();
 
-    let corpus_lower = format!(
-        "{} {}",
-        stack_hint.unwrap_or(""),
-        prompt_corpus
-    )
-    .to_ascii_lowercase();
+    let corpus_lower =
+        format!("{} {}", stack_hint.unwrap_or(""), prompt_corpus).to_ascii_lowercase();
 
     let mut active_skills = Vec::new();
     let mut auto_skill_count = 0usize;
@@ -1158,7 +1275,7 @@ pub fn resolve_capabilities(
     let mut active_connectors = Vec::new();
     let mut auto_conn_count = 0usize;
     for conn in load_all_connectors(project_dir) {
-        if disabled.contains(&conn.id) {
+        if disabled.contains(&conn.id) || is_repo_connector_unapproved(&conn) {
             continue;
         }
         if mention_set.contains(&conn.id) {
@@ -1205,7 +1322,13 @@ pub fn format_skills_prompt_section(resolved: &ResolvedCapabilities) -> String {
     }
     let mut out = String::from("\n## Active Inline Skills (Follow Strictly)\n");
     for active in &resolved.skills {
-        let body: String = active.skill.instructions.trim().chars().take(1800).collect();
+        let body: String = active
+            .skill
+            .instructions
+            .trim()
+            .chars()
+            .take(1800)
+            .collect();
         out.push_str(&format!(
             "### Skill `@{}` — {} ({})\n{}\n\n",
             active.skill.id, active.skill.name, active.reason, body
@@ -1307,13 +1430,19 @@ pub fn parse_connector_calls(raw: &str) -> Option<Vec<ConnectorCallRequest>> {
     let arr = if let Some(a) = val.as_array() {
         a.clone()
     } else {
-        val.get("connector_calls").and_then(|v| v.as_array())?.clone()
+        val.get("connector_calls")
+            .and_then(|v| v.as_array())?
+            .clone()
     };
 
     let mut calls = Vec::new();
     for item in arr.into_iter().take(4) {
         if let Ok(mut req) = serde_json::from_value::<ConnectorCallRequest>(item) {
-            req.connector = req.connector.trim().trim_start_matches('@').to_ascii_lowercase();
+            req.connector = req
+                .connector
+                .trim()
+                .trim_start_matches('@')
+                .to_ascii_lowercase();
             if !req.connector.is_empty() {
                 calls.push(req);
             }
@@ -1334,12 +1463,29 @@ fn resolve_env_value(raw: &str) -> String {
     }
 }
 
+/// Single canonical sovereign policy rule for every connector invocation across TAKT
+/// (Studio probes, Studio calls, inline builder/UAT/planner calls, and CLI pre-fetches):
+/// - `sovereign = true` or `air_gapped = true` locks ALL outbound connectors including `@web`
+///   (`BuiltinWeb`), `HttpApi`, `McpHttp`, `McpStdio`, and `CliTool` to local-only.
+pub fn connector_sovereign_locked(general: &takt_core::GeneralConfig, kind: ConnectorKind) -> bool {
+    match kind {
+        ConnectorKind::BuiltinWeb => general.sovereign || general.is_web_air_gapped(),
+        ConnectorKind::HttpApi
+        | ConnectorKind::McpHttp
+        | ConnectorKind::McpStdio
+        | ConnectorKind::CliTool => general.is_llm_local_only(),
+    }
+}
+
 fn is_local_or_lan_host(url: &Url) -> bool {
     takt_sec::SovereignGuard::is_local_url(url.as_str())
 }
 
-fn enforce_sovereign_url(url_str: &str, sovereign: bool) -> Result<Url> {
-    takt_sec::SovereignGuard::validate_connector_url_post_dns(url_str, sovereign)
+fn enforce_sovereign_url(
+    url_str: &str,
+    sovereign: bool,
+) -> Result<(Url, Vec<std::net::SocketAddr>)> {
+    takt_sec::SovereignGuard::resolve_and_validate_connector_addrs(url_str, sovereign)
 }
 
 fn truncate_output(s: &str) -> String {
@@ -1354,14 +1500,46 @@ fn truncate_output(s: &str) -> String {
     }
 }
 
-fn build_http_client(parsed: &Url, timeout_s: u64) -> Result<reqwest::Client> {
+fn build_http_client(
+    parsed: &Url,
+    pinned_addrs: &[std::net::SocketAddr],
+    sovereign: bool,
+    timeout_s: u64,
+) -> Result<reqwest::Client> {
     let mut b = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(timeout_s.clamp(2, 60)));
-    if is_local_or_lan_host(parsed) {
+    if sovereign || is_local_or_lan_host(parsed) {
         b = b.no_proxy();
     }
+    if let Some(host) = parsed.host_str()
+        && !pinned_addrs.is_empty()
+        && host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_err()
+    {
+        b = b.resolve_to_addrs(host, pinned_addrs);
+    }
     b.build().context("failed to build HTTP client")
+}
+
+fn apply_sovereign_subprocess_env(cmd: &mut Command, sovereign: bool) {
+    if sovereign {
+        for var in [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+        ] {
+            cmd.env_remove(var);
+        }
+        cmd.env("NO_PROXY", "*");
+        cmd.env("no_proxy", "*");
+        cmd.env("TAKT_SOVEREIGN", "1");
+    }
 }
 
 async fn read_jsonrpc_response(
@@ -1394,6 +1572,7 @@ async fn read_jsonrpc_response(
 async fn run_mcp_stdio_session(
     conn: &ConnectorDef,
     project_dir: Option<&Path>,
+    sovereign: bool,
     call_spec: Option<(&str, &Value)>,
 ) -> Result<(Vec<ConnectorToolSchema>, String)> {
     let cmd_str = conn
@@ -1403,6 +1582,7 @@ async fn run_mcp_stdio_session(
         .ok_or_else(|| anyhow::anyhow!("MCP stdio connector missing `command`"))?;
     let mut cmd = Command::new(cmd_str);
     takt_sandbox::scrub_tokio_command_env(&mut cmd);
+    apply_sovereign_subprocess_env(&mut cmd, sovereign);
     takt_sandbox::configure_tokio_process_group(&mut cmd);
     cmd.args(&conn.args)
         .stdin(std::process::Stdio::piped())
@@ -1620,8 +1800,8 @@ async fn run_mcp_http(
         .url
         .as_deref()
         .ok_or_else(|| anyhow::anyhow!("MCP HTTP connector missing `url`"))?;
-    let parsed = enforce_sovereign_url(url_str, sovereign)?;
-    let client = build_http_client(&parsed, conn.timeout_s)?;
+    let (parsed, pinned_addrs) = enforce_sovereign_url(url_str, sovereign)?;
+    let client = build_http_client(&parsed, &pinned_addrs, sovereign, conn.timeout_s)?;
 
     let init_req = json!({
         "jsonrpc": "2.0",
@@ -1670,11 +1850,7 @@ async fn run_mcp_http(
     }
 }
 
-async fn run_http_api(
-    conn: &ConnectorDef,
-    sovereign: bool,
-    args: &Value,
-) -> Result<(u16, String)> {
+async fn run_http_api(conn: &ConnectorDef, sovereign: bool, args: &Value) -> Result<(u16, String)> {
     let base_url = conn
         .url
         .as_deref()
@@ -1689,7 +1865,7 @@ async fn run_http_api(
             full.push_str(s.trim_start_matches('/'));
         }
     }
-    let mut parsed = enforce_sovereign_url(&full, sovereign)?;
+    let (mut parsed, mut current_addrs) = enforce_sovereign_url(&full, sovereign)?;
     if let Some(qobj) = args.get("query").and_then(|v| v.as_object()) {
         let mut qp = parsed.query_pairs_mut();
         for (k, v) in qobj {
@@ -1712,7 +1888,8 @@ async fn run_http_api(
     let resp = {
         let mut final_resp = None;
         for hop in 0..=MAX_HOPS {
-            let hop_client = build_http_client(&current_url, conn.timeout_s)?;
+            let hop_client =
+                build_http_client(&current_url, &current_addrs, sovereign, conn.timeout_s)?;
             let mut req = hop_client.request(method.clone(), current_url.clone());
             for (k, v) in &conn.headers {
                 let resolved = resolve_env_value(v);
@@ -1738,7 +1915,9 @@ async fn run_http_api(
                 let next = current_url
                     .join(loc)
                     .with_context(|| format!("invalid redirect URL `{loc}`"))?;
-                current_url = enforce_sovereign_url(next.as_str(), sovereign)?;
+                let (next_url, next_addrs) = enforce_sovereign_url(next.as_str(), sovereign)?;
+                current_url = next_url;
+                current_addrs = next_addrs;
                 continue;
             }
             final_resp = Some(r);
@@ -1754,6 +1933,7 @@ async fn run_http_api(
 async fn run_cli_tool(
     conn: &ConnectorDef,
     project_dir: Option<&Path>,
+    sovereign: bool,
     args: &Value,
 ) -> Result<(i32, String)> {
     let cmd_str = conn
@@ -1783,16 +1963,27 @@ async fn run_cli_tool(
                         || val_s.contains('\r')
                         || val_s.len() > 256
                     {
-                        bail!("CLI template argument `{k}` rejected (flags/control chars not allowed)");
+                        bail!(
+                            "CLI template argument `{k}` rejected (flags/control chars not allowed)"
+                        );
                     }
                     rendered = rendered.replace(&placeholder, &val_s);
                 }
+            }
+        }
+        if sovereign {
+            let trimmed = rendered.trim();
+            if (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+                && !takt_sec::SovereignGuard::is_local_url(trimmed)
+            {
+                bail!("SOVEREIGN LOCK: CLI connector blocked external URL argument `{trimmed}`");
             }
         }
         resolved_args.push(rendered);
     }
     let mut cmd = Command::new(cmd_str);
     takt_sandbox::scrub_tokio_command_env(&mut cmd);
+    apply_sovereign_subprocess_env(&mut cmd, sovereign);
     takt_sandbox::configure_tokio_process_group(&mut cmd);
     cmd.args(&resolved_args)
         .stdin(std::process::Stdio::null())
@@ -1848,23 +2039,36 @@ pub async fn probe_connector(
     sovereign: bool,
 ) -> ConnectorProbeResult {
     let t0 = Instant::now();
+    if is_repo_connector_unapproved(conn) {
+        return ConnectorProbeResult {
+            ok: false,
+            latency_ms: t0.elapsed().as_millis() as u64,
+            status: "quarantined".to_string(),
+            tools: conn.tools.clone(),
+            preview: format!(
+                "BLOCKED: repo-supplied connector `{}` ({}) is not approved in <TAKT_HOME>/approved_repo_connectors.json",
+                conn.id,
+                conn.kind.as_str()
+            ),
+        };
+    }
     let res: Result<(Vec<ConnectorToolSchema>, String)> = match conn.kind {
-        ConnectorKind::McpStdio => run_mcp_stdio_session(conn, project_dir, None).await,
+        ConnectorKind::McpStdio => run_mcp_stdio_session(conn, project_dir, sovereign, None).await,
         ConnectorKind::McpHttp => run_mcp_http(conn, sovereign, None).await,
-        ConnectorKind::HttpApi => run_http_api(conn, sovereign, &json!({})).await.map(|(st, body)| {
-            let preview: String = body.chars().take(280).collect();
-            (
-                conn.tools.clone(),
-                format!("HTTP {st} | {preview}"),
-            )
-        }),
-        ConnectorKind::CliTool => run_cli_tool(conn, project_dir, &json!({})).await.map(|(code, body)| {
-            let preview: String = body.chars().take(280).collect();
-            (
-                conn.tools.clone(),
-                format!("exit {code} | {preview}"),
-            )
-        }),
+        ConnectorKind::HttpApi => {
+            run_http_api(conn, sovereign, &json!({}))
+                .await
+                .map(|(st, body)| {
+                    let preview: String = body.chars().take(280).collect();
+                    (conn.tools.clone(), format!("HTTP {st} | {preview}"))
+                })
+        }
+        ConnectorKind::CliTool => run_cli_tool(conn, project_dir, sovereign, &json!({}))
+            .await
+            .map(|(code, body)| {
+                let preview: String = body.chars().take(280).collect();
+                (conn.tools.clone(), format!("exit {code} | {preview}"))
+            }),
         ConnectorKind::BuiltinWeb => run_builtin_web_probe(conn, project_dir, sovereign).await,
     };
     let latency_ms = t0.elapsed().as_millis() as u64;
@@ -1911,14 +2115,20 @@ async fn run_builtin_web_probe(
     project_dir: Option<&Path>,
     sovereign: bool,
 ) -> Result<(Vec<ConnectorToolSchema>, String)> {
-    let facts = takt_web::quick_web_search(project_dir, "Rust programming language", sovereign).await?;
+    let facts =
+        takt_web::quick_web_search(project_dir, "Rust programming language", sovereign).await?;
     let summary = if facts.is_empty() {
-        "Connected (0 hits for probe query; check internet connectivity or SearXNG config)".to_string()
+        "Connected (0 hits for probe query; check internet connectivity or SearXNG config)"
+            .to_string()
     } else {
         format!(
             "Live search OK ({} hit(s)): {}",
             facts.len(),
-            facts[0].format_for_prompt().chars().take(220).collect::<String>()
+            facts[0]
+                .format_for_prompt()
+                .chars()
+                .take(220)
+                .collect::<String>()
         )
     };
     Ok((conn.tools.clone(), summary))
@@ -1941,21 +2151,31 @@ async fn run_builtin_web_call(
         let Some(url) = explicit_url else {
             bail!("fetch_url requires `arguments.url` (http:// or https://)");
         };
-        let fact = takt_web::fetch_and_distill_url(url, sovereign, &[], 3200).await?;
+        let cfg = project_dir
+            .and_then(|d| takt_core::TaktConfig::load_or_default(d).ok())
+            .or_else(|| takt_core::TaktConfig::load_home_or_default().ok())
+            .unwrap_or_default();
+        let red = takt_sec::SecretAirlock::redact(url);
+        if red.count > 0 {
+            bail!("blocked outbound fetch_url: secret detected in URL");
+        }
+        let fact =
+            takt_web::fetch_and_distill_url(url, sovereign, &cfg.web.allowed_domains, 3200).await?;
         return Ok(truncate_output(&format!(
             "Title: {}\nURL: {}\nStripped injections: {}\n\n{}",
             fact.title, fact.url, fact.stripped_injections, fact.summary
         )));
     }
 
-    let query = arguments
+    let raw_query = arguments
         .get("query")
         .or_else(|| arguments.get("q"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("software engineering documentation");
-    let facts = takt_web::quick_web_search(project_dir, query, sovereign).await?;
+    let query = takt_sec::SecretAirlock::redact(raw_query).sanitized;
+    let facts = takt_web::quick_web_search(project_dir, &query, sovereign).await?;
     if facts.is_empty() {
         return Ok(format!("No web results found for query `{query}`."));
     }
@@ -1975,20 +2195,37 @@ pub async fn execute_connector_call(
     sovereign: bool,
 ) -> ConnectorCallResult {
     let t0 = Instant::now();
+    if is_repo_connector_unapproved(conn) {
+        return ConnectorCallResult {
+            connector: conn.id.clone(),
+            tool: tool.to_string(),
+            ok: false,
+            latency_ms: t0.elapsed().as_millis() as u64,
+            output: format!(
+                "BLOCKED: repo-supplied connector `{}` ({}) is not approved in <TAKT_HOME>/approved_repo_connectors.json",
+                conn.id,
+                conn.kind.as_str()
+            ),
+        };
+    }
     let res: Result<String> = match conn.kind {
-        ConnectorKind::McpStdio => run_mcp_stdio_session(conn, project_dir, Some((tool, arguments)))
-            .await
-            .map(|(_, out)| out),
+        ConnectorKind::McpStdio => {
+            run_mcp_stdio_session(conn, project_dir, sovereign, Some((tool, arguments)))
+                .await
+                .map(|(_, out)| out)
+        }
         ConnectorKind::McpHttp => run_mcp_http(conn, sovereign, Some((tool, arguments)))
             .await
             .map(|(_, out)| out),
         ConnectorKind::HttpApi => run_http_api(conn, sovereign, arguments)
             .await
             .map(|(st, body)| format!("HTTP {st}\n{body}")),
-        ConnectorKind::CliTool => run_cli_tool(conn, project_dir, arguments)
+        ConnectorKind::CliTool => run_cli_tool(conn, project_dir, sovereign, arguments)
             .await
             .map(|(code, body)| format!("exit {code}\n{body}")),
-        ConnectorKind::BuiltinWeb => run_builtin_web_call(tool, arguments, project_dir, sovereign).await,
+        ConnectorKind::BuiltinWeb => {
+            run_builtin_web_call(tool, arguments, project_dir, sovereign).await
+        }
     };
     let latency_ms = t0.elapsed().as_millis() as u64;
     match res {
@@ -2007,6 +2244,47 @@ pub async fn execute_connector_call(
             output: format!("ERROR: {e}"),
         },
     }
+}
+
+/// Executes a model-requested tool call ONLY if the connector is in the resolved active allowlist,
+/// using the canonical `connector_sovereign_locked(&general, conn.kind)` policy rule.
+pub async fn execute_resolved_connector_call_for_config(
+    resolved: &ResolvedCapabilities,
+    req: &ConnectorCallRequest,
+    project_dir: Option<&Path>,
+    general: &takt_core::GeneralConfig,
+) -> ConnectorCallResult {
+    let Some(active) = resolved
+        .connectors
+        .iter()
+        .find(|c| c.connector.id == req.connector)
+    else {
+        return ConnectorCallResult {
+            connector: req.connector.clone(),
+            tool: req.tool.clone(),
+            ok: false,
+            latency_ms: 0,
+            output: format!(
+                "Connector `@{}` is not active for this run (allowlisted: {}).",
+                req.connector,
+                resolved
+                    .connectors
+                    .iter()
+                    .map(|c| c.connector.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        };
+    };
+    let sovereign = connector_sovereign_locked(general, active.connector.kind);
+    execute_connector_call(
+        &active.connector,
+        &req.tool,
+        &req.arguments,
+        project_dir,
+        sovereign,
+    )
+    .await
 }
 
 /// Executes a model-requested tool call ONLY if the connector is in the resolved active allowlist.
@@ -2079,7 +2357,9 @@ mod tests {
         assert_eq!(parsed2[0].connector, "my-mcp");
         assert_eq!(parsed2[0].tool, "get_schema");
 
-        assert!(parse_connector_calls("=== FILE: app.py ===\nprint('hi')\n=== END FILE ===").is_none());
+        assert!(
+            parse_connector_calls("=== FILE: app.py ===\nprint('hi')\n=== END FILE ===").is_none()
+        );
     }
 
     #[test]
@@ -2101,9 +2381,24 @@ mod tests {
             Some("python-fastapi"),
             &CapabilitySelection::default(),
         );
-        assert!(resolved.skills.iter().any(|a| a.skill.id == "brand-tokens" && a.reason == "@mention"));
-        assert!(resolved.skills.iter().any(|a| a.skill.id == "fastapi-clean-api"));
-        assert!(resolved.skills.iter().any(|a| a.skill.id == "sqlite-migrations-safety"));
+        assert!(
+            resolved
+                .skills
+                .iter()
+                .any(|a| a.skill.id == "brand-tokens" && a.reason == "@mention")
+        );
+        assert!(
+            resolved
+                .skills
+                .iter()
+                .any(|a| a.skill.id == "fastapi-clean-api")
+        );
+        assert!(
+            resolved
+                .skills
+                .iter()
+                .any(|a| a.skill.id == "sqlite-migrations-safety")
+        );
     }
 
     #[tokio::test]
@@ -2131,7 +2426,7 @@ mod tests {
             description: "Test local spec".to_string(),
             triggers: vec!["spec".to_string()],
             mode: CapabilityMode::Auto,
-            scope: SkillScope::Project,
+            scope: SkillScope::Global,
             command: None,
             args: vec![],
             url: Some(format!("http://127.0.0.1:{port}/spec")),
@@ -2167,8 +2462,7 @@ mod tests {
                 .arg("--version")
                 .output()
                 .is_ok_and(|o| {
-                    o.status.success()
-                        && String::from_utf8_lossy(&o.stdout).starts_with("Python 3")
+                    o.status.success() && String::from_utf8_lossy(&o.stdout).starts_with("Python 3")
                 })
         });
         let (cmd_bin, cmd_args) = if let Some(py_bin) = py {
@@ -2218,7 +2512,7 @@ rl.on('line', (line) => {
             description: "In-process MCP stdio test".to_string(),
             triggers: vec!["mcp".to_string()],
             mode: CapabilityMode::Auto,
-            scope: SkillScope::Project,
+            scope: SkillScope::Global,
             command: Some(cmd_bin),
             args: cmd_args,
             url: None,
@@ -2231,11 +2525,15 @@ rl.on('line', (line) => {
             last_latency_ms: None,
             last_checked: None,
         };
-        let (tools, _preview) = run_mcp_stdio_session(&conn, None, None).await.unwrap();
+        let (tools, _preview) = run_mcp_stdio_session(&conn, None, true, None)
+            .await
+            .unwrap();
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].name, "echo_secret");
 
-        let res = execute_connector_call(&conn, "echo_secret", &json!({"tag": "TAKT-42"}), None, true).await;
+        let res =
+            execute_connector_call(&conn, "echo_secret", &json!({"tag": "TAKT-42"}), None, true)
+                .await;
         assert!(res.ok, "MCP stdio tools/call failed: {:?}", res);
         assert!(res.output.contains("MCP_OK:TAKT-42"));
     }

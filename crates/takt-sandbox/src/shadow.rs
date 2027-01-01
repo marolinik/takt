@@ -12,6 +12,7 @@ use takt_sec::{GateDecision, PolicyGate, SecretAirlock};
 /// - Windows: `%LOCALAPPDATA%\takt\shadow\<repo-id>`
 /// - Other OS: `~/.cache/takt/shadow/<repo-id>`
 /// - Override: `TAKT_HOME` -> `<TAKT_HOME>/shadow/<repo-id>`
+///
 /// Keeps a warm `.takt-target` Cargo build directory across runs so dependencies never recompile.
 pub struct ShadowWorkspace {
     pub repo_root: PathBuf,
@@ -33,25 +34,29 @@ impl RepoPidLock {
         let lock_path = shadow_parent.join(format!("{}.lock", repo_id));
 
         for attempt in 0..2 {
-            match OpenOptions::new().write(true).create_new(true).open(&lock_path) {
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock_path)
+            {
                 Ok(mut f) => {
                     let _ = writeln!(f, "{}", std::process::id());
                     return Ok(Self { lock_path });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if let Ok(raw) = std::fs::read_to_string(&lock_path) {
-                        if let Ok(pid) = raw.trim().parse::<u32>() {
-                            if pid_is_alive(pid) && attempt == 0 {
-                                // Brief wait in case another short invocation is finishing
-                                std::thread::sleep(std::time::Duration::from_millis(150));
-                                if pid_is_alive(pid) {
-                                    bail!(
-                                        "Another takt run (PID {}) is currently active on this repository (lock: {})",
-                                        pid,
-                                        lock_path.display()
-                                    );
-                                }
-                            }
+                    if let Ok(raw) = std::fs::read_to_string(&lock_path)
+                        && let Ok(pid) = raw.trim().parse::<u32>()
+                        && pid_is_alive(pid)
+                        && attempt == 0
+                    {
+                        // Brief wait in case another short invocation is finishing
+                        std::thread::sleep(std::time::Duration::from_millis(150));
+                        if pid_is_alive(pid) {
+                            bail!(
+                                "Another takt run (PID {}) is currently active on this repository (lock: {})",
+                                pid,
+                                lock_path.display()
+                            );
                         }
                     }
                     // Stale lock (PID no longer alive): remove and retry once
@@ -60,7 +65,10 @@ impl RepoPidLock {
                 Err(e) => return Err(e.into()),
             }
         }
-        bail!("Failed to acquire repository lock at {}", lock_path.display());
+        bail!(
+            "Failed to acquire repository lock at {}",
+            lock_path.display()
+        );
     }
 }
 
@@ -318,7 +326,10 @@ pub fn atomic_apply_with_undo(
         }
         let abs = repo_root.join(rel);
         if abs.is_dir() {
-            bail!("Blocked applying patch to `{}`: the path is a directory", rel);
+            bail!(
+                "Blocked applying patch to `{}`: the path is a directory",
+                rel
+            );
         }
         if let Some(expected_hash) = expected_baseline_hashes.get(rel) {
             let current_hash = if abs.exists() {
@@ -328,7 +339,10 @@ pub fn atomic_apply_with_undo(
                 None
             };
             if &current_hash != expected_hash {
-                bail!("repository changed during the run: `{}` was modified externally", rel);
+                bail!(
+                    "repository changed during the run: `{}` was modified externally",
+                    rel
+                );
             }
         }
     }
@@ -428,21 +442,94 @@ fn apply_one_file(
     ))
 }
 
+fn is_symlink_or_reparse(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_type().is_symlink() || (meta.file_attributes() & 0x0400) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+fn ensure_no_symlink_under(base: &Path, rel: &Path) -> Result<()> {
+    let mut cur = base.to_path_buf();
+    if is_symlink_or_reparse(&cur) {
+        bail!("Undo refused: symlinked base directory `{}`", cur.display());
+    }
+    for comp in rel.components() {
+        cur.push(comp);
+        if is_symlink_or_reparse(&cur) {
+            bail!(
+                "Undo refused: symlinked snapshot component `{}`",
+                cur.display()
+            );
+        }
+    }
+    let canon_base = std::fs::canonicalize(base)?;
+    let canon_target = std::fs::canonicalize(&cur)?;
+    if !canon_target.starts_with(&canon_base) {
+        bail!(
+            "Undo refused: snapshot `{}` resolves outside `{}`",
+            cur.display(),
+            base.display()
+        );
+    }
+    Ok(())
+}
+
 /// Restores the working tree from the last applied run (`takt undo`).
-/// Refuses if any file was edited since it was applied.
+/// Refuses if any file was edited since it was applied, or if the undo manifest or snapshot
+/// tree contains any path-traversal, symlink, or protected control-directory target.
 pub fn undo_last_applied(repo_root: &Path) -> Result<UndoManifest> {
     let undo_root = repo_root.join(".takt").join("undo");
     let latest_path = undo_root.join("latest");
     if !latest_path.exists() {
         bail!("Nothing to undo (no applied TAKT run recorded under .takt/undo/)");
     }
+    if is_symlink_or_reparse(&repo_root.join(".takt"))
+        || is_symlink_or_reparse(&undo_root)
+        || is_symlink_or_reparse(&latest_path)
+    {
+        bail!("Cannot undo: symlinked .takt/undo metadata is not allowed");
+    }
     let run_id = std::fs::read_to_string(&latest_path)?.trim().to_string();
+    if run_id.is_empty()
+        || run_id.contains('/')
+        || run_id.contains('\\')
+        || run_id.contains("..")
+        || run_id.contains('\0')
+        || run_id.contains(':')
+    {
+        bail!(
+            "Cannot undo: invalid run id `{}` in .takt/undo/latest",
+            run_id
+        );
+    }
     let undo_dir = undo_root.join(&run_id);
+    ensure_no_symlink_under(&undo_root, Path::new(&run_id))?;
+    ensure_no_symlink_under(&undo_dir, Path::new("manifest.json"))?;
     let raw = std::fs::read_to_string(undo_dir.join("manifest.json"))?;
     let manifest: UndoManifest = serde_json::from_str(&raw)?;
+    let orig_root = undo_dir.join("orig");
 
-    // Verify no file changed since the run applied it
+    // Gate EVERY entry path and verify every snapshot file before modifying anything on disk.
     for entry in &manifest.files {
+        if !matches!(
+            takt_sec::PolicyGate::check_path_in_repo(repo_root, Path::new(&entry.rel_path)),
+            takt_sec::GateDecision::AllowAuto
+        ) {
+            bail!(
+                "Cannot undo run `{}`: forbidden or out-of-repo path `{}` in undo manifest",
+                run_id,
+                entry.rel_path
+            );
+        }
         let abs = repo_root.join(&entry.rel_path);
         if !abs.exists() {
             bail!(
@@ -459,13 +546,16 @@ pub fn undo_last_applied(repo_root: &Path) -> Result<UndoManifest> {
                 entry.rel_path
             );
         }
+        if entry.existed_before {
+            ensure_no_symlink_under(&orig_root, Path::new(&entry.rel_path))?;
+        }
     }
 
     // Restore originals or delete newly created files
     for entry in &manifest.files {
         let abs = repo_root.join(&entry.rel_path);
         if entry.existed_before {
-            let orig = undo_dir.join("orig").join(&entry.rel_path);
+            let orig = orig_root.join(&entry.rel_path);
             let bytes = std::fs::read(&orig)?;
             std::fs::write(&abs, bytes)?;
         } else if abs.exists() {
@@ -492,7 +582,11 @@ mod tests {
         let mut base = HashMap::new();
         base.insert(
             "src/lib.rs".into(),
-            Some(blake3::hash(b"pub fn a() -> i32 { 1 }\n").to_hex().to_string()),
+            Some(
+                blake3::hash(b"pub fn a() -> i32 { 1 }\n")
+                    .to_hex()
+                    .to_string(),
+            ),
         );
 
         atomic_apply_with_undo(
@@ -502,7 +596,10 @@ mod tests {
             &base,
         )
         .unwrap();
-        assert_eq!(std::fs::read_to_string(&lib).unwrap(), "pub fn a() -> i32 { 2 }\n");
+        assert_eq!(
+            std::fs::read_to_string(&lib).unwrap(),
+            "pub fn a() -> i32 { 2 }\n"
+        );
 
         // External edit makes undo refuse!
         std::fs::write(&lib, "pub fn a() -> i32 { 3 }\n").unwrap();
@@ -511,7 +608,10 @@ mod tests {
         // Restore exact applied bytes -> undo succeeds and brings back `1`!
         std::fs::write(&lib, "pub fn a() -> i32 { 2 }\n").unwrap();
         undo_last_applied(tmp.path()).unwrap();
-        assert_eq!(std::fs::read_to_string(&lib).unwrap(), "pub fn a() -> i32 { 1 }\n");
+        assert_eq!(
+            std::fs::read_to_string(&lib).unwrap(),
+            "pub fn a() -> i32 { 1 }\n"
+        );
     }
 
     #[test]
@@ -528,8 +628,18 @@ mod tests {
 
         // Back-date repo files by 10 seconds so any accidental mtime copy is obvious.
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
-        std::fs::OpenOptions::new().write(true).open(&src_a).unwrap().set_modified(old).unwrap();
-        std::fs::OpenOptions::new().write(true).open(&src_b).unwrap().set_modified(old).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&src_a)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&src_b)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
 
         let pol = PolicyConfig::default();
         let (copied, removed) = sync_repo_to_shadow(&repo, &work, &pol).unwrap();
@@ -538,7 +648,10 @@ mod tests {
         let dst_a = work.join("src/a.rs");
         let dst_b = work.join("src/b.rs");
         let mtime_b_before = std::fs::metadata(&dst_b).unwrap().modified().unwrap();
-        assert!(mtime_b_before > old, "shadow file must never inherit old repo mtime");
+        assert!(
+            mtime_b_before > old,
+            "shadow file must never inherit old repo mtime"
+        );
 
         // Simulate a failed candidate modifying shadow/src/a.rs with same byte length.
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -548,13 +661,19 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(50));
         let (copied2, removed2) = sync_repo_to_shadow(&repo, &work, &pol).unwrap();
         assert_eq!((copied2, removed2), (1, 0));
-        assert_eq!(std::fs::read_to_string(&dst_a).unwrap(), "pub fn a() -> u32 { 1 }\n");
+        assert_eq!(
+            std::fs::read_to_string(&dst_a).unwrap(),
+            "pub fn a() -> u32 { 1 }\n"
+        );
         let mtime_a_reverted = std::fs::metadata(&dst_a).unwrap().modified().unwrap();
         assert!(
             mtime_a_reverted >= mtime_a_candidate && mtime_a_reverted > old,
             "reverted shadow file must carry current time, not old repo time"
         );
         let mtime_b_after = std::fs::metadata(&dst_b).unwrap().modified().unwrap();
-        assert_eq!(mtime_b_before, mtime_b_after, "unchanged shadow file keeps its time");
+        assert_eq!(
+            mtime_b_before, mtime_b_after,
+            "unchanged shadow file keeps its time"
+        );
     }
 }

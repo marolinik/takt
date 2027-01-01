@@ -82,15 +82,31 @@ pub async fn discover_providers() -> DiscoveredProviders {
         .build()
         .unwrap_or_else(|_| Client::new());
 
-    let (ollama, vllm, lmstudio, llamacpp) = tokio::join!(
+    let local_key = std::env::var("COCOON_API_KEY")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            takt_sec::default_key_store()
+                .get_key("gear1_local")
+                .ok()
+                .flatten()
+                .filter(|s| !s.trim().is_empty())
+        });
+
+    let (cocoon_8080, ollama, vllm, lmstudio) = tokio::join!(
+        probe_openai_local(
+            &client,
+            "Kvark Cocoon / llama.cpp",
+            "http://127.0.0.1:8080/v1",
+            local_key.as_deref(),
+        ),
         probe_ollama(&client),
-        probe_openai_local(&client, "vLLM/SGLang", "http://127.0.0.1:8000/v1"),
-        probe_openai_local(&client, "LM Studio", "http://127.0.0.1:1234/v1"),
-        probe_openai_local(&client, "llama.cpp", "http://127.0.0.1:8080/v1"),
+        probe_openai_local(&client, "vLLM/SGLang", "http://127.0.0.1:8000/v1", None),
+        probe_openai_local(&client, "LM Studio", "http://127.0.0.1:1234/v1", None),
     );
 
     let mut local_runtimes = Vec::new();
-    for item in [ollama, vllm, lmstudio, llamacpp].into_iter().flatten() {
+    for item in [cocoon_8080, ollama, vllm, lmstudio].into_iter().flatten() {
         local_runtimes.push(item);
     }
 
@@ -149,7 +165,11 @@ pub async fn discover_providers() -> DiscoveredProviders {
 }
 
 async fn probe_ollama(client: &Client) -> Option<DiscoveredEndpoint> {
-    let resp = client.get("http://127.0.0.1:11434/api/tags").send().await.ok()?;
+    let resp = client
+        .get("http://127.0.0.1:11434/api/tags")
+        .send()
+        .await
+        .ok()?;
     if !resp.status().is_success() {
         return None;
     }
@@ -176,9 +196,14 @@ async fn probe_openai_local(
     client: &Client,
     label: &str,
     endpoint: &str,
+    bearer_key: Option<&str>,
 ) -> Option<DiscoveredEndpoint> {
     let url = format!("{}/models", endpoint.trim_end_matches('/'));
-    let resp = client.get(&url).send().await.ok()?;
+    let mut req = client.get(&url);
+    if let Some(k) = bearer_key {
+        req = req.bearer_auth(k);
+    }
+    let resp = req.send().await.ok()?;
     if !resp.status().is_success() {
         return None;
     }
@@ -203,14 +228,26 @@ async fn probe_openai_local(
 
 pub fn pick_best_coding_model(models: &[String]) -> String {
     // Filter out embedding and reranker models - they cannot answer chat requests
-    let chat_models: Vec<&String> = models.iter()
+    let chat_models: Vec<&String> = models
+        .iter()
         .filter(|m| {
             let lower = m.to_ascii_lowercase();
             !lower.contains("embed") && !lower.contains("rerank")
         })
         .collect();
 
-    for pref in ["qwen3", "qwen2.5-coder", "deepseek-coder", "deepseek-r1", "codestral", "coder"] {
+    for pref in [
+        "sparkle-2.2",
+        "sparkle-2",
+        "sparkle",
+        "qwen4",
+        "qwen3",
+        "qwen2.5-coder",
+        "deepseek-coder",
+        "deepseek-r1",
+        "codestral",
+        "coder",
+    ] {
         if let Some(hit) = chat_models
             .iter()
             .find(|m| m.to_ascii_lowercase().contains(pref))
@@ -218,7 +255,10 @@ pub fn pick_best_coding_model(models: &[String]) -> String {
             return hit.to_string();
         }
     }
-    chat_models.first().map(|s| s.to_string()).unwrap_or_else(|| "qwen2.5-coder:32b".to_string())
+    chat_models
+        .first()
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "Kvark-Sparkle-2.2-35B-A3B-UD-Q4_K_XL".to_string())
 }
 
 #[cfg(test)]
@@ -227,7 +267,11 @@ mod tests {
 
     #[test]
     fn picks_coding_model_priority_cleanly() {
-        let models = vec!["llama3:8b".into(), "qwen2.5-coder:32b".into(), "mistral:7b".into()];
+        let models = vec![
+            "llama3:8b".into(),
+            "qwen2.5-coder:32b".into(),
+            "mistral:7b".into(),
+        ];
         assert_eq!(pick_best_coding_model(&models), "qwen2.5-coder:32b");
     }
 }

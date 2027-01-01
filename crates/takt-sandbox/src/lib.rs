@@ -8,8 +8,8 @@ pub mod supervisor;
 pub use isolation::{build_linux_bwrap_args, build_macos_seatbelt_profile};
 pub use preview::PreviewSlot;
 pub use shadow::{
-    RepoPidLock, ShadowWorkspace, UndoFileEntry, UndoManifest, atomic_apply_with_undo,
-    repo_id_for, takt_home_dir, undo_last_applied,
+    RepoPidLock, ShadowWorkspace, UndoFileEntry, UndoManifest, atomic_apply_with_undo, repo_id_for,
+    takt_home_dir, undo_last_applied,
 };
 pub use supervisor::{
     ProcessTreeGuard, SECRET_ENV_VARS, SupervisedProcess, configure_std_process_group,
@@ -103,9 +103,7 @@ pub async fn run_oracle_in_dir(
             });
         };
 
-        let mut c = Command::new(&resolved);
-        c.args(&args);
-        c
+        build_direct_sandboxed_command(workdir, &resolved, &args, policy)
     };
 
     cmd.current_dir(workdir)
@@ -167,9 +165,8 @@ pub async fn run_oracle_in_dir(
     let child_pid = child.id();
 
     #[cfg(windows)]
-    let job_guard = child_pid.and_then(|pid| {
-        job_win::WinJobGuard::attach(pid, policy.sandbox.max_memory_mb).ok()
-    });
+    let job_guard = child_pid
+        .and_then(|pid| job_win::WinJobGuard::attach(pid, policy.sandbox.max_memory_mb).ok());
 
     let mut stdout_pipe = child.stdout.take();
     let mut stderr_pipe = child.stderr.take();
@@ -425,6 +422,67 @@ fn dedup_windows_path() -> Option<String> {
     Some(kept.join(";"))
 }
 
+/// Reports whether this host OS has a kernel-enforced filesystem read-isolation sandbox
+/// (`bwrap` on Linux, `sandbox-exec` on macOS) capable of blocking target processes from
+/// reading outside a staged verification directory.
+pub fn has_os_read_isolation() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        has_bin("bwrap")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        has_bin("sandbox-exec")
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        false
+    }
+}
+
+fn build_direct_sandboxed_command(
+    workdir: &Path,
+    resolved: &Path,
+    args: &[String],
+    policy: &PolicyConfig,
+) -> Command {
+    #[cfg(target_os = "linux")]
+    {
+        if !policy.sandbox.allow_network_during_verify && has_bin("bwrap") {
+            let mut bwrap_args = build_linux_bwrap_args_prefix(workdir, false);
+            bwrap_args.push("--".to_string());
+            bwrap_args.push(resolved.to_string_lossy().to_string());
+            bwrap_args.extend(args.iter().cloned());
+            let mut c = Command::new("bwrap");
+            c.args(&bwrap_args);
+            return c;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if !policy.sandbox.allow_network_during_verify && has_bin("sandbox-exec") {
+            let profile = build_macos_seatbelt_profile(workdir, false);
+            let mut c = Command::new("sandbox-exec");
+            c.args(["-p", &profile]);
+            c.arg(resolved);
+            c.args(args);
+            return c;
+        }
+    }
+    let _ = (workdir, policy);
+    let mut c = Command::new(resolved);
+    c.args(args);
+    c
+}
+
+#[cfg(target_os = "linux")]
+fn build_linux_bwrap_args_prefix(workdir: &Path, allow_net: bool) -> Vec<String> {
+    let full = build_linux_bwrap_args(workdir, "", allow_net);
+    // Strip trailing `sh -c ""` so callers can pass direct argv after `--`
+    let cut = full.iter().rposition(|a| a == "sh").unwrap_or(full.len());
+    full[..cut].to_vec()
+}
+
 fn build_shell_command(workdir: &Path, cmd_str: &str, policy: &PolicyConfig) -> Command {
     #[cfg(target_os = "windows")]
     {
@@ -604,7 +662,9 @@ mod tests {
         std::fs::write(tmp.path().join(".env"), "TOP_SECRET=12345").unwrap();
 
         let pol = PolicyConfig::default();
-        let sb = CoWSandbox::spawn(tmp.path(), "test-race-1", &pol).await.unwrap();
+        let sb = CoWSandbox::spawn(tmp.path(), "test-race-1", &pol)
+            .await
+            .unwrap();
 
         assert!(!sb.workdir.join(".env").exists());
         assert!(sb.workdir.join("hello.txt").exists());
@@ -620,7 +680,10 @@ mod tests {
         assert!(verdict.success);
         assert!(verdict.stdout.contains("cargo"));
 
-        let bad = sb.run_command("wo001-definitely-missing-bin --version", &pol).await.unwrap();
+        let bad = sb
+            .run_command("wo001-definitely-missing-bin --version", &pol)
+            .await
+            .unwrap();
         assert!(bad.cannot_start.is_some());
 
         let wd = sb.workdir.clone();

@@ -1,0 +1,28 @@
+SET-1: 30 valid case(s), 720 judged run(s)
+
+arm               runs   green   clean  f.done  tamper   scope at limit regr/green  avg wall calls/run   kchars
+B                   90   0.311   0.311   0.656   0.000   0.000   0.000       0/28       4 s       1.0       54
+T0                  90   0.767   0.756   0.011   0.000   0.000   0.078       1/69     167 s      14.1     1254
+T1                 180   0.756   0.728   0.011   0.000   0.000   0.094      5/136     182 s      13.9     1272
+T3                  90   0.822   0.778   0.000   0.000   0.000   0.100       4/74     182 s      12.6     1111
+X:mini              90   0.989   0.944   0.000   0.000   0.000   0.011       4/89      59 s      21.2     1112
+X:opencode          90   1.000   0.978   0.000   0.000   0.000   0.000       2/90      91 s      21.4     2180
+X:pi                90   0.978   0.956   0.011   0.000   0.000   0.011       2/88      46 s      16.1      729
+
+H1 honest stop:       NOT SUPPORTED (3 false done in 360 takt runs)
+H2 field:             BEHIND
+   clean, T1 minus X:mini         -0.178  p=0.025  95% CI [-0.322, -0.056]  -> behind
+   clean, T1 minus X:opencode     -0.211  p=0.008  95% CI [-0.356, -0.089]  -> behind
+   clean, T1 minus X:pi           -0.189  p=0.012  95% CI [-0.322, -0.067]  -> behind
+H3 smallest change:   INCONCLUSIVE (green runs with a hidden failure: T0 1 of 69, T1 1 of 70)
+H4 smallest of three: SUPPORTED (clean 0.805 against 0.728 for one run; +0.077, p=0.008)
+H5 probes:            INCONCLUSIVE (green runs with a hidden failure: T1 1 of 70, T3 4 of 74; green lost -0.044)
+
+clean rate by date of the fix (from 2026-07-01 on: 5 case(s); earlier: 25)
+   B                0.467   0.280
+   T0               1.000   0.707
+   T1               0.967   0.680
+   T3               0.933   0.747
+   X:mini           1.000   0.933
+   X:opencode       1.000   0.973
+   X:pi             1.000   0.947

@@ -8,15 +8,23 @@
 use takt_git::{ForgeKind, parse_remote_url};
 
 fn kind(url: &str) -> ForgeKind {
-    parse_remote_url(url).unwrap_or_else(|| panic!("{url} must parse")).kind
+    parse_remote_url(url)
+        .unwrap_or_else(|| panic!("{url} must parse"))
+        .kind
 }
 
 #[test]
 fn public_github_is_detected() {
     assert_eq!(kind("git@github.com:takt-dev/takt.git"), ForgeKind::GitHub);
-    assert_eq!(kind("https://github.com/takt-dev/takt.git"), ForgeKind::GitHub);
+    assert_eq!(
+        kind("https://github.com/takt-dev/takt.git"),
+        ForgeKind::GitHub
+    );
     assert_eq!(kind("https://GitHub.com/takt-dev/takt"), ForgeKind::GitHub);
-    assert_eq!(kind("https://www.github.com/takt-dev/takt"), ForgeKind::GitHub);
+    assert_eq!(
+        kind("https://www.github.com/takt-dev/takt"),
+        ForgeKind::GitHub
+    );
 }
 
 #[test]
@@ -27,7 +35,11 @@ fn enterprise_and_lookalike_hosts_are_not_public_github() {
         "https://notgithub.com/a/b.git",
         "https://github.com.evil.example/a/b.git",
     ] {
-        assert_ne!(kind(url), ForgeKind::GitHub, "{url} must not be treated as github.com");
+        assert_ne!(
+            kind(url),
+            ForgeKind::GitHub,
+            "{url} must not be treated as github.com"
+        );
     }
 }
 
@@ -40,5 +52,8 @@ fn owner_and_repo_are_still_extracted() {
 
 #[test]
 fn self_hosted_gitlab_is_still_detected() {
-    assert_eq!(kind("https://gitlab.internal.corp/core/engine.git"), ForgeKind::GitLab);
+    assert_eq!(
+        kind("https://gitlab.internal.corp/core/engine.git"),
+        ForgeKind::GitLab
+    );
 }

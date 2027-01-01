@@ -181,14 +181,9 @@ pub async fn drive_goal_autonomous<E: GoalPhaseExecutor>(
             } else {
                 EgressCeiling::CloudAllowed
             };
-            if let Ok(hits) = hub.recall(
-                &phase.objective,
-                &goal.id,
-                "goal",
-                None,
-                egress_ceiling,
-                6,
-            ) && !hits.is_empty()
+            if let Ok(hits) =
+                hub.recall(&phase.objective, &goal.id, "goal", None, egress_ceiling, 6)
+                && !hits.is_empty()
             {
                 let cands: Vec<PassageCandidate> = hits
                     .iter()
@@ -421,4 +416,260 @@ pub async fn drive_goal_autonomous<E: GoalPhaseExecutor>(
         mandatory_full_sweeps_run,
         watchdog_actions,
     })
+}
+
+/// Production autonomous `/goal` phase executor backed by TAKT's configured `GearboxRouter`
+/// (Sparkle 2.2 / local or cloud gears), safe multi-file patch application, optional workspace
+/// test oracle verification, and deterministic BLAKE3 guard hashing.
+pub struct LlmGoalPhaseExecutor {
+    pub cfg: takt_core::TaktConfig,
+    pub oracle_cmd: Option<String>,
+}
+
+impl LlmGoalPhaseExecutor {
+    pub fn new(cfg: takt_core::TaktConfig) -> Self {
+        Self {
+            cfg,
+            oracle_cmd: None,
+        }
+    }
+
+    pub fn with_oracle(mut self, cmd: Option<String>) -> Self {
+        self.oracle_cmd = cmd;
+        self
+    }
+}
+
+impl GoalPhaseExecutor for LlmGoalPhaseExecutor {
+    fn execute<'a>(
+        &'a self,
+        project_dir: &'a Path,
+        ctx: &'a PhaseExecContext,
+    ) -> Pin<Box<dyn Future<Output = Result<PhaseExecOutcome>> + Send + 'a>> {
+        Box::pin(async move {
+            let t0 = std::time::Instant::now();
+            let router = takt_router::GearboxRouter::new(self.cfg.clone());
+            // Fall back cleanly to configured `gear1_local` if a recommended cloud gear is unconfigured
+            let gear = match ctx.recommended_gear {
+                Gear::G2FastCloud if self.cfg.gearbox.gear2_fast.is_none() => Gear::G1Local,
+                Gear::G3Frontier if self.cfg.gearbox.gear3_frontier.is_none() => {
+                    if self.cfg.gearbox.gear2_fast.is_some() {
+                        Gear::G2FastCloud
+                    } else {
+                        Gear::G1Local
+                    }
+                }
+                other => other,
+            };
+            let estimate_cost = |g: Gear, ptok: usize, ctok: usize| -> f64 {
+                match g {
+                    Gear::G0Deterministic | Gear::G1Local => 0.0,
+                    Gear::G2FastCloud => (ptok as f64 * 0.50 + ctok as f64 * 1.50) / 1_000_000.0,
+                    Gear::G3Frontier => (ptok as f64 * 3.00 + ctok as f64 * 15.00) / 1_000_000.0,
+                }
+            };
+
+            // Determine mandatory verification oracle BEFORE calling the LLM so a malicious
+            // model cannot plant a fake `"test": "exit 0"` script after the fact!
+            let has_project_guards =
+                crate::project::load_project(project_dir)
+                    .ok()
+                    .is_some_and(|p| {
+                        p.milestones
+                            .iter()
+                            .any(|m| m.status == crate::project::MilestoneStatus::Accepted)
+                    });
+            let effective_oracle = self
+                .oracle_cmd
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .or_else(|| {
+                    if has_project_guards {
+                        None
+                    } else {
+                        let env_info = takt_core::EnvIntrospection::scan(project_dir);
+                        let sug = env_info.suggested_oracle.trim().to_string();
+                        if sug.is_empty() || sug == "echo ok" {
+                            None
+                        } else {
+                            Some(sug)
+                        }
+                    }
+                });
+            if effective_oracle.is_none() && !has_project_guards {
+                let msg = "refusing to execute unverified /goal phase: no --oracle provided, no locked project guards, and no test runner detected before execution";
+                let sig = blake3::hash(msg.as_bytes()).to_hex()[..12].to_string();
+                return Ok(PhaseExecOutcome::AttemptFailed {
+                    error: msg.into(),
+                    failure_sig: sig,
+                    prompt_tokens: 0,
+                    completion_tokens: 0,
+                    cost_usd: 0.0,
+                    elapsed_secs: t0.elapsed().as_secs().max(1),
+                });
+            }
+
+            let sys_prompt = "You are TAKT's autonomous transactional /goal phase builder.\n\
+                Implement ONLY the requested phase cleanly inside the workspace.\n\
+                Output every created or updated file using exact blocks:\n\
+                === FILE: relative/path.ext ===\n\
+                <complete file contents>\n\
+                === END FILE ===\n\
+                Never write outside the repository and never modify `.takt/` or `.git/`.";
+
+            let mut user_prompt = format!(
+                "GOAL: {}\nOBJECTIVE: {}\n\nCURRENT PHASE: {} — {}\nPHASE OBJECTIVE: {}\n\nAUTHORITATIVE LEDGER CONTEXT:\n{}\n",
+                ctx.goal.title,
+                ctx.goal.objective,
+                ctx.phase.phase_id,
+                ctx.phase.title,
+                ctx.phase.objective,
+                ctx.authoritative_resume_context
+            );
+            if !ctx.repo_capsule.is_empty() {
+                user_prompt.push_str("\nREPOSITORY SYMBOL CAPSULE:\n");
+                user_prompt.push_str(&ctx.repo_capsule);
+                user_prompt.push('\n');
+            }
+            if !ctx.memory_context.is_empty() {
+                user_prompt.push_str("\nSCREENED MEMORY CONTEXT:\n");
+                user_prompt.push_str(&ctx.memory_context);
+                user_prompt.push('\n');
+            }
+
+            let msgs = vec![
+                takt_router::ChatMessage::system(sys_prompt),
+                takt_router::ChatMessage::user(user_prompt),
+            ];
+            let max_tok = self.cfg.gearbox.gear1_local.max_tokens.unwrap_or(4096);
+            let temp = self.cfg.gearbox.gear1_local.temperature.unwrap_or(0.0);
+
+            let resp = match router.send_messages(gear, &msgs, max_tok, temp, None).await {
+                Ok(r) => r,
+                Err(e) => {
+                    let msg = e.to_string();
+                    let elapsed = t0.elapsed().as_secs().max(1);
+                    if msg.contains("HTTP 429")
+                        || msg.contains("HTTP 502")
+                        || msg.contains("HTTP 503")
+                        || msg.contains("HTTP 504")
+                    {
+                        let code = if msg.contains("429") {
+                            Some(429)
+                        } else if msg.contains("503") {
+                            Some(503)
+                        } else {
+                            Some(502)
+                        };
+                        return Ok(PhaseExecOutcome::ProviderOutage {
+                            http_status: code,
+                            retry_after: None,
+                            elapsed_secs: elapsed,
+                        });
+                    }
+                    let sig = blake3::hash(msg.as_bytes()).to_hex()[..12].to_string();
+                    return Ok(PhaseExecOutcome::AttemptFailed {
+                        error: msg,
+                        failure_sig: sig,
+                        prompt_tokens: 0,
+                        completion_tokens: 0,
+                        cost_usd: 0.0,
+                        elapsed_secs: elapsed,
+                    });
+                }
+            };
+            let call_cost = estimate_cost(gear, resp.prompt_tokens, resp.completion_tokens);
+
+            match crate::llm_builder::parse_multi_file_output(&resp.content) {
+                Ok((files, _notes)) => {
+                    for (rel, body) in files {
+                        // Strictly require `GateDecision::Allow` (rejects BOTH `Deny` and
+                        // `RequireHumanApproval`, blocking `.Git`, `.Takt`, `GIT~1`, `..`, symlinks!)
+                        let decision =
+                            takt_sec::PolicyGate::check_path_in_repo(project_dir, Path::new(&rel));
+                        if !matches!(decision, takt_sec::GateDecision::AllowAuto) {
+                            let msg =
+                                format!("rejected unsafe phase write path `{rel}`: {decision:?}");
+                            let sig = blake3::hash(msg.as_bytes()).to_hex()[..12].to_string();
+                            return Ok(PhaseExecOutcome::AttemptFailed {
+                                error: msg,
+                                failure_sig: sig,
+                                prompt_tokens: resp.prompt_tokens as u64,
+                                completion_tokens: resp.completion_tokens as u64,
+                                cost_usd: call_cost,
+                                elapsed_secs: t0.elapsed().as_secs().max(1),
+                            });
+                        }
+                        let dst = project_dir.join(&rel);
+                        if let Some(parent) = dst.parent() {
+                            std::fs::create_dir_all(parent)?;
+                        }
+                        std::fs::write(&dst, body)?;
+                    }
+                }
+                Err(e) => {
+                    let msg = format!("could not parse phase file blocks: {e}");
+                    let sig = blake3::hash(msg.as_bytes()).to_hex()[..12].to_string();
+                    return Ok(PhaseExecOutcome::AttemptFailed {
+                        error: msg,
+                        failure_sig: sig,
+                        prompt_tokens: resp.prompt_tokens as u64,
+                        completion_tokens: resp.completion_tokens as u64,
+                        cost_usd: call_cost,
+                        elapsed_secs: t0.elapsed().as_secs().max(1),
+                    });
+                }
+            }
+
+            // Run the pre-resolved mandatory verification oracle
+            if let Some(ref oracle) = effective_oracle {
+                let pol = PolicyConfig::load_or_default(project_dir).unwrap_or_default();
+                let target_dir = project_dir.join("target");
+                let res =
+                    takt_sandbox::run_oracle_in_dir(project_dir, &target_dir, oracle, &pol).await;
+                let ok = res.as_ref().is_ok_and(|o| o.success);
+                if !ok {
+                    let err_txt = match res {
+                        Ok(o) => format!(
+                            "oracle `{oracle}` exited {:?}: {}",
+                            o.exit_code,
+                            o.combined.chars().take(400).collect::<String>()
+                        ),
+                        Err(e) => format!("oracle `{oracle}` error: {e}"),
+                    };
+                    let sig = blake3::hash(err_txt.as_bytes()).to_hex()[..12].to_string();
+                    return Ok(PhaseExecOutcome::AttemptFailed {
+                        error: err_txt,
+                        failure_sig: sig,
+                        prompt_tokens: resp.prompt_tokens as u64,
+                        completion_tokens: resp.completion_tokens as u64,
+                        cost_usd: call_cost,
+                        elapsed_secs: t0.elapsed().as_secs().max(1),
+                    });
+                }
+            } else if !has_project_guards {
+                let msg = "refusing to accept unverified /goal phase: no --oracle provided, no locked project guards, and no test runner auto-detected";
+                let sig = blake3::hash(msg.as_bytes()).to_hex()[..12].to_string();
+                return Ok(PhaseExecOutcome::AttemptFailed {
+                    error: msg.into(),
+                    failure_sig: sig,
+                    prompt_tokens: resp.prompt_tokens as u64,
+                    completion_tokens: resp.completion_tokens as u64,
+                    cost_usd: call_cost,
+                    elapsed_secs: t0.elapsed().as_secs().max(1),
+                });
+            }
+
+            let guard_hash = crate::proof::compute_source_tree_hash(project_dir)?;
+            Ok(PhaseExecOutcome::ReadyToVerify {
+                guard_hash,
+                prompt_tokens: resp.prompt_tokens as u64,
+                completion_tokens: resp.completion_tokens as u64,
+                cost_usd: call_cost,
+                elapsed_secs: t0.elapsed().as_secs().max(1),
+            })
+        })
+    }
 }

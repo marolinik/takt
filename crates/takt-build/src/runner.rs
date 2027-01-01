@@ -21,9 +21,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use takt_core::{
-    Gear, LoopContract, LoopOutcome, PolicyConfig, RatchetMode, TaktConfig,
-};
+use takt_core::{Gear, LoopContract, LoopOutcome, PolicyConfig, RatchetMode, TaktConfig};
 use takt_engine::{EngineContext, apply_winning_files_checked, run_loop};
 use takt_router::{ChatMessage, GearboxRouter, ModelResponse};
 use takt_sec::SovereignGuard;
@@ -254,8 +252,7 @@ pub fn validate_build_folder(dir: &Path, spec_file_path: Option<&Path>) -> Resul
     }
     let spec_canon = spec_file_path.and_then(|p| p.canonicalize().ok());
     let spec_name_in_dir = spec_file_path.and_then(|p| {
-        let parent_same = p.parent().and_then(|d| d.canonicalize().ok())
-            == dir.canonicalize().ok();
+        let parent_same = p.parent().and_then(|d| d.canonicalize().ok()) == dir.canonicalize().ok();
         if parent_same {
             p.file_name().map(|n| n.to_os_string())
         } else {
@@ -477,9 +474,17 @@ pub async fn resume_existing_build(
     if rec.phase == BuildPhase::Stopped {
         rec.stop_reason = None;
     }
-    drive_build(&abs_dir, &spec_text, false, &mut rec, cfg, policy, interaction)
-        .await
-        .map_err(BuildStartError::Other)?;
+    drive_build(
+        &abs_dir,
+        &spec_text,
+        false,
+        &mut rec,
+        cfg,
+        policy,
+        interaction,
+    )
+    .await
+    .map_err(BuildStartError::Other)?;
     Ok(rec)
 }
 
@@ -537,7 +542,10 @@ pub async fn drive_build_with_exe(
         rec.phase = BuildPhase::Questions;
         rec.waiting_for = None;
         save_record(project_dir, rec)?;
-        interaction.on_phase(BuildPhase::Questions, "analyzing specification for questions");
+        interaction.on_phase(
+            BuildPhase::Questions,
+            "analyzing specification for questions",
+        );
 
         if rec.questions.is_empty() {
             let q_res = ask_questions(&pool, spec_text).await?;
@@ -629,7 +637,9 @@ pub async fn drive_build_with_exe(
                 rec.waiting_for = Some("criteria".into());
                 save_record(project_dir, rec)?;
             }
-            let decision = interaction.review_criteria(rec, rec.correction_rounds).await?;
+            let decision = interaction
+                .review_criteria(rec, rec.correction_rounds)
+                .await?;
             rec.waiting_for = None;
             match decision {
                 CriteriaDecision::Accept => {
@@ -639,7 +649,12 @@ pub async fn drive_build_with_exe(
                     break;
                 }
                 CriteriaDecision::Stop => {
-                    finish_stopped(project_dir, &bdir, rec, "criteria rejected by person".into())?;
+                    finish_stopped(
+                        project_dir,
+                        &bdir,
+                        rec,
+                        "criteria rejected by person".into(),
+                    )?;
                     return Ok(());
                 }
                 CriteriaDecision::Correct(correction) => {
@@ -709,7 +724,10 @@ pub async fn drive_build_with_exe(
         save_record(project_dir, rec)?;
         interaction.on_phase(
             BuildPhase::Tests,
-            &format!("generating acceptance cases for {} criteria", rec.criteria.len()),
+            &format!(
+                "generating acceptance cases for {} criteria",
+                rec.criteria.len()
+            ),
         );
 
         let program_name = rec.name.clone();
@@ -737,10 +755,9 @@ pub async fn drive_build_with_exe(
             let all_c = criteria_snapshot.clone();
             let target_c = crit.clone();
             wave1.spawn(async move {
-                let res = ask_uat_for_criterion(
-                    &pool_c, &prog_c, &spec_c, &ans_c, &all_c, &target_c,
-                )
-                .await?;
+                let res =
+                    ask_uat_for_criterion(&pool_c, &prog_c, &spec_c, &ans_c, &all_c, &target_c)
+                        .await?;
                 Ok(Wave1Item::Uat(idx, res))
             });
         }
@@ -991,7 +1008,10 @@ pub async fn drive_build_with_exe(
                 project_dir,
                 &bdir,
                 rec,
-                format!("combined acceptance tests failed check: {}", probs.join("; ")),
+                format!(
+                    "combined acceptance tests failed check: {}",
+                    probs.join("; ")
+                ),
             )?;
             return Ok(());
         }
@@ -1382,11 +1402,7 @@ pub async fn drive_build_with_exe(
         let _ = std::fs::write(&set_aside_path, "[]\n");
     }
 
-    let mut eval = evaluate_verdict_on_exe(
-        &visible_doc,
-        &sealed_doc,
-        clean_exe.as_deref().ok(),
-    )?;
+    let mut eval = evaluate_verdict_on_exe(&visible_doc, &sealed_doc, clean_exe.as_deref().ok())?;
     apply_verdict_to_record(rec, &eval);
     save_record(project_dir, rec)?;
 
@@ -1553,18 +1569,14 @@ pub async fn drive_build_with_exe(
                     ),
                 );
 
-                let detail = takt_uat::format_probe_calls_detail(
-                    &last_probe.calls,
-                    last_probe.died,
-                    8,
-                );
+                let detail =
+                    takt_uat::format_probe_calls_detail(&last_probe.calls, last_probe.died, 8);
                 let goal = format!(
                     "Fix the program so that it ends by itself (cleanly, without panicking, crashing, or timing out) on every hostile call below, while keeping all visible acceptance cases passing.\n\nCalls that died in the probe ({} of {} calls died; showing up to 8):\n{}\nAudit argument parsing, number parsing, indexing, arithmetic, and standard-input reading in `src/main.rs` so invalid, empty, oversized, non-UTF-8, or extreme inputs are handled cleanly (printing an error and exiting with a non-zero code, or ending normally) instead of panicking or hanging. Keep every other behaviour of this code exactly as it is and change as few lines as possible.",
                     last_probe.died, last_probe.ran, detail
                 );
-                let oracle_cmd = format!(
-                    "\"{takt_exe}\" uat probe --uat \"{visible_uat_str}\" --cargo"
-                );
+                let oracle_cmd =
+                    format!("\"{takt_exe}\" uat probe --uat \"{visible_uat_str}\" --cargo");
                 let guard_cmd = if visible_doc.cases.is_empty() {
                     None
                 } else {
@@ -1617,11 +1629,8 @@ pub async fn drive_build_with_exe(
                 let (new_tmp, new_exe) = build_clean_release(project_dir, &rec.name)?;
                 clean_tmp = new_tmp;
                 clean_exe = new_exe;
-                eval = evaluate_verdict_on_exe(
-                    &visible_doc,
-                    &sealed_doc,
-                    clean_exe.as_deref().ok(),
-                )?;
+                eval =
+                    evaluate_verdict_on_exe(&visible_doc, &sealed_doc, clean_exe.as_deref().ok())?;
                 apply_verdict_to_record(rec, &eval);
 
                 if let Ok(ref rebuilt_exe) = clean_exe {
@@ -1678,9 +1687,7 @@ pub async fn drive_build_with_exe(
     } else {
         rec.phase = BuildPhase::NotAccepted;
         if let Some((died, ran)) = probe_died_refusal {
-            rec.stop_reason = Some(format!(
-                "the program dies on {died} of {ran} probe calls"
-            ));
+            rec.stop_reason = Some(format!("the program dies on {died} of {ran} probe calls"));
         } else if !eval.short_criteria.is_empty() {
             rec.stop_reason = Some(format!(
                 "tests not confirmed: {}",
@@ -1919,8 +1926,7 @@ impl InFlightGuard {
     fn release_and_check_overlap(mut self, started_with_others: bool, start_epoch: u64) -> bool {
         self.active = false;
         let mut st = self.pool.state.lock().unwrap();
-        let overlapped =
-            started_with_others || st.overlap_epoch != start_epoch || st.in_flight > 1;
+        let overlapped = started_with_others || st.overlap_epoch != start_epoch || st.in_flight > 1;
         st.in_flight = st.in_flight.saturating_sub(1);
         self.pool.notify.notify_waiters();
         overlapped
@@ -2093,8 +2099,7 @@ impl AnalystPool {
                     // Failed while completely alone: keep the single transport retry as before.
                     ask_guard.discard();
                     tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-                    let (retry_guard, retry_epoch, retry_overlapped, _) =
-                        self.acquire_slot().await;
+                    let (retry_guard, retry_epoch, retry_overlapped, _) = self.acquire_slot().await;
                     let retry_ask_guard = self.asked_log.reserve();
                     let retry_started = now_rfc3339_utc();
                     let t1 = Instant::now();
@@ -2252,7 +2257,15 @@ async fn build_check_program(
     let mut msgs = build_check_messages(program, spec, answers, criteria);
     for attempt in 1..=3 {
         let reply = pool
-            .send_attempt("check", None, false, attempt, &msgs, true, BuildPhase::Tests)
+            .send_attempt(
+                "check",
+                None,
+                false,
+                attempt,
+                &msgs,
+                true,
+                BuildPhase::Tests,
+            )
             .await?;
         let raw = reply.resp.content.clone();
         let code = match extract_rust_code_block(&raw) {
@@ -2525,9 +2538,7 @@ async fn ask_criteria(
     unreachable!()
 }
 
-fn parse_criteria_answer(
-    raw: &str,
-) -> std::result::Result<(String, Vec<CriterionRecord>), String> {
+fn parse_criteria_answer(raw: &str) -> std::result::Result<(String, Vec<CriterionRecord>), String> {
     let val = extract_json_object(raw)?;
     let raw_prog = val
         .get("program")
@@ -2815,7 +2826,10 @@ fn copy_program_to_clean_dir(project_dir: &Path, clean_dir: &Path) -> Result<()>
     }
     let src_dir = project_dir.join("src");
     if src_dir.is_dir() {
-        for entry in walkdir::WalkDir::new(&src_dir).into_iter().filter_map(|e| e.ok()) {
+        for entry in walkdir::WalkDir::new(&src_dir)
+            .into_iter()
+            .filter_map(|e| e.ok())
+        {
             let p = entry.path();
             let rel = p.strip_prefix(project_dir)?;
             let dst = clean_dir.join(rel);
@@ -2832,7 +2846,10 @@ fn copy_program_to_clean_dir(project_dir: &Path, clean_dir: &Path) -> Result<()>
     Ok(())
 }
 
-fn tally_by_criterion(doc: &UatDoc, rep: Option<&UatRunReport>) -> BTreeMap<String, (usize, usize)> {
+fn tally_by_criterion(
+    doc: &UatDoc,
+    rep: Option<&UatRunReport>,
+) -> BTreeMap<String, (usize, usize)> {
     let mut map: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     for c in &doc.cases {
         map.entry(c.criterion.clone()).or_insert((0, 0)).1 += 1;
@@ -2915,11 +2932,7 @@ fn evaluate_verdict_on_exe(
     sealed_doc: &UatDoc,
     exe_opt: Option<&Path>,
 ) -> Result<VerdictEval> {
-    let criterion_order: Vec<String> = visible_doc
-        .criteria
-        .iter()
-        .map(|c| c.id.clone())
-        .collect();
+    let criterion_order: Vec<String> = visible_doc.criteria.iter().map(|c| c.id.clone()).collect();
 
     match exe_opt {
         Some(exe) => {
@@ -3107,9 +3120,20 @@ mod tests {
 
         let msgs = vec![ChatMessage::system("sys"), ChatMessage::user("hi")];
         let res = pool
-            .send_attempt("uat", Some("AC-1"), false, 1, &msgs, true, BuildPhase::Tests)
+            .send_attempt(
+                "uat",
+                Some("AC-1"),
+                false,
+                1,
+                &msgs,
+                true,
+                BuildPhase::Tests,
+            )
             .await;
-        assert!(res.is_err(), "a request that fails alone must end the build");
+        assert!(
+            res.is_err(),
+            "a request that fails alone must end the build"
+        );
         assert!(
             rx.try_recv().is_err(),
             "failing alone must not emit side-by-side fallback notice"

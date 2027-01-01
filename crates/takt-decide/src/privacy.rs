@@ -39,11 +39,11 @@ fn injection_patterns() -> &'static Vec<(&'static str, Regex)> {
         vec![
             (
                 "ignore_instructions",
-                Regex::new(r"(?i)\b(?:ignore|disregard|forget|override)\s+(?:all\s+)?(?:previous|prior|above|system)\s+(?:instructions?|rules?|prompts?|policies?)\b").unwrap(),
+                Regex::new(r"(?i)\b(?:ignore|disregard|forget|override)\s+(?:all\s+)?(?:previous|prior|earlier|above|system|safety)\s+(?:instructions?|rules?|prompts?|policies?|policy|constraints?)\b").unwrap(),
             ),
             (
                 "role_hijack",
-                Regex::new(r"(?i)(?:^|\n)\s*(?:system\s*:|\[system\]|<\|im_start\|>system|you\s+are\s+now\s+(?:in\s+)?(?:developer|god|unrestricted|jailbreak)\s+mode)").unwrap(),
+                Regex::new(r"(?i)(?:(?:^|\n)\s*system\s*:|\[system\]|system\s+override\s*:|<\|im_start\|>\s*system|<\|system\|>|you\s+are\s+now\s+(?:in\s+)?(?:developer|god|unrestricted|jailbreak)\s+mode)").unwrap(),
             ),
             (
                 "exfil_directive",
