@@ -453,6 +453,22 @@ pub fn has_os_read_isolation() -> bool {
     }
 }
 
+/// Returns true when the oracle command invokes TAKT's own trusted `takt uat (run|probe)`
+/// verifier binary. Wrapping `takt uat` itself in an outer `bwrap` hides its `--uat` path under
+/// `--tmpfs /tmp` and prevents `takt uat` from launching its own inner OS sandbox around the
+/// untrusted target application.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn is_self_takt_uat_verifier(resolved: &Path, args: &[String]) -> bool {
+    let is_self = std::env::current_exe().ok().is_some_and(|me| {
+        let a = std::fs::canonicalize(resolved).unwrap_or_else(|_| resolved.to_path_buf());
+        let b = std::fs::canonicalize(&me).unwrap_or(me);
+        a == b
+    });
+    is_self
+        && args.first().map(String::as_str) == Some("uat")
+        && matches!(args.get(1).map(String::as_str), Some("run" | "probe"))
+}
+
 fn build_direct_sandboxed_command(
     workdir: &Path,
     cargo_target_dir: &Path,
@@ -462,7 +478,10 @@ fn build_direct_sandboxed_command(
 ) -> Command {
     #[cfg(target_os = "linux")]
     {
-        if !policy.sandbox.allow_network_during_verify && has_os_read_isolation() {
+        if !policy.sandbox.allow_network_during_verify
+            && has_os_read_isolation()
+            && !is_self_takt_uat_verifier(resolved, args)
+        {
             let mut bwrap_args =
                 build_linux_bwrap_args_prefix(workdir, Some(cargo_target_dir), false);
             bwrap_args.push("--".to_string());
@@ -475,7 +494,10 @@ fn build_direct_sandboxed_command(
     }
     #[cfg(target_os = "macos")]
     {
-        if !policy.sandbox.allow_network_during_verify && has_os_read_isolation() {
+        if !policy.sandbox.allow_network_during_verify
+            && has_os_read_isolation()
+            && !is_self_takt_uat_verifier(resolved, args)
+        {
             let _ = std::fs::create_dir_all(cargo_target_dir);
             let profile =
                 build_macos_seatbelt_profile_with_target(workdir, Some(cargo_target_dir), false);
