@@ -360,6 +360,21 @@ unsafe fn is_hwnd_elevated(hwnd: *mut core::ffi::c_void) -> bool {
 fn capture_platform_a11y(max_elements: usize) -> A11yObservation {
     use std::process::Command;
     let t0 = Instant::now();
+    // Never spawn `osascript` to hang against macOS TCC Accessibility prompts when
+    // Accessibility permission is not granted (e.g. headless CI or ungranted terminal).
+    if !crate::preflight::probe_os_capabilities().ready_for_live_desktop {
+        return A11yObservation {
+            observation_id: make_obs_id("macos-ax"),
+            platform: DesktopPlatform::MacOsAx,
+            focused_app: String::new(),
+            focused_window_title: String::new(),
+            elevated_target: false,
+            elements: Vec::new(),
+            visual_fallbacks: Vec::new(),
+            elapsed_us: t0.elapsed().as_micros(),
+            timed_out: false,
+        };
+    }
     let script = format!(
         r#"tell application "System Events"
             set fp to first application process whose frontmost is true

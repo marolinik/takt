@@ -863,6 +863,7 @@ fn build_isolated_target_command(
     program: &str,
     args: &[String],
     stage_dir: &Path,
+    bind_dir: &Path,
     project_dir: &Path,
 ) -> Command {
     #[cfg(target_os = "linux")]
@@ -905,21 +906,32 @@ fn build_isolated_target_command(
                     c.args(["--ro-bind", &dp.to_string_lossy(), &dp.to_string_lossy()]);
                 }
             }
+            // Bind `bind_dir` (the isolated UAT workdir containing `app_stage/` and ephemeral
+            // server state like `${WORKDIR}/db.json`) so persistence survives server restarts!
+            let canon_bind =
+                std::fs::canonicalize(bind_dir).unwrap_or_else(|_| bind_dir.to_path_buf());
+            let canon_stage =
+                std::fs::canonicalize(stage_dir).unwrap_or_else(|_| stage_dir.to_path_buf());
             c.args([
                 "--bind",
-                &stage_dir.to_string_lossy(),
-                &stage_dir.to_string_lossy(),
-                "--chdir",
-                &stage_dir.to_string_lossy(),
-                "--",
-                program,
+                &canon_bind.to_string_lossy(),
+                &canon_bind.to_string_lossy(),
             ]);
+            if canon_stage != canon_bind && !canon_stage.starts_with(&canon_bind) {
+                c.args([
+                    "--bind",
+                    &canon_stage.to_string_lossy(),
+                    &canon_stage.to_string_lossy(),
+                ]);
+            }
+            c.args(["--chdir", &canon_stage.to_string_lossy(), "--", program]);
             c.args(args);
             return c;
         }
     }
     #[cfg(target_os = "macos")]
     {
+        let _ = bind_dir;
         if takt_sandbox::has_os_read_isolation() {
             // Canonicalize paths so `/tmp` -> `/private/tmp` and `/var` -> `/private/var` symlinks
             // cannot bypass macOS Seatbelt `(deny file-read* (subpath ...))` vnode rules!
@@ -955,7 +967,7 @@ fn build_isolated_target_command(
             return c;
         }
     }
-    let _ = project_dir;
+    let _ = (bind_dir, project_dir);
     let mut c = Command::new(program);
     c.args(args);
     c.current_dir(stage_dir);
@@ -1127,8 +1139,13 @@ impl ManagedServer {
             .map(Stdio::from)
             .unwrap_or_else(|_| Stdio::null());
 
-        let mut cmd =
-            build_isolated_target_command(&program, &args, &self.stage_dir, &self.project_dir);
+        let mut cmd = build_isolated_target_command(
+            &program,
+            &args,
+            &self.stage_dir,
+            &self.workdir,
+            &self.project_dir,
+        );
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(stderr_cfg);
@@ -1463,7 +1480,7 @@ fn run_command_step(
     let program = subst(&cmd_parts[0]);
     let args: Vec<String> = cmd_parts[1..].iter().map(|a| subst(a)).collect();
 
-    let mut command = build_isolated_target_command(&program, &args, workdir, project_dir);
+    let mut command = build_isolated_target_command(&program, &args, workdir, workdir, project_dir);
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
