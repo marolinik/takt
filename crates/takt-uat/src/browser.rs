@@ -755,7 +755,7 @@ impl CdpSession {
              }})()"
         );
         self.eval_value(&expr, timeout)?;
-        self.drain_events(Duration::from_millis(150));
+        self.drain_events(Duration::from_millis(450));
         Ok(())
     }
 
@@ -785,7 +785,7 @@ impl CdpSession {
              }})()"
         );
         self.eval_value(&expr, timeout)?;
-        self.drain_events(Duration::from_millis(150));
+        self.drain_events(Duration::from_millis(450));
         Ok(())
     }
 

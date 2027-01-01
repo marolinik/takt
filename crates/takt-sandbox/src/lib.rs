@@ -5,7 +5,10 @@ pub mod preview;
 pub mod shadow;
 pub mod supervisor;
 
-pub use isolation::{build_linux_bwrap_args, build_macos_seatbelt_profile};
+pub use isolation::{
+    build_linux_bwrap_args, build_linux_bwrap_args_with_target, build_macos_seatbelt_profile,
+    build_macos_seatbelt_profile_with_target,
+};
 pub use preview::PreviewSlot;
 pub use shadow::{
     RepoPidLock, ShadowWorkspace, UndoFileEntry, UndoManifest, atomic_apply_with_undo, repo_id_for,
@@ -69,7 +72,7 @@ pub async fn run_oracle_in_dir(
 
     let mut cmd = if contains_shell_syntax(trimmed) {
         let adjusted = ensure_cargo_test_no_fail_fast_str(trimmed);
-        build_shell_command(workdir, &adjusted, policy)
+        build_shell_command(workdir, cargo_target_dir, &adjusted, policy)
     } else {
         let parts = split_command_args(trimmed);
         let Some((prog, args_slice)) = parts.split_first() else {
@@ -103,7 +106,7 @@ pub async fn run_oracle_in_dir(
             });
         };
 
-        build_direct_sandboxed_command(workdir, &resolved, &args, policy)
+        build_direct_sandboxed_command(workdir, cargo_target_dir, &resolved, &args, policy)
     };
 
     cmd.current_dir(workdir)
@@ -428,7 +431,17 @@ fn dedup_windows_path() -> Option<String> {
 pub fn has_os_read_isolation() -> bool {
     #[cfg(target_os = "linux")]
     {
-        has_bin("bwrap")
+        static BWRAP_USABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *BWRAP_USABLE.get_or_init(|| {
+            has_bin("bwrap")
+                && std::process::Command::new("bwrap")
+                    .args(["--ro-bind", "/", "/", "--unshare-net", "--", "/bin/true"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+        })
     }
     #[cfg(target_os = "macos")]
     {
@@ -442,14 +455,16 @@ pub fn has_os_read_isolation() -> bool {
 
 fn build_direct_sandboxed_command(
     workdir: &Path,
+    cargo_target_dir: &Path,
     resolved: &Path,
     args: &[String],
     policy: &PolicyConfig,
 ) -> Command {
     #[cfg(target_os = "linux")]
     {
-        if !policy.sandbox.allow_network_during_verify && has_bin("bwrap") {
-            let mut bwrap_args = build_linux_bwrap_args_prefix(workdir, false);
+        if !policy.sandbox.allow_network_during_verify && has_os_read_isolation() {
+            let mut bwrap_args =
+                build_linux_bwrap_args_prefix(workdir, Some(cargo_target_dir), false);
             bwrap_args.push("--".to_string());
             bwrap_args.push(resolved.to_string_lossy().to_string());
             bwrap_args.extend(args.iter().cloned());
@@ -460,8 +475,10 @@ fn build_direct_sandboxed_command(
     }
     #[cfg(target_os = "macos")]
     {
-        if !policy.sandbox.allow_network_during_verify && has_bin("sandbox-exec") {
-            let profile = build_macos_seatbelt_profile(workdir, false);
+        if !policy.sandbox.allow_network_during_verify && has_os_read_isolation() {
+            let _ = std::fs::create_dir_all(cargo_target_dir);
+            let profile =
+                build_macos_seatbelt_profile_with_target(workdir, Some(cargo_target_dir), false);
             let mut c = Command::new("sandbox-exec");
             c.args(["-p", &profile]);
             c.arg(resolved);
@@ -469,24 +486,33 @@ fn build_direct_sandboxed_command(
             return c;
         }
     }
-    let _ = (workdir, policy);
+    let _ = (workdir, cargo_target_dir, policy);
     let mut c = Command::new(resolved);
     c.args(args);
     c
 }
 
 #[cfg(target_os = "linux")]
-fn build_linux_bwrap_args_prefix(workdir: &Path, allow_net: bool) -> Vec<String> {
-    let full = build_linux_bwrap_args(workdir, "", allow_net);
-    // Strip trailing `sh -c ""` so callers can pass direct argv after `--`
-    let cut = full.iter().rposition(|a| a == "sh").unwrap_or(full.len());
+fn build_linux_bwrap_args_prefix(
+    workdir: &Path,
+    extra_write_dir: Option<&Path>,
+    allow_net: bool,
+) -> Vec<String> {
+    let full = build_linux_bwrap_args_with_target(workdir, extra_write_dir, "", allow_net);
+    // Strip trailing `-- sh -c ""` so callers append `-- <prog> <args...>` cleanly (never `-- --`!)
+    let cut = full.iter().rposition(|a| a == "--").unwrap_or(full.len());
     full[..cut].to_vec()
 }
 
-fn build_shell_command(workdir: &Path, cmd_str: &str, policy: &PolicyConfig) -> Command {
+fn build_shell_command(
+    workdir: &Path,
+    cargo_target_dir: &Path,
+    cmd_str: &str,
+    policy: &PolicyConfig,
+) -> Command {
     #[cfg(target_os = "windows")]
     {
-        let _ = (workdir, policy);
+        let _ = (workdir, cargo_target_dir, policy);
         let mut c = Command::new("cmd");
         c.args(["/C", cmd_str]);
         if let Some(deduped) = dedup_windows_path() {
@@ -496,9 +522,14 @@ fn build_shell_command(workdir: &Path, cmd_str: &str, policy: &PolicyConfig) -> 
     }
     #[cfg(target_os = "linux")]
     {
-        if !policy.sandbox.allow_network_during_verify && has_bin("bwrap") {
+        if !policy.sandbox.allow_network_during_verify && has_os_read_isolation() {
             let mut c = Command::new("bwrap");
-            c.args(build_linux_bwrap_args(workdir, cmd_str, false));
+            c.args(build_linux_bwrap_args_with_target(
+                workdir,
+                Some(cargo_target_dir),
+                cmd_str,
+                false,
+            ));
             c
         } else {
             let mut c = Command::new("sh");
@@ -508,8 +539,10 @@ fn build_shell_command(workdir: &Path, cmd_str: &str, policy: &PolicyConfig) -> 
     }
     #[cfg(target_os = "macos")]
     {
-        if !policy.sandbox.allow_network_during_verify && has_bin("sandbox-exec") {
-            let profile = build_macos_seatbelt_profile(workdir, false);
+        if !policy.sandbox.allow_network_during_verify && has_os_read_isolation() {
+            let _ = std::fs::create_dir_all(cargo_target_dir);
+            let profile =
+                build_macos_seatbelt_profile_with_target(workdir, Some(cargo_target_dir), false);
             let mut c = Command::new("sandbox-exec");
             c.args(["-p", &profile, "sh", "-c", cmd_str]);
             c
@@ -521,7 +554,7 @@ fn build_shell_command(workdir: &Path, cmd_str: &str, policy: &PolicyConfig) -> 
     }
     #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
-        let _ = (workdir, policy);
+        let _ = (workdir, cargo_target_dir, policy);
         let mut c = Command::new("sh");
         c.args(["-c", cmd_str]);
         c
